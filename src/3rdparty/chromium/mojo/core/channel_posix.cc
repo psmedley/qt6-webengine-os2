@@ -164,6 +164,9 @@ void ChannelPosix::Write(MessagePtr message) {
             remote_process().Handle(), 0);
         // The process may have gone already, shouldn't assert in this case.
         DPCHECK(rc == 0 || errno == ESRCH);
+        // Drop our access to blocks describing files sent by path.
+        for (size_t i = 0; i < message->num_handles(); ++i)
+          PlatformHandleInTransit::ReleaseSentLIBCxHandle(handles[i]);
         // Make sure PID in the messgae is reset as we already gave access to
         // handles (also see below).
         message->mutable_os2_header()->pid = 0;
@@ -408,8 +411,11 @@ bool ChannelPosix::WriteNoLock(MessageView message_view) {
     if (!handles.empty()) {
       if (!remote_process().IsValid()) {
         // Release to avoid early closure of not-yet-taken handles.
-        for (auto& handle : handles)
-          handle.CompleteTransit();
+        for (auto& handle : handles) {
+          // Files sent by path are reopened by the receiver; close ours.
+          if (!handle.os2_sent_by_path())
+            handle.CompleteTransit();
+        }
       }
       // No need to set sent/to-be-taken handles back even on failure to send
       // the message iteslf.
