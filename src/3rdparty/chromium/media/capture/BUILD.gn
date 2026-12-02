@@ -388,6 +388,13 @@ jumbo_component("capture_lib") {
     ]
   }
 
+  if (is_os2) {
+    sources += [
+      "video/os2/video_capture_device_factory_os2.cc",
+      "video/os2/video_capture_device_factory_os2.h",
+    ]
+  }
+
   # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
   # enable the diagnostic by removing this line.
   configs += [ "//build/config/compiler:no_exit_time_destructors" ]

@@ -140,6 +140,10 @@ component("config") {
     sources += [ "gpu_info_collector_fuchsia.cc" ]
   }
 
+  if (is_os2) {
+    sources += [ "gpu_info_collector_os2.cc" ]
+  }
+
   sources += process_json_outputs
 
   defines = [ "GPU_CONFIG_IMPLEMENTATION" ]

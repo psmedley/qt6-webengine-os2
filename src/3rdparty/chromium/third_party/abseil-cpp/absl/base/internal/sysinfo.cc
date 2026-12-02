@@ -198,6 +198,11 @@ static double GetNominalCPUFrequency() {
 
 #else
 
+#if defined(__OS2__) && !defined(O_CLOEXEC)
+// OS/2 (kLIBC) has no O_CLOEXEC.
+#define O_CLOEXEC 0
+#endif
+
 // Helper function for reading a long from a file. Returns true if successful
 // and the memory location pointed to by value is set to the value read.
 static bool ReadLongFromFile(const char *file, long *value) {
@@ -455,6 +460,14 @@ pid_t GetTID() { return getthrid(); }
 #elif defined(__NetBSD__)
 
 pid_t GetTID() { return static_cast<pid_t>(_lwp_self()); }
+
+#elif defined(__OS2__)
+
+// kLIBC's pthread_t is an opaque pointer; use the EMX thread ID instead.
+// _gettid() is only declared by <stdlib.h> with _EMX_SOURCE.
+extern "C" int _gettid(void);
+
+pid_t GetTID() { return static_cast<pid_t>(_gettid()); }
 
 #elif defined(__native_client__)
 

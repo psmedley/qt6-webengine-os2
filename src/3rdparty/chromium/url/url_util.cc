@@ -21,6 +21,7 @@
 #include "base/containers/contains.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_util.h"
+#include "build/build_config.h"
 #include "url/url_canon_internal.h"
 #include "url/url_constants.h"
 #include "url/url_features.h"
@@ -274,7 +275,7 @@ bool DoCanonicalize(const CHAR* spec,
                                &output_parsed->potentially_dangling_markup);
   }
 
-#ifdef WIN32
+#ifdef OS_DOSLIKE
   // For Windows, we allow things that look like absolute Windows paths to be
   // fixed up magically to file URLs. This is done for IE compatibility. For
   // example, this will change "c:/foo" into a file URL rather than treating

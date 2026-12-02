@@ -3,7 +3,7 @@
 
 /* How to hide global symbols. */
 #ifndef HIDDEN
-#if defined(__GNUC__)
+#if defined(__GNUC__) && !defined(__OS2__)
 #define HIDDEN  __attribute__((visibility("hidden")))
 #else
 #define HIDDEN

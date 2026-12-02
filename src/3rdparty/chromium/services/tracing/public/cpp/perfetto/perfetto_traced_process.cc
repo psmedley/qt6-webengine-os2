@@ -34,7 +34,7 @@
 #include "components/tracing/common/etw_system_data_source_win.h"
 #endif
 
-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+#if (BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_OS2)) || BUILDFLAG(IS_FUCHSIA)
 // As per 'gn help check':
 /*
   If you have conditional includes, make sure the build conditions and the
@@ -44,7 +44,7 @@
 // We add the nogncheck to ensure this doesn't trigger incorrect errors on
 // non-android builds.
 #include "third_party/perfetto/include/perfetto/tracing/default_socket.h"  // nogncheck
-#endif  // BUILDFLAG(IS_POSIX)
+#endif  // (BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_OS2)) || BUILDFLAG(IS_FUCHSIA)
 
 namespace tracing {
 namespace {
@@ -329,7 +329,7 @@ void PerfettoTracedProcess::SetupClientLibrary(bool enable_consumer) {
   init_args.shmem_direct_patching_enabled = true;
   init_args.use_monotonic_clock = true;
   init_args.disallow_merging_with_system_tracks = true;
-#if BUILDFLAG(IS_POSIX)
+#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_OS2)
   if (ShouldSetupSystemTracing()) {
     init_args.backends |= perfetto::kSystemBackend;
     init_args.tracing_policy = this;

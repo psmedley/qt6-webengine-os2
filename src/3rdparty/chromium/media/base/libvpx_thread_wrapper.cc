@@ -4,15 +4,23 @@
 
 #include "media/base/libvpx_thread_wrapper.h"
 
+#include "build/build_config.h"
+
+#if !BUILDFLAG(IS_OS2)
 #include "media/base/codec_worker_impl.h"
 #if !BUILDFLAG(IS_QTWEBENGINE) || !defined(USE_SYSTEM_LIBVPX)
 #include "third_party/libvpx/source/libvpx/vpx_util/vpx_thread.h"
 #endif
+#endif  // !BUILDFLAG(IS_OS2)
 
 namespace media {
 
 void InitLibVpxThreadWrapper() {
-#if !BUILDFLAG(IS_QTWEBENGINE) || !defined(USE_SYSTEM_LIBVPX)
+// OS/2 uses the system libvpx, which has neither the internal
+// vpx_util/vpx_thread.h header nor Chromium's vpx_set_worker_interface()
+// hook; libvpx keeps using its own threads.
+#if (!BUILDFLAG(IS_QTWEBENGINE) || !defined(USE_SYSTEM_LIBVPX)) && \
+    !BUILDFLAG(IS_OS2)
   const VPxWorkerInterface interface =
       CodecWorkerImpl<VPxWorkerInterface, VPxWorkerImpl, VPxWorker,
                       VPxWorkerStatus, VPX_WORKER_STATUS_NOT_OK,

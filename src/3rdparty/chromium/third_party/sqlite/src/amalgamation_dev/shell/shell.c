@@ -262,6 +262,9 @@ static int shellCmdLineEdit = SHELL_CMDLINE_EDIT_AVAILABLE;
 #  undef pclose
 #  define pclose _pclose
 #else
+# ifdef __OS2__
+# include <fcntl.h>
+# endif
  /* Make sure isatty() has a prototype. */
  extern int isatty(int);
 

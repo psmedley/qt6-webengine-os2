@@ -55,7 +55,7 @@ int64_t ConvertTimespecToMicros(const struct timespec& ts) {
 // _POSIX_MONOTONIC_CLOCK to -1.
 #if (PA_BUILDFLAG(IS_POSIX) && defined(_POSIX_MONOTONIC_CLOCK) && \
      _POSIX_MONOTONIC_CLOCK >= 0) ||                              \
-    PA_BUILDFLAG(IS_BSD) || PA_BUILDFLAG(IS_ANDROID)
+    PA_BUILDFLAG(IS_BSD) || PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_OS2)
 int64_t ClockNow(clockid_t clk_id) {
   struct timespec ts;
   PA_BASE_CHECK(clock_gettime(clk_id, &ts) == 0);

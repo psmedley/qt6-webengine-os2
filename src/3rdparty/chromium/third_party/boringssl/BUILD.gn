@@ -99,8 +99,10 @@ if (enable_rust) {
   }
 }
 
-if (is_msan || (is_msvc && current_cpu == "arm64" && !is_clang)) {
+if (is_msan || (is_msvc && current_cpu == "arm64" && !is_clang) || is_os2) {
   # MSan instrumentation is incompatible with assembly optimizations.
+  # OS/2 (OMF objects) is not covered by the GAS assembly, which only targets
+  # ELF and Mach-O, so it uses the C implementations.
   # BoringSSL's GAS-compatible assembly knows how to detect MSan, but the NASM
   # assembly does not, so we check for MSan explicitly.
   source_set("boringssl_asm") {

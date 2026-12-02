@@ -81,10 +81,19 @@
 #include <grp.h>
 #endif
 
+#if BUILDFLAG(IS_OS2)
+#include <sys/socket.h>
+#define pipe(A) socketpair(AF_UNIX, SOCK_STREAM, 0, A)
+#endif
+
 // We need to do this on AIX due to some inconsistencies in how AIX
 // handles XOPEN_SOURCE and ALL_SOURCE.
 #if BUILDFLAG(IS_AIX)
 extern "C" char* mkdtemp(char* path);
+#endif
+
+#if !defined(O_BINARY)
+#define O_BINARY 0
 #endif
 
 namespace base {
@@ -254,7 +263,7 @@ bool DoCopyDirectory(const FilePath& from_path,
       continue;
     }
 
-    int open_flags = O_WRONLY | O_CREAT;
+    int open_flags = O_WRONLY | O_CREAT | O_BINARY;
     // If |open_exclusive| is set then we should always create the destination
     // file, so O_NONBLOCK is not necessary to ensure we don't block on the
     // open call for the target file below, and since the destination will
@@ -388,8 +397,7 @@ bool DoDeleteFile(const FilePath& path, bool recursive) {
 
   return DoDeleteFile(AT_FDCWD, path.value().c_str(), recursive);
 }
-
-#if !BUILDFLAG(IS_APPLE)
+#if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_OS2)
 // Appends |mode_char| to |mode| before the optional character set encoding; see
 // https://www.gnu.org/software/libc/manual/html_node/Opening-Streams.html for
 // details.
@@ -1001,7 +1009,11 @@ bool ReadFileToStringNonBlocking(const base::FilePath& file, std::string* ret) {
   DCHECK(ret);
   ret->clear();
 
+#if !BUILDFLAG(IS_OS2)
   const int flags = O_CLOEXEC | O_NONBLOCK | O_RDONLY | O_NOCTTY;
+#else
+  const int flags = O_NONBLOCK | O_RDONLY | O_NOCTTY;
+#endif
   base::ScopedFD fd(HANDLE_EINTR(open(file.MaybeAsASCII().c_str(), flags)));
   if (!fd.is_valid()) {
     return false;
@@ -1077,9 +1089,10 @@ FILE* OpenFile(const FilePath& filename, const char* mode) {
     return fdopen(fd, mode);
   }
 #endif
-#if BUILDFLAG(IS_APPLE)
+#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_OS2)
   // macOS does not provide a mode character to set O_CLOEXEC; see
   // https://developer.apple.com/legacy/library/documentation/Darwin/Reference/ManPages/man3/fopen.3.html.
+  // OS/2 doesn't provide it either.
   const char* the_mode = mode;
 #else
   std::string mode_with_e(AppendModeCharacter(mode, 'e'));
@@ -1088,7 +1101,7 @@ FILE* OpenFile(const FilePath& filename, const char* mode) {
   do {
     result = fopen(filename.value().c_str(), the_mode);
   } while (!result && errno == EINTR);
-#if BUILDFLAG(IS_APPLE)
+#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_OS2)
   // Mark the descriptor as close-on-exec.
   if (result) {
     SetCloseOnExec(fileno(result));
@@ -1123,7 +1136,7 @@ File FILEToFile(FILE* file_stream) {
 
 std::optional<uint64_t> ReadFile(const FilePath& filename, span<char> buffer) {
   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
-  int fd = HANDLE_EINTR(open(filename.value().c_str(), O_RDONLY));
+  int fd = HANDLE_EINTR(open(filename.value().c_str(), O_RDONLY | O_BINARY));
   if (fd < 0) {
     return std::nullopt;
   }
@@ -1154,7 +1167,10 @@ bool WriteFile(const FilePath& filename, span<const uint8_t> data) {
   }
 #endif
 
-  int fd = HANDLE_EINTR(creat(filename.value().c_str(), 0666));
+  // Not creat(): on OS/2 (kLIBC) that opens the file in text mode, which
+  // turns every LF byte into CR LF and corrupts binary data.
+  int fd = HANDLE_EINTR(open(filename.value().c_str(),
+                             O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666));
   if (fd < 0) {
     return false;
   }
@@ -1236,12 +1252,15 @@ bool AllocateFileRegion(File* file, int64_t offset, size_t size) {
 #endif
 
   // Manually realize the extended file by writing bytes to it at intervals.
-  blksize_t block_size = 512;  // Start with something safe.
   stat_wrapper_t statbuf;
+  // Use the type of st_blksize rather than blksize_t, which OS/2 (kLIBC)
+  // doesn't define.
+  using BlockSize = decltype(statbuf.st_blksize);
+  BlockSize block_size = 512;  // Start with something safe.
   if (File::Fstat(file->GetPlatformFile(), &statbuf) == 0 &&
       statbuf.st_blksize > 0 &&
       std::has_single_bit(base::checked_cast<uint64_t>(statbuf.st_blksize))) {
-    block_size = static_cast<blksize_t>(statbuf.st_blksize);
+    block_size = static_cast<BlockSize>(statbuf.st_blksize);
   }
 
   // Write starting at the next block boundary after the old file length.
@@ -1268,7 +1287,7 @@ bool AllocateFileRegion(File* file, int64_t offset, size_t size) {
 bool AppendToFile(const FilePath& filename, span<const uint8_t> data) {
   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
   bool ret = true;
-  int fd = HANDLE_EINTR(open(filename.value().c_str(), O_WRONLY | O_APPEND));
+  int fd = HANDLE_EINTR(open(filename.value().c_str(), O_WRONLY | O_APPEND | O_BINARY));
   if (fd < 0) {
     VPLOG(1) << "Unable to create file " << filename.value();
     return false;

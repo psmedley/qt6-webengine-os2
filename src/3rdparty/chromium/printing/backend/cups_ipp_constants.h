@@ -50,7 +50,7 @@ COMPONENT_EXPORT(PRINT_BACKEND) extern const char kIppMediaType[];
 COMPONENT_EXPORT(PRINT_BACKEND) extern const char kIppXDimension[];
 COMPONENT_EXPORT(PRINT_BACKEND) extern const char kIppYDimension[];
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
 
 COMPONENT_EXPORT(PRINT_BACKEND) extern const char kIppDocumentAttributes[];
 COMPONENT_EXPORT(PRINT_BACKEND) extern const char kIppJobAttributes[];
@@ -71,7 +71,7 @@ COMPONENT_EXPORT(PRINT_BACKEND) extern const char kIppClientVersion[];
 // printer attributes
 COMPONENT_EXPORT(PRINT_BACKEND) extern const char kIppPrintScaling[];
 
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
 
 }  // namespace printing
 

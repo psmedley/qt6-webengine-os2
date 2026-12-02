@@ -208,6 +208,7 @@ static INLINE int x86_simd_caps(void) {
   flags |= FEATURE_SET(reg_ecx, SSSE3) ? HAS_SSSE3 : 0;
   flags |= FEATURE_SET(reg_ecx, SSE4_1) ? HAS_SSE4_1 : 0;
 
+#ifndef __OS2__ /* don't want avx */
   if (FEATURE_SET(reg_ecx, AVX)) {
     // Check for OS-support of YMM state. Necessary for AVX and AVX2.
     if ((xgetbv() & 0x6) == 0x6) {
@@ -223,6 +224,7 @@ static INLINE int x86_simd_caps(void) {
       }
     }
   }
+#endif
   (void)reg_eax;  // Avoid compiler warning on unused-but-set variable.
   return flags & mask;
 }

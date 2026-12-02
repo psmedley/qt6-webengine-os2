@@ -42,7 +42,7 @@ bool PrinterBasicInfo::operator==(const PrinterBasicInfo& other) const {
          options == other.options;
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
 
 AdvancedCapabilityValue::AdvancedCapabilityValue() = default;
 

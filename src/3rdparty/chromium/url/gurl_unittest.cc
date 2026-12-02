@@ -119,7 +119,7 @@ TEST_F(GURLTest, Types) {
   EXPECT_EQ("http://hostname.com/", TypesTestCase("http://HOSTNAME.com"));
   EXPECT_EQ("http://hostname.com/", TypesTestCase("http:///HOSTNAME.com"));
 
-#ifdef WIN32
+#ifdef OS_DOSLIKE
   // URLs that look like Windows absolute path specs.
   EXPECT_EQ("file:///C:/foo.txt", TypesTestCase("c:\\foo.txt"));
   EXPECT_EQ("file:///Z:/foo.txt", TypesTestCase("Z|foo.txt"));
@@ -743,7 +743,7 @@ TEST_F(GURLTest, Replacements) {
              return url.ReplaceComponents(replacements);
            },
        .expected = "http://www.google.com:99/foo?search#ref"},
-#ifdef WIN32
+#if defined(WIN32) || defined(__OS2__)
       {.base = "http://www.google.com/foo/bar.html?foo#bar",
        .apply_replacements =
            +[](const GURL& url) {

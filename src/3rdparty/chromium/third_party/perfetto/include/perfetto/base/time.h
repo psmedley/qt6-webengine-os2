@@ -227,12 +227,17 @@ inline TimeNanos GetTimeInternalNs(clockid_t clk_id) {
 // Return ns from boot. Conversely to GetWallTimeNs, this clock counts also time
 // during suspend (when supported).
 inline TimeNanos GetBootTimeNs() {
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_OS2)
+  // OS/2 lacks CLOCK_BOOTTIME
+  static const clockid_t kBootTimeClockSource = kWallTimeClockSource;
+#else
   // Determine if CLOCK_BOOTTIME is available on the first call.
   static const clockid_t kBootTimeClockSource = [] {
     struct timespec ts = {};
     int res = clock_gettime(CLOCK_BOOTTIME, &ts);
     return res == 0 ? CLOCK_BOOTTIME : kWallTimeClockSource;
   }();
+#endif
   return GetTimeInternalNs(kBootTimeClockSource);
 }
 
@@ -241,11 +246,25 @@ inline TimeNanos GetWallTimeNs() {
 }
 
 inline TimeNanos GetWallTimeRawNs() {
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_OS2)
+  // OS/2 lacks CLOCK_MONOTONIC_RAW.
+  return GetTimeInternalNs(kWallTimeClockSource);
+#else
   return GetTimeInternalNs(CLOCK_MONOTONIC_RAW);
+#endif
 }
 
 inline TimeNanos GetThreadCPUTimeNs() {
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_OS2) && !defined(CLOCK_THREAD_CPUTIME_ID)
+  // OS/2 (kLIBC) lacks CLOCK_THREAD_CPUTIME_ID.
+#if defined(CLOCK_PROCESS_CPUTIME_ID)
+  return GetTimeInternalNs(CLOCK_PROCESS_CPUTIME_ID);
+#else
+  return GetTimeInternalNs(kWallTimeClockSource);
+#endif
+#else
   return GetTimeInternalNs(CLOCK_THREAD_CPUTIME_ID);
+#endif
 }
 #endif
 

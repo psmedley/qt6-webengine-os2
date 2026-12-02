@@ -7,7 +7,7 @@ import("//build/rust/rust_bindgen.gni")
 import("//build/rust/rust_static_library.gni")
 import("//third_party/fontconfig/fontconfig.gni")
 
-assert(is_linux || is_chromeos)
+assert(is_linux || is_chromeos || is_os2)
 
 if (use_bundled_fontconfig) {
   if (enable_rust) {

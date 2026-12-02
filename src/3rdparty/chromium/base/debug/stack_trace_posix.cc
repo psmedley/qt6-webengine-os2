@@ -19,7 +19,10 @@
 #include <string.h>
 #include <sys/param.h>
 #include <sys/stat.h>
+#if !defined(__OS2__)
+// OS/2 (kLIBC) has no <sys/syscall.h>; syscall() is only used on Linux below.
 #include <sys/syscall.h>
+#endif
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -982,6 +985,13 @@ class SandboxSymbolizeHelper {
 }  // namespace
 
 bool EnableInProcessStackDumping() {
+#if defined(OS_OS2)
+  // On OS/2, there is no ready-to-use API to print a stack dump. Let LIBC
+  // handle crashes (and generate a very useful .TRP file via EXCEPTQ with
+  // a stack dump and a lot of useful info).
+  return false;
+#endif
+
 #if defined(USE_SYMBOLIZE)
   SandboxSymbolizeHelper::GetInstance();
 #endif  // USE_SYMBOLIZE

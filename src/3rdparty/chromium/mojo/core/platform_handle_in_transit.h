@@ -13,6 +13,10 @@
 #include <windows.h>
 #endif
 
+#if defined(OS_OS2)
+#include <libcx/handles.h>
+#endif
+
 namespace mojo {
 namespace core {
 
@@ -101,6 +105,30 @@ class PlatformHandleInTransit {
       base::ProcessHandle owning_process);
 #endif
 
+#if defined(OS_OS2)
+  // LIBCx can only transfer sockets and SHMEM handles between processes. Other
+  // file descriptors (regular files) are sent as a private SHMEM block that
+  // describes the file (native path, access mode, position) and are reopened
+  // by the receiver. Such LIBCX_HANDLE entries are of LIBCX_HANDLE_SHMEM type
+  // with this bit set in |flags| (LIBCx leaves |flags| of SHMEM entries alone).
+  static constexpr int16_t kOS2FileByPathFlag = 0x4000;
+
+  // A convenience method to get a proper PlatformHandle depending on LIBCx
+  // |handle| type.
+  static PlatformHandle CreateFromLIBCxHandle(const LIBCX_HANDLE &handle);
+
+  // Releases sender-side resources of |handle| once it has been given to the
+  // receiver with libcx_send_handles() (or failed to be).
+  static void ReleaseSentLIBCxHandle(const LIBCX_HANDLE &handle);
+
+  void to_libcx_handle(LIBCX_HANDLE &handle);
+
+  // True if to_libcx_handle() sent this handle by path. Such handles must not
+  // be released with CompleteTransit(): the receiver reopens the file itself,
+  // so the local descriptor has to be closed normally.
+  bool os2_sent_by_path() const { return os2_sent_by_path_; }
+#endif
+
  private:
 #if BUILDFLAG(IS_WIN)
   // We don't use a ScopedHandle (or, by extension, PlatformHandle) here because
@@ -112,6 +140,9 @@ class PlatformHandleInTransit {
 
   PlatformHandle handle_;
   base::Process owning_process_;
+#if defined(OS_OS2)
+  bool os2_sent_by_path_ = false;
+#endif
 };
 
 }  // namespace core

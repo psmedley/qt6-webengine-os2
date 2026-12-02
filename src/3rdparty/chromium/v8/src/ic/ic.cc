@@ -7,6 +7,8 @@
 #include <optional>
 #include <tuple>
 
+#include <algorithm>
+
 #include "src/api/api-arguments-inl.h"
 #include "src/ast/ast.h"
 #include "src/base/logging.h"

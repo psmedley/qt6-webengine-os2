@@ -217,10 +217,15 @@ void CPU::Initialize() {
     // even after following Intel's example code. (See crbug.com/375968.)
     // Because of that, we also test the XSAVE bit because its description in
     // the CPUID documentation suggests that it signals xgetbv support.
+#if !BUILDFLAG(IS_OS2)
     has_avx_ = (cpu_info[2] & 0x10000000) != 0 &&
                (cpu_info[2] & 0x04000000) != 0 /* XSAVE */ &&
                (cpu_info[2] & 0x08000000) != 0 /* OSXSAVE */ &&
                (xgetbv(0) & 6) == 6 /* XSAVE enabled by kernel */;
+#else
+    // The OS/2 kernel does not save the AVX register state.
+    has_avx_ = false;
+#endif
     has_aesni_ = (cpu_info[2] & 0x02000000) != 0;
     has_fma3_ = (cpu_info[2] & 0x00001000) != 0;
     if (has_avx_) {

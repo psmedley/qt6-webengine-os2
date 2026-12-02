@@ -44,7 +44,7 @@ group("deps") {
       ":default_sanitizer_ldflags",
     ]
     if (!is_fuchsia) {
-      if (is_win) {
+      if (is_win || is_os2) {
         exe = ".exe"
       } else {
         exe = ""

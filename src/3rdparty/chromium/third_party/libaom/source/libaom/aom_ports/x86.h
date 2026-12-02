@@ -224,6 +224,7 @@ static inline int x86_simd_caps(void) {
   flags |= FEATURE_SET(reg_ecx, SSE4_1) ? HAS_SSE4_1 : 0;
   flags |= FEATURE_SET(reg_ecx, SSE4_2) ? HAS_SSE4_2 : 0;
 
+#ifndef __OS2__ /* don't want avx */
   // bits 27 (OSXSAVE) & 28 (256-bit AVX)
   if (FEATURE_SET(reg_ecx, AVX)) {
     // Check for OS-support of YMM state. Necessary for AVX and AVX2.
@@ -246,6 +247,7 @@ static inline int x86_simd_caps(void) {
       }
     }
   }
+#endif
   (void)reg_eax;  // Avoid compiler warning on unused-but-set variable.
   return flags & mask;
 }

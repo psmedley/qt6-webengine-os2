@@ -195,6 +195,17 @@ std::string FixupPath(const std::string& text) {
   if (filename.length() > 1 && filename[1] == '|') {
     filename[1] = ':';
   }
+#elif BUILDFLAG(IS_OS2)
+  base::FilePath input_path(text);
+  PrepareStringForFileOps(input_path, &filename);
+
+  // Fixup Windows-style drive letters, where "C:" gets rewritten to "C|".
+  if (filename.length() > 1 && filename[1] == '|') {
+    filename[1] = ':';
+  }
+  if (filename.length() > 0 && filename[0] == '~') {
+    filename = FixupHomedir(filename);
+  }
 #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
   base::FilePath input_path(text);
   PrepareStringForFileOps(input_path, &filename);
@@ -457,7 +468,7 @@ std::string SegmentURLInternal(std::string* text, url::Parsed* parts) {
   }
 
   std::string scheme;
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OS2)
   int trimmed_length = static_cast<int>(trimmed.length());
   if (url::DoesBeginWindowsDriveSpec(trimmed.data(), 0, trimmed_length) ||
       url::DoesBeginUNCPath(trimmed.data(), 0, trimmed_length, true)) {

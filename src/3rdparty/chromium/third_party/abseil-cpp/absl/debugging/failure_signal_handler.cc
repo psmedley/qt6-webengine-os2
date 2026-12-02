@@ -22,7 +22,9 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#ifndef __OS2__
 #include <sched.h>
+#endif
 #include <unistd.h>
 #endif
 

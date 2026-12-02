@@ -41,6 +41,14 @@
 #include "base/win/windows_handle_util.h"
 #endif
 
+#if BUILDFLAG(IS_OS2)
+#include <libcx/shmem.h>
+
+#include "base/os2/scoped_shmem_handle.h"
+#include "base/threading/platform_thread.h"
+#include "base/time/time.h"
+#endif
+
 #if BUILDFLAG(IS_FUCHSIA)
 #include <lib/zx/vmo.h>
 #include <zircon/process.h>
@@ -111,7 +119,7 @@ std::string Serialize(HandleType shmem_handle,
                       ScopedFD& descriptor_to_share,
 #endif
                       [[maybe_unused]] LaunchOptions* launch_options) {
-#if !BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_APPLE)
+#if !BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_OS2)
   CHECK(launch_options != nullptr);
 #endif
 
@@ -156,6 +164,13 @@ std::string Serialize(HandleType shmem_handle,
   uint32_t handle_id = LaunchOptions::AddHandleToTransfer(
       &launch_options->handles_to_transfer, scoped_handle.release());
   StrAppend(&serialized, {NumberToString(handle_id), ",i,"});
+#elif BUILDFLAG(IS_OS2)
+  // The handle value is the same in the child, but the child may only use it
+  // once the parent gives it access with shmem_give(), which LaunchProcess()
+  // does right after spawning the child. The parent keeps owning the handle
+  // (the region it belongs to must stay alive until the child is launched).
+  launch_options->shmem_handles_to_give.push_back(shmem_handle);
+  StrAppend(&serialized, {NumberToString(shmem_handle), ",r,"});
 #elif BUILDFLAG(IS_POSIX)
   // Serialize the key by which the child can lookup the shared memory handle.
   // Ownership of the handle is transferred, via |descriptor_to_share|, to the
@@ -281,6 +296,23 @@ expected<PlatformSharedMemoryRegion, SharedMemoryError> Deserialize(
     LOG(ERROR) << "Invalid shared mem handle: " << handle;
     return unexpected(SharedMemoryError::kInvalidHandle);
   }
+#elif BUILDFLAG(IS_OS2)
+  DCHECK_EQ(tokens[1], "r");
+  const SHMEM handle = checked_cast<SHMEM>(shmem_handle);
+  // The parent gives us access to the handle with shmem_give() right after
+  // spawning us, which may race with this code. Wait for it for a while.
+  {
+    int flags;
+    int attempts = 0;
+    while (shmem_get_info(handle, &flags, nullptr, nullptr) == -1) {
+      if (++attempts > 500) {  // ~5 seconds
+        LOG(ERROR) << "Shared memory handle " << handle << " not given to us";
+        return unexpected(SharedMemoryError::kInvalidHandle);
+      }
+      PlatformThread::Sleep(Milliseconds(10));
+    }
+  }
+  os2::ScopedShmemHandle scoped_handle(handle);
 #elif BUILDFLAG(IS_POSIX)
   DCHECK_EQ(tokens[1], "i");
   const int fd = GlobalDescriptors::GetInstance()->MaybeGet(
@@ -327,7 +359,9 @@ void AddToLaunchParametersImpl(std::string_view switch_name,
 #endif
                                CommandLine* command_line,
                                LaunchOptions* launch_options) {
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OS2)
+  // On OS/2 the original handle is given to the child (see Serialize()), so it
+  // must not be a temporary duplicate.
   auto token = memory_region.GetGUID();
   auto size = memory_region.GetSize();
   auto handle = memory_region.GetPlatformHandle();
@@ -337,7 +371,7 @@ void AddToLaunchParametersImpl(std::string_view switch_name,
   auto token = region.GetGUID();
   auto size = region.GetSize();
   auto handle = region.PassPlatformHandle();
-#endif  // !BUILDFLAG(IS_WIN)
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OS2)
   constexpr bool is_read_only =
       std::is_same<RegionType, ReadOnlySharedMemoryRegion>::value;
   std::string switch_value =

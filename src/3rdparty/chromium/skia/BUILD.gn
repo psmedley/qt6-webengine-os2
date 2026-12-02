@@ -470,7 +470,7 @@ component("skia") {
     sources += skia_ports_fontmgr_coretext_sources
   }
 
-  if (is_linux || is_chromeos) {
+  if (is_linux || is_chromeos || is_os2) {
     public += skia_ports_fci_public
     sources += skia_ports_fci_sources
   }
@@ -500,6 +500,11 @@ component("skia") {
     ]
   }
 
+  if (is_os2) {
+    sources += [
+      "//third_party/skia/src/ports/SkFontMgr_fontconfig.cpp",
+    ]
+  }
   configs -= [ "//build/config/compiler:chromium_code" ]
   configs += [
     ":skia_config",
@@ -534,7 +539,7 @@ component("skia") {
     ]
   }
 
-  if (is_linux || is_chromeos) {
+  if (is_linux || is_chromeos || is_os2) {
     deps += [
       "//third_party/expat",
       "//third_party/fontconfig",

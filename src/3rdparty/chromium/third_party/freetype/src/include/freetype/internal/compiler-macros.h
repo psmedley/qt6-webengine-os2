@@ -128,8 +128,8 @@ FT_BEGIN_HEADER
    * before a function declaration.
    */
 
-  /* Visual C, MinGW, Cygwin */
-#if defined( _WIN32 ) || defined( __CYGWIN__ )
+  /* Visual C, MinGW, Cygwin, OS/2 */
+#if defined( _WIN32 ) || defined( __CYGWIN__ ) || defined( __OS2__ )
 #define FT_INTERNAL_FUNCTION_ATTRIBUTE  /* empty */
 
   /* gcc, clang */

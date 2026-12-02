@@ -20,7 +20,9 @@
 #if defined(WEBRTC_HAS_NEON)
 #include "common_audio/fir_filter_neon.h"
 #elif defined(WEBRTC_ARCH_X86_FAMILY)
+#ifndef __OS2__
 #include "common_audio/fir_filter_avx2.h"
+#endif
 #include "common_audio/fir_filter_sse.h"
 #endif
 
@@ -38,10 +40,14 @@ FIRFilter* CreateFirFilter(const float* coefficients,
 // If we know the minimum architecture at compile time, avoid CPU detection.
 #if defined(WEBRTC_ARCH_X86_FAMILY)
   // x86 CPU detection required.
+#ifndef __OS2__
   if (cpu_info::Supports(cpu_info::ISA::kAVX2)) {
     filter =
         new FIRFilterAVX2(coefficients, coefficients_length, max_input_length);
   } else if (cpu_info::Supports(cpu_info::ISA::kSSE2)) {
+#else
+  if (cpu_info::Supports(cpu_info::ISA::kSSE2)) {
+#endif
     filter =
         new FIRFilterSSE2(coefficients, coefficients_length, max_input_length);
   } else {

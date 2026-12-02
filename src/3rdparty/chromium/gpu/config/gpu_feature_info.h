@@ -10,6 +10,7 @@
 #include <array>
 #include <string>
 #include <vector>
+#include <cstdint>
 
 #include "build/build_config.h"
 #include "gpu/config/gpu_config_export.h"

@@ -50,7 +50,17 @@ SharedMemoryTracker::GetOrCreateSharedMemoryDump(
 void SharedMemoryTracker::IncrementMemoryUsage(
     const SharedMemoryMapping& mapping) {
   AutoLock hold(usages_lock_);
+#if BUILDFLAG(IS_OS2)
+  // The same memory may be mapped more than once in a process on OS/2 (shared
+  // memory objects always map at the same address), so keep a use count.
+  auto found = usages_.find(mapping.mapped_memory().data());
+  if (found != usages_.end()) {
+    ++found->second.count;
+    DCHECK(found->second.count);
+  }
+#else
   DCHECK(usages_.find(mapping.mapped_memory().data()) == usages_.end());
+#endif
   usages_.emplace(mapping.mapped_memory().data(),
                   UsageInfo(mapping.mapped_memory().size(), mapping.guid()));
 }
@@ -60,6 +70,12 @@ void SharedMemoryTracker::DecrementMemoryUsage(
   AutoLock hold(usages_lock_);
   const auto it = usages_.find(mapping.mapped_memory().data());
   CHECK(it != usages_.end());
+#if BUILDFLAG(IS_OS2)
+  DCHECK(it->second.count);
+  if (--it->second.count) {
+    return;
+  }
+#endif
   usages_.erase(it);
 }
 

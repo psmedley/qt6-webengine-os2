@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "base/check.h"
+#include "build/build_config.h"
 #include "url/third_party/mozilla/url_parse.h"
 #include "url/url_file.h"
 #include "url/url_parse_internal.h"
@@ -117,7 +118,7 @@ Parsed DoParseFileURL(std::basic_string_view<CharT> url) {
   int after_scheme;
   size_t after_slashes;
   Parsed parsed;
-#ifdef WIN32
+#ifdef OS_DOSLIKE
   // See how many slashes there are. We want to handle cases like UNC but also
   // "/c:/foo". This is when there is no scheme, so we can allow pages to do
   // links like "c:/foo/bar" or "//foo/bar". This is also called by the
@@ -157,7 +158,7 @@ Parsed DoParseFileURL(std::basic_string_view<CharT> url) {
 
   num_slashes = CountConsecutiveSlashes(url.data(), after_scheme, url_len);
   after_slashes = after_scheme + num_slashes;
-#ifdef WIN32
+#ifdef OS_DOSLIKE
   // Check whether the input is a drive again. We checked above for windows
   // drive specs, but that's only at the very beginning to see if we have a
   // scheme at all. This test will be duplicated in that case, but will
@@ -176,7 +177,7 @@ Parsed DoParseFileURL(std::basic_string_view<CharT> url) {
     DoParseUNC(url.substr(0, url_len), after_slashes, &parsed);
     return parsed;
   }
-#endif  // WIN32
+#endif  // OS_DOSLIKE
 
   // Easy and common case, the full path immediately follows the scheme
   // (modulo slashes), as in "file://c:/foo". Just treat everything from

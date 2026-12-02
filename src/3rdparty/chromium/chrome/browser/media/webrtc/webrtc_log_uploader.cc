@@ -115,6 +115,8 @@ std::string GetLogUploadProduct() {
   const char product[] = "Chrome_Android";
 #elif BUILDFLAG(IS_CHROMEOS)
   const char product[] = "Chrome_ChromeOS";
+#elif BUILDFLAG(IS_OS2)
+  const char product[] = "Chrome_OS2";
 #else
 #error Platform not supported.
 #endif

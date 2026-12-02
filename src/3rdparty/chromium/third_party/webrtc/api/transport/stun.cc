@@ -908,6 +908,7 @@ bool StunAddressAttribute::Read(ByteBufferReader* buf) {
     }
     IPAddress ipaddr(v4addr);
     SetAddress(SocketAddress(ipaddr, port));
+#ifndef WEBRTC_NO_INET6
   } else if (stun_family == STUN_ADDRESS_IPV6) {
     in6_addr v6addr;
     if (length() != SIZE_IP6) {
@@ -919,6 +920,7 @@ bool StunAddressAttribute::Read(ByteBufferReader* buf) {
     }
     IPAddress ipaddr(v6addr);
     SetAddress(SocketAddress(ipaddr, port));
+#endif
   } else {
     return false;
   }
@@ -941,12 +943,14 @@ bool StunAddressAttribute::Write(ByteBufferWriter* buf) const {
                                           sizeof(v4addr)));
       break;
     }
+#ifndef WEBRTC_NO_INET6
     case AF_INET6: {
       in6_addr v6addr = address_.ipaddr().ipv6_address();
       buf->Write(ArrayView<const uint8_t>(reinterpret_cast<uint8_t*>(&v6addr),
                                           sizeof(v6addr)));
       break;
     }
+#endif
   }
   return true;
 }
@@ -977,6 +981,7 @@ IPAddress StunXorAddressAttribute::GetXoredIP() const {
         v4addr.s_addr = (v4addr.s_addr ^ HostToNetwork32(kStunMagicCookie));
         return IPAddress(v4addr);
       }
+#ifndef WEBRTC_NO_INET6
       case AF_INET6: {
         in6_addr v6addr = ip.ipv6_address();
         const std::string& transaction_id = owner_->transaction_id();
@@ -995,6 +1000,7 @@ IPAddress StunXorAddressAttribute::GetXoredIP() const {
         }
         break;
       }
+#endif
     }
   }
   // Invalid ip family or transaction ID, or missing owner.
@@ -1031,12 +1037,14 @@ bool StunXorAddressAttribute::Write(ByteBufferWriter* buf) const {
           reinterpret_cast<const uint8_t*>(&v4addr), sizeof(v4addr)));
       break;
     }
+#ifndef WEBRTC_NO_INET6
     case AF_INET6: {
       in6_addr v6addr = xored_ip.ipv6_address();
       buf->Write(ArrayView<const uint8_t>(
           reinterpret_cast<const uint8_t*>(&v6addr), sizeof(v6addr)));
       break;
     }
+#endif
   }
   return true;
 }

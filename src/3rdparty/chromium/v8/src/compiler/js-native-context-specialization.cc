@@ -6,6 +6,8 @@
 
 #include <optional>
 
+#include <algorithm>
+
 #include "src/base/logging.h"
 #include "src/builtins/accessors.h"
 #include "src/codegen/code-factory.h"

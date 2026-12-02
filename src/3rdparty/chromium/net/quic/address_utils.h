@@ -39,10 +39,12 @@ inline IPAddress ToIPAddress(quiche::QuicheIpAddress address) {
       // `s_addr` is a `uint32_t`, but it is already in network byte order.
       return IPAddress(base::byte_span_from_ref(raw_address.s_addr));
     }
+#if !BUILDFLAG(IS_OS2)
     case quiche::IpAddressFamily::IP_V6: {
       in6_addr raw_address = address.GetIPv6();
       return IPAddress(raw_address.s6_addr);
     }
+#endif
     default:
       DCHECK_EQ(address.address_family(), quiche::IpAddressFamily::IP_UNSPEC);
       return IPAddress();
@@ -66,9 +68,11 @@ inline quiche::QuicheIpAddress ToQuicheIpAddress(net::IPAddress address) {
   if (address.IsIPv4()) {
     return quiche::QuicheIpAddress(ToInAddr(address));
   }
+#if !defined(OS_OS2)
   if (address.IsIPv6()) {
     return quiche::QuicheIpAddress(ToIn6Addr(address));
   }
+#endif
 
   DCHECK(address.empty());
   return quiche::QuicheIpAddress();

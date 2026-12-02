@@ -27,8 +27,14 @@
 #include "partition_alloc/partition_alloc_base/win/windows_handle_util.h"
 #endif
 
+#if PA_BUILDFLAG(IS_OS2)
+#include "base/os2/os2_toolkit.h"
+#endif
+
 #if PA_BUILDFLAG(IS_WIN)
 #include "partition_alloc/page_allocator_internals_win.h"
+#elif PA_BUILDFLAG(IS_OS2)
+#include "partition_alloc/page_allocator_internals_os2.h"
 #elif PA_BUILDFLAG(IS_POSIX)
 #include "partition_alloc/page_allocator_internals_posix.h"
 #elif PA_BUILDFLAG(IS_FUCHSIA)

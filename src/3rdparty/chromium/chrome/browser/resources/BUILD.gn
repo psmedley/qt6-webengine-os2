@@ -138,6 +138,9 @@ group("resources") {
       "signin/batch_upload:resources",
       "signin/signout_confirmation:resources",
     ]
+    if (is_chromeos_lacros || enable_dice_support) {
+      public_deps += [ "intro:resources" ]
+    }
   }
 
   if (enable_webui_tab_strip) {

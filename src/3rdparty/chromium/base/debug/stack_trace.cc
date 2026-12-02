@@ -309,6 +309,7 @@ void StackTrace::PrintWithPrefix(cstring_view prefix_string) const {
   PrintWithPrefixImpl(prefix_string);
 }
 
+#if !defined(__UCLIBC__) && !defined(_AIX) && !defined(OS_OS2)
 void StackTrace::OutputToStream(std::ostream* os) const {
   OutputToStreamWithPrefix(os, {});
 }
@@ -323,6 +324,7 @@ void StackTrace::OutputToStreamWithPrefix(std::ostream* os,
   }
   OutputToStreamWithPrefixImpl(os, prefix_string);
 }
+#endif
 
 std::string StackTrace::ToString() const {
   return ToStringWithPrefix({});
@@ -330,7 +332,7 @@ std::string StackTrace::ToString() const {
 
 std::string StackTrace::ToStringWithPrefix(cstring_view prefix_string) const {
   std::stringstream stream;
-#if !defined(__UCLIBC__) && !defined(_AIX)
+#if !defined(__UCLIBC__) && !defined(_AIX) && !defined(OS_OS2)
   OutputToStreamWithPrefix(&stream, prefix_string);
 #endif
   return stream.str();
@@ -354,7 +356,7 @@ bool StackTrace::ShouldSuppressOutput() {
 }
 
 std::ostream& operator<<(std::ostream& os, const StackTrace& s) {
-#if !defined(__UCLIBC__) && !defined(_AIX)
+#if !defined(__UCLIBC__) && !defined(_AIX) && !defined(OS_OS2)
   s.OutputToStream(&os);
 #else
   os << "StackTrace::OutputToStream not implemented.";

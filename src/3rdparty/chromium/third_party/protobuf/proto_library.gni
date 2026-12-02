@@ -164,7 +164,7 @@ proto_python_root = "$root_out_dir/pyproto"
 proto_js_root = "$root_out_dir/jsproto"
 proto_ts_root = "$root_gen_dir/tsproto"
 
-if (host_os == "win") {
+if (host_os == "win" || host_os == "os2") {
   _host_executable_suffix = ".exe"
 } else {
   _host_executable_suffix = ""

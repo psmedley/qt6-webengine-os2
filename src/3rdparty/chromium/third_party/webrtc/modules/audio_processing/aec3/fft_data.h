@@ -42,9 +42,10 @@ struct FftData {
     im.fill(0.f);
   }
 
+#ifndef __OS2__
   // Computes the power spectrum of the data.
   void SpectrumAVX2(ArrayView<float> power_spectrum) const;
-
+#endif
   // Computes the power spectrum of the data.
   void Spectrum(Aec3Optimization optimization,
                 ArrayView<float> power_spectrum) const {
@@ -65,9 +66,11 @@ struct FftData {
         power_spectrum[kFftLengthBy2] = re[kFftLengthBy2] * re[kFftLengthBy2] +
                                         im[kFftLengthBy2] * im[kFftLengthBy2];
       } break;
+#ifndef __OS2__
       case Aec3Optimization::kAvx2:
         SpectrumAVX2(power_spectrum);
         break;
+#endif
 #endif
       default:
         std::transform(re.begin(), re.end(), im.begin(), power_spectrum.begin(),

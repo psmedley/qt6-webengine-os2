@@ -61,7 +61,7 @@ std::unique_ptr<PosixFileDescriptorInfo> CreateDefaultPosixFilesToMap(
   std::unique_ptr<PosixFileDescriptorInfo> files_to_register(
       PosixFileDescriptorInfoImpl::Create());
 
-// Mac shared memory doesn't use file descriptors.
+// Mac and OS/2 shared memory doesn't use file descriptors.
 #if !BUILDFLAG(IS_APPLE)
   const bool share_channel_fd = true;
   if (share_channel_fd) {

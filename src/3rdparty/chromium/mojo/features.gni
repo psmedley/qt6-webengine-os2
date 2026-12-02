@@ -20,5 +20,8 @@ declare_args() {
   #
   # We also enable this by default for fuzzer builds, since some active fuzzers
   # require the legacy implementation.
-  mojo_support_legacy_core = target_os == "chromeos" || use_libfuzzer
+  # OS/2 uses the legacy Mojo Core: ChannelPosix passes SHMEM/socket handles
+  # via LIBCx in its own extra header, which is not implemented for ipcz.
+  mojo_support_legacy_core =
+      target_os == "chromeos" || target_os == "os2" || use_libfuzzer
 }

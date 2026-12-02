@@ -70,6 +70,10 @@
 #include "base/mac/mac_util.h"
 #endif  // BUILDFLAG(IS_MAC)
 
+#if BUILDFLAG(IS_OS2)
+#include <libcx/net.h>
+#endif
+
 namespace net {
 
 namespace {
@@ -77,6 +81,39 @@ namespace {
 constexpr int kBindRetries = 10;
 constexpr int kPortStart = 1024;
 constexpr int kPortEnd = 65535;
+
+#if BUILDFLAG(IS_OS2)
+// When enabling multicast using setsockopt(IP_MULTICAST_IF) OS/2
+// requires passing IPv4 address instead of interface index. This function
+// resolves IPv4 address by interface index. The |address| is returned in
+// network order.
+// in_addr::s_addr is u_long in kLIBC (OS/2 Toolkit legacy), too much work to fix
+// it now.
+int GetIPv4AddressFromIndex(int socket, uint32_t index, u_long* address) {
+  if (!index) {
+    *address = htonl(INADDR_ANY);
+    return OK;
+  }
+
+  sockaddr_in* result = nullptr;
+
+  ifreq ifr;
+  ifr.ifr_addr.sa_family = AF_INET;
+  if (!if_indextoname(index, ifr.ifr_name))
+    return MapSystemError(errno);
+  int rv = ioctl(socket, SIOCGIFADDR, &ifr);
+  if (rv == -1)
+    return MapSystemError(errno);
+  result = reinterpret_cast<sockaddr_in*>(&ifr.ifr_addr);
+
+  if (!result)
+    return ERR_ADDRESS_INVALID;
+
+  *address = result->sin_addr.s_addr;
+  return OK;
+}
+
+#endif  // BUILDFLAG(IS_OS2)
 
 int GetSocketFDHash(int fd) {
   return fd ^ 1595649551;
@@ -537,6 +574,7 @@ int UDPSocketPosix::SetRecvTos() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   uint32_t ecn = 1;
+#if defined(IPV6_RECVTCLASS)  // Not available on OS/2 (no IPv6).
   if (addr_family_ == AF_INET6) {
     if (setsockopt(socket_, IPPROTO_IPV6, IPV6_RECVTCLASS, &ecn, sizeof(ecn)) !=
         0) {
@@ -558,19 +596,25 @@ int UDPSocketPosix::SetRecvTos() {
     }
 #endif  // BUILDFLAG(IS_APPLE)
   }
+#endif  // defined(IPV6_RECVTCLASS)
 
+#if defined(IP_RECVTOS)
   int rv = setsockopt(socket_, IPPROTO_IP, IP_RECVTOS, &ecn, sizeof(ecn));
   return rv == 0 ? OK : MapSystemError(errno);
+#else
+  // ECN reporting isn't supported (e.g. OS/2); carry on without it.
+  return OK;
+#endif
 }
 
 void UDPSocketPosix::SetMsgConfirm(bool confirm) {
-#if !BUILDFLAG(IS_APPLE)
+#if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_OS2)
   if (confirm) {
     sendto_flags_ |= MSG_CONFIRM;
   } else {
     sendto_flags_ &= ~MSG_CONFIRM;
   }
-#endif  // !BUILDFLAG(IS_APPLE)
+#endif  // !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_OS2)
 }
 
 int UDPSocketPosix::AllowAddressReuse() {
@@ -881,9 +925,14 @@ int UDPSocketPosix::SetMulticastOptions() {
       rv = setsockopt(socket_, IPPROTO_IP, IP_MULTICAST_LOOP,
                       &loop, sizeof(loop));
     } else {
+#if !defined(OS_OS2)
       u_int loop = 0;
       rv = setsockopt(socket_, IPPROTO_IPV6, IPV6_MULTICAST_LOOP,
                       &loop, sizeof(loop));
+#else
+      rv = -1;
+      errno = EAFNOSUPPORT;
+#endif
     }
     if (rv < 0)
       return MapSystemError(errno);
@@ -895,10 +944,15 @@ int UDPSocketPosix::SetMulticastOptions() {
       rv = setsockopt(socket_, IPPROTO_IP, IP_MULTICAST_TTL,
                       &ttl, sizeof(ttl));
     } else {
+#if !defined(OS_OS2)
       // Signed integer. -1 to use route default.
       int ttl = multicast_time_to_live_;
       rv = setsockopt(socket_, IPPROTO_IPV6, IPV6_MULTICAST_HOPS,
                       &ttl, sizeof(ttl));
+#else
+      rv = -1;
+      errno = EAFNOSUPPORT;
+#endif
     }
     if (rv < 0)
       return MapSystemError(errno);
@@ -906,15 +960,24 @@ int UDPSocketPosix::SetMulticastOptions() {
   if (multicast_interface_ != 0) {
     switch (addr_family_) {
       case AF_INET: {
+#if defined(OS_OS2)
+        ip_mreq mreq = {};
+        int error = GetIPv4AddressFromIndex(socket_, multicast_interface_,
+                                            &mreq.imr_interface.s_addr);
+        if (error != OK)
+          return error;
+#else   //  defined(OS_OS2)
         ip_mreqn mreq = {};
         mreq.imr_ifindex = multicast_interface_;
         mreq.imr_address.s_addr = htonl(INADDR_ANY);
+#endif  //  !defined(OS_OS2)
         int rv = setsockopt(socket_, IPPROTO_IP, IP_MULTICAST_IF,
                             reinterpret_cast<const char*>(&mreq), sizeof(mreq));
         if (rv)
           return MapSystemError(errno);
         break;
       }
+#if !defined(OS_OS2)
       case AF_INET6: {
         uint32_t interface_index = multicast_interface_;
         int rv = setsockopt(socket_, IPPROTO_IPV6, IPV6_MULTICAST_IF,
@@ -924,6 +987,7 @@ int UDPSocketPosix::SetMulticastOptions() {
           return MapSystemError(errno);
         break;
       }
+#endif
       default:
         NOTREACHED() << "Invalid address family";
     }
@@ -971,9 +1035,17 @@ int UDPSocketPosix::JoinGroup(const IPAddress& group_address) const {
     case IPAddress::kIPv4AddressSize: {
       if (addr_family_ != AF_INET)
         return ERR_ADDRESS_INVALID;
+#if defined(OS_OS2)
+      ip_mreq mreq = {};
+      int error = GetIPv4AddressFromIndex(socket_, multicast_interface_,
+                                          &mreq.imr_interface.s_addr);
+      if (error != OK)
+        return error;
+#else
       ip_mreqn mreq = {};
       mreq.imr_ifindex = multicast_interface_;
       mreq.imr_address.s_addr = htonl(INADDR_ANY);
+#endif
       mreq.imr_multiaddr = ToInAddr(group_address);
       int rv = setsockopt(socket_, IPPROTO_IP, IP_ADD_MEMBERSHIP,
                           &mreq, sizeof(mreq));
@@ -981,6 +1053,7 @@ int UDPSocketPosix::JoinGroup(const IPAddress& group_address) const {
         return MapSystemError(errno);
       return OK;
     }
+#if !defined(OS_OS2)
     case IPAddress::kIPv6AddressSize: {
       if (addr_family_ != AF_INET6)
         return ERR_ADDRESS_INVALID;
@@ -993,6 +1066,7 @@ int UDPSocketPosix::JoinGroup(const IPAddress& group_address) const {
         return MapSystemError(errno);
       return OK;
     }
+#endif
     default:
       NOTREACHED() << "Invalid address family";
   }
@@ -1008,9 +1082,17 @@ int UDPSocketPosix::LeaveGroup(const IPAddress& group_address) const {
     case IPAddress::kIPv4AddressSize: {
       if (addr_family_ != AF_INET)
         return ERR_ADDRESS_INVALID;
+#if defined(OS_OS2)
+      ip_mreq mreq = {};
+      int error = GetIPv4AddressFromIndex(socket_, multicast_interface_,
+                                          &mreq.imr_interface.s_addr);
+      if (error != OK)
+        return error;
+#else
       ip_mreqn mreq = {};
       mreq.imr_ifindex = multicast_interface_;
       mreq.imr_address.s_addr = INADDR_ANY;
+#endif
       mreq.imr_multiaddr = ToInAddr(group_address);
       int rv = setsockopt(socket_, IPPROTO_IP, IP_DROP_MEMBERSHIP,
                           &mreq, sizeof(mreq));
@@ -1018,6 +1100,7 @@ int UDPSocketPosix::LeaveGroup(const IPAddress& group_address) const {
         return MapSystemError(errno);
       return OK;
     }
+#if !defined(OS_OS2)
     case IPAddress::kIPv6AddressSize: {
       if (addr_family_ != AF_INET6)
         return ERR_ADDRESS_INVALID;
@@ -1034,6 +1117,7 @@ int UDPSocketPosix::LeaveGroup(const IPAddress& group_address) const {
         return MapSystemError(errno);
       return OK;
     }
+#endif
     default:
       NOTREACHED() << "Invalid address family";
   }
@@ -1101,12 +1185,14 @@ int UDPSocketPosix::SetTos(DiffServCodePoint dscp, EcnCodePoint ecn) {
   // Set the IPv4 option in all cases to support dual-stack sockets.
   int rv = setsockopt(socket_, IPPROTO_IP, IP_TOS, &dscp_and_ecn,
                       sizeof(dscp_and_ecn));
+#if !defined(OS_OS2)
   if (addr_family_ == AF_INET6) {
     // In the IPv6 case, the previous socksetopt may fail because of a lack of
     // dual-stack support. Therefore ignore the previous return value.
     rv = setsockopt(socket_, IPPROTO_IPV6, IPV6_TCLASS,
                     &dscp_and_ecn, sizeof(dscp_and_ecn));
   }
+#endif
   if (rv < 0)
     return MapSystemError(errno);
   return OK;

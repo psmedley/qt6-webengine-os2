@@ -158,6 +158,7 @@ uint16_t ComputeNetworkCostByType(int type,
   }
 }
 
+#ifndef WEBRTC_NO_INET6
 bool IsIgnoredIPv6(bool allow_mac_based_ipv6, const InterfaceAddress& ip) {
   if (ip.family() != AF_INET6) {
     return false;
@@ -185,6 +186,7 @@ bool IsIgnoredIPv6(bool allow_mac_based_ipv6, const InterfaceAddress& ip) {
 
   return false;
 }
+#endif  // WEBRTC_NO_INET6
 
 // Note: consider changing to const Network* as arguments
 // if/when considering other changes that should not trigger
@@ -350,6 +352,7 @@ std::vector<const Network*> NetworkManagerBase::GetAnyAddressNetworks() {
   }
   networks.push_back(ipv4_any_address_network_.get());
 
+#ifndef WEBRTC_NO_INET6
   if (!ipv6_any_address_network_) {
     const IPAddress ipv6_any_address(in6addr_any);
     ipv6_any_address_network_ =
@@ -359,6 +362,7 @@ std::vector<const Network*> NetworkManagerBase::GetAnyAddressNetworks() {
     ipv6_any_address_network_->AddIP(ipv6_any_address);
   }
   networks.push_back(ipv6_any_address_network_.get());
+#endif
   return networks;
 }
 
@@ -626,6 +630,7 @@ void BasicNetworkManager::ConvertIfAddrs(
       continue;
     }
 
+#ifndef WEBRTC_NO_INET6
     // Special case for IPv6 address.
     if (cursor->ifa_addr->sa_family == AF_INET6) {
       if (IsIgnoredIPv6(allow_mac_based_ipv6_, ip)) {
@@ -634,6 +639,7 @@ void BasicNetworkManager::ConvertIfAddrs(
       scope_id =
           reinterpret_cast<sockaddr_in6*>(cursor->ifa_addr)->sin6_scope_id;
     }
+#endif
 
     int prefix_length = CountIPMaskBits(mask);
     prefix = TruncateIP(ip, prefix_length);
@@ -805,6 +811,7 @@ bool BasicNetworkManager::CreateNetworks(
             ip = IPAddress(v4_addr->sin_addr);
             break;
           }
+#ifndef WEBRTC_NO_INET6
           case AF_INET6: {
             sockaddr_in6* v6_addr =
                 reinterpret_cast<sockaddr_in6*>(address->Address.lpSockaddr);
@@ -832,6 +839,7 @@ bool BasicNetworkManager::CreateNetworks(
             ip = InterfaceAddress(v6_addr->sin6_addr, ip_address_attributes);
             break;
           }
+#endif
           default: {
             continue;
           }
@@ -1150,6 +1158,7 @@ IPAddress Network::GetBestIP() const {
     return static_cast<IPAddress>(ips_.at(0));
   }
 
+#ifndef WEBRTC_NO_INET6
   InterfaceAddress selected_ip, link_local_ip, ula_ip;
 
   for (const InterfaceAddress& ip : ips_) {
@@ -1186,6 +1195,9 @@ IPAddress Network::GetBestIP() const {
   }
 
   return static_cast<IPAddress>(selected_ip);
+#else
+  return IPAddress();
+#endif
 }
 
 MdnsResponderInterface* Network::GetMdnsResponder() const {

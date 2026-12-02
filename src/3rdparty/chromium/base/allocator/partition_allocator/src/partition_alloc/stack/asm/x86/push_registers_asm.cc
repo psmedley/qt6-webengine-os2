@@ -24,7 +24,7 @@ asm(
     ".globl _PAPushAllRegistersAndIterateStack            \n"
     ".private_extern _PAPushAllRegistersAndIterateStack   \n"
     "_PAPushAllRegistersAndIterateStack:                  \n"
-#elif defined(_WIN32)
+#elif defined(_WIN32) || defined(__OS2__)
     ".att_syntax                                          \n"
     ".globl _PAPushAllRegistersAndIterateStack            \n"
     "_PAPushAllRegistersAndIterateStack:                  \n"

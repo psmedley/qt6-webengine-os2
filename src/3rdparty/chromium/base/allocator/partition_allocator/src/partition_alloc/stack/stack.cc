@@ -19,6 +19,9 @@
 
 #if PA_BUILDFLAG(IS_WIN)
 #include <windows.h>
+#elif PA_BUILDFLAG(IS_OS2)
+#define INCL_DOS
+#include <os2.h>
 #else
 #include <pthread.h>
 #endif
@@ -53,6 +56,16 @@ void* GetStackTop() {
 
 void* GetStackTop() {
   return pthread_get_stackaddr_np(pthread_self());
+}
+
+#elif PA_BUILDFLAG(IS_OS2)
+
+void* GetStackTop() {
+  // based on third_party/blink/renderer/platform/wtf/stack_util.cc
+  PTIB ptib;
+  DosGetInfoBlocks(&ptib, NULL);
+  // tib_pstacklimit is the high stack address - just what we need.
+  return ptib->tib_pstacklimit;
 }
 
 #elif PA_BUILDFLAG(IS_POSIX) || PA_BUILDFLAG(IS_FUCHSIA)

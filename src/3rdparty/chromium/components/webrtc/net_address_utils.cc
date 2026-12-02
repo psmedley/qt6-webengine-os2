@@ -42,11 +42,13 @@ webrtc::IPAddress NetIPAddressToRtcIPAddress(const net::IPAddress& ip_address) {
     address = webrtc::NetworkToHost32(address);
     return webrtc::IPAddress(address);
   }
+#ifndef __OS2__
   if (ip_address.IsIPv6()) {
     in6_addr address;
     UNSAFE_TODO(memcpy(&address, ip_address.bytes().data(), sizeof(in6_addr)));
     return webrtc::IPAddress(address);
   }
+#endif
   return webrtc::IPAddress();
 }
 

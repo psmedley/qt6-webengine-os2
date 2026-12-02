@@ -291,7 +291,8 @@ std::unique_ptr<PrintSettings> PrintSettingsFromJobSettings(
     settings->set_is_modifiable(is_modifiable.value());
   }
 
-#if BUILDFLAG(IS_CHROMEOS) || (BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_CUPS))
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2) || \
+    (BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_CUPS))
   const base::Value::Dict* advanced_settings =
       job_settings.FindDict(kSettingAdvancedSettings);
   if (advanced_settings) {
@@ -304,10 +305,10 @@ std::unique_ptr<PrintSettings> PrintSettingsFromJobSettings(
       }
     }
   }
-#endif  // BUILDFLAG(IS_CHROMEOS) || (BUILDFLAG(IS_LINUX) &&
-        // BUILDFLAG(USE_CUPS))
+#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2) ||
+        // (BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_CUPS))
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
   bool send_user_info =
       job_settings.FindBool(kSettingSendUserInfo).value_or(false);
   settings->set_send_user_info(send_user_info);
@@ -318,17 +319,21 @@ std::unique_ptr<PrintSettings> PrintSettingsFromJobSettings(
     }
   }
 
+#if BUILDFLAG(IS_CHROMEOS)
   const std::string* oauth_token =
       job_settings.FindString(kSettingChromeOSAccessOAuthToken);
   if (oauth_token) {
     settings->set_oauth_token(*oauth_token);
   }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   const std::string* pin_value = job_settings.FindString(kSettingPinValue);
   if (pin_value) {
     settings->set_pin_value(*pin_value);
   }
+#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
 
+#if BUILDFLAG(IS_CHROMEOS)
   const base::Value::List* client_info_list =
       job_settings.FindList(kSettingIppClientInfo);
   if (client_info_list) {

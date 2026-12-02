@@ -962,3 +962,8 @@ namespace internal {
 }  // namespace internal
 }  // namespace protobuf
 }  // namespace google
+
+#ifdef __OS2__
+#undef minor
+#undef major
+#endif

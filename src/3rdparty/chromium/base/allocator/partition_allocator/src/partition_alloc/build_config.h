@@ -22,7 +22,7 @@
 //
 // Operating system:
 //   IS_IOS / IS_AIX / IS_ASMJS / IS_FREEBSD / IS_FUCHSIA / IS_LINUX / IS_MAC /
-//   IS_NETBSD / IS_OPENBSD / IS_QNX / IS_SOLARIS / IS_WIN
+//   IS_NETBSD / IS_OPENBSD / IS_OS2 / IS_QNX / IS_SOLARIS / IS_WIN
 //
 // Operating system family:
 //   IS_APPLE / IS_BSD / IS_POSIX
@@ -108,6 +108,8 @@
 #define PA_IS_AIX
 #elif defined(__asmjs__) || defined(__wasm__)
 #define PA_IS_ASMJS
+#elif defined(__OS2__)
+#define PA_IS_OS2
 #endif
 
 // NOTE: Adding a new port? Please follow
@@ -124,7 +126,7 @@
 #if defined(PA_IS_AIX) || defined(PA_IS_ASMJS) || defined(PA_IS_FREEBSD) ||  \
     defined(PA_IS_IOS) || defined(PA_IS_LINUX) || defined(PA_IS_CHROMEOS) || \
     defined(PA_IS_MAC) || defined(PA_IS_NETBSD) || defined(PA_IS_OPENBSD) || \
-    defined(PA_IS_QNX) || defined(PA_IS_SOLARIS) ||                          \
+    defined(PA_IS_QNX) || defined(PA_IS_SOLARIS) || defined(PA_IS_OS2) ||    \
     PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_CHROMEOS)
 #define PA_IS_POSIX
 #endif
@@ -492,6 +494,13 @@
 #define PA_BUILDFLAG_INTERNAL_IS_WIN() (0)
 #endif
 #undef PA_IS_WIN
+
+#if defined(PA_IS_OS2)
+#define PA_BUILDFLAG_INTERNAL_IS_OS2() (1)
+#else
+#define PA_BUILDFLAG_INTERNAL_IS_OS2() (0)
+#endif
+#undef PA_IS_OS2
 
 #if defined(PA_LIBC_GLIBC)
 #define PA_BUILDFLAG_INTERNAL_PA_LIBC_GLIBC() (1)

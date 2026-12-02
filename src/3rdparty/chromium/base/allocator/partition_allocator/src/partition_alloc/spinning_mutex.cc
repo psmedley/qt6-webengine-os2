@@ -32,11 +32,17 @@
 #endif  // PA_CONFIG(HAS_LINUX_KERNEL)
 
 #if !PA_CONFIG(HAS_LINUX_KERNEL) && !PA_BUILDFLAG(IS_WIN) && \
-    !PA_BUILDFLAG(IS_APPLE) && !PA_BUILDFLAG(IS_POSIX) &&    \
+    !PA_BUILDFLAG(IS_APPLE) &&                               \
+    (!PA_BUILDFLAG(IS_POSIX) || PA_BUILDFLAG(IS_OS2)) &&     \
     !PA_BUILDFLAG(IS_FUCHSIA)
 #include "partition_alloc/partition_alloc_base/threading/platform_thread.h"
 
-#if PA_BUILDFLAG(IS_POSIX)
+#if PA_BUILDFLAG(IS_OS2)
+// OS/2 uses the spinlock fallback: kLIBC's pthread mutexes are not a fast
+// userspace lock.
+#include <pthread.h>
+#define PA_YIELD_THREAD pthread_yield()
+#elif PA_BUILDFLAG(IS_POSIX)
 #include <sched.h>
 #define PA_YIELD_THREAD sched_yield()
 #else  // Other OS
@@ -272,7 +278,7 @@ void SpinningMutex::LockSlow() {
   }
 }
 
-#elif PA_BUILDFLAG(IS_POSIX)
+#elif PA_BUILDFLAG(IS_POSIX) && !PA_BUILDFLAG(IS_OS2)
 
 void SpinningMutex::LockSlow() {
   int retval = pthread_mutex_lock(&lock_);

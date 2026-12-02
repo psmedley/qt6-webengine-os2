@@ -694,6 +694,10 @@ WebEngineContext::WebEngineContext()
 
     // Enable sandboxing on OS X and Linux (Desktop / Embedded) by default.
     bool disable_sandbox = qEnvironmentVariableIsSet(kDisableSandboxEnv);
+#if defined(Q_OS_OS2)
+    // There is no sandbox implementation on OS/2.
+    parsedCommandLine.AppendSwitch(sandbox::policy::switches::kNoSandbox);
+#endif
     if (disable_sandbox) {
         parsedCommandLine.AppendSwitch(sandbox::policy::switches::kNoSandbox);
         qInfo("Sandboxing disabled by user.");

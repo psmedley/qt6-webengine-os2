@@ -48,6 +48,9 @@ static_assert(sizeof(base::stat_wrapper_t::st_size) >= 8);
 #include "base/notimplemented.h"
 #endif
 
+#if !defined(O_BINARY)
+#define O_BINARY 0
+#endif
 namespace base {
 
 // Make sure our Whence mappings match the system headers.
@@ -104,7 +107,8 @@ bool IsOpenAppend(PlatformFile file) {
 }
 
 int CallFtruncate(PlatformFile file, int64_t length) {
-#if BUILDFLAG(IS_BSD) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FUCHSIA)
+#if BUILDFLAG(IS_BSD) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FUCHSIA) || \
+    BUILDFLAG(IS_OS2)
   return HANDLE_EINTR(ftruncate(file, length));
 #else
   return HANDLE_EINTR(ftruncate64(file, length));
@@ -655,6 +659,8 @@ void File::DoInitialize(const FilePath& path, uint32_t flags) {
   }
 
   static_assert(O_RDONLY == 0, "O_RDONLY must equal zero");
+
+  open_flags |= O_BINARY;
 
   mode_t mode = S_IRUSR | S_IWUSR;
 #if BUILDFLAG(IS_CHROMEOS)

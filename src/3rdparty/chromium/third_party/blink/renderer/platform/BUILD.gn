@@ -1703,6 +1703,13 @@ jumbo_component("platform") {
     "peerconnection/rtc_video_decoder_factory.cc",
   ]
 
+  if (is_os2) {
+    # Compiled with '#pragma GCC target("no-sse")' on OS/2 (GCC >= 10 stack
+    # alignment problems). The pragma must precede every include, which it
+    # can't in a jumbo unit (always_inline target mismatch with base/check.h).
+    jumbo_excluded_sources += [ "graphics/parkable_image_manager.cc" ]
+  }
+
   if (is_mac) {
     sources += [
       "audio/mac/fft_frame_mac.cc",
@@ -1952,6 +1959,12 @@ jumbo_component("platform") {
     sources += [ "fonts/fuchsia/font_cache_fuchsia.cc" ]
   }
 
+  if (is_os2) {
+    sources += [
+      "fonts/os2/font_cache_os2.cc",
+    ]
+  }
+
   if (use_minikin_hyphenation) {
     sources += [
       "text/hyphenation/hyphenation_minikin.cc",
@@ -1994,10 +2007,15 @@ jumbo_component("platform") {
     ]
   }
 
-  if (current_cpu == "x86" || current_cpu == "x64") {
+  if ((current_cpu == "x86" && !is_os2) || current_cpu == "x64") {
     deps += [ ":blink_x86_avx" ]
     sources += [ "audio/cpu/x86/delay_sse2.cc" ]
     allow_circular_includes_from += [ ":blink_x86_avx" ]
+  }
+
+  if (is_os2) {
+    # No AVX on OS/2 (see blink_x86_avx), but the SSE2 delay kernel is used.
+    sources += [ "audio/cpu/x86/delay_sse2.cc" ]
   }
 
   if (current_cpu == "arm64" || (current_cpu == "arm" && arm_use_neon)) {
@@ -2692,7 +2710,7 @@ group("blink_platform_unittests_data") {
   ]
 }
 
-if (current_cpu == "x86" || current_cpu == "x64") {
+if ((current_cpu == "x86" && !is_os2) || current_cpu == "x64") {
   source_set("blink_x86_avx") {
     sources = blink_platform_avx_files
     configs += [

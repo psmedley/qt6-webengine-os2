@@ -27,7 +27,8 @@ ClockSnapshotVector CaptureClockSnapshots() {
 #if !PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE) && \
     !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN) &&   \
     !PERFETTO_BUILDFLAG(PERFETTO_OS_NACL) &&  \
-    !PERFETTO_BUILDFLAG(PERFETTO_OS_QNX)
+    !PERFETTO_BUILDFLAG(PERFETTO_OS_QNX) &&   \
+    !PERFETTO_BUILDFLAG(PERFETTO_OS_OS2)
   struct {
     clockid_t id;
     protos::pbzero::BuiltinClock type;

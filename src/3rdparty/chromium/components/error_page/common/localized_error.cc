@@ -897,7 +897,7 @@ void AddSuggestionsDetails(int error_code,
   }
 
   // TODO(crbug.com/40199702): Provide meaningful strings for Fuchsia.
-#if !BUILDFLAG(IS_FUCHSIA)
+#if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_OS2)
   if (suggestions & SUGGEST_PROXY_CONFIG) {
     // Custom body string.
     std::u16string inner =

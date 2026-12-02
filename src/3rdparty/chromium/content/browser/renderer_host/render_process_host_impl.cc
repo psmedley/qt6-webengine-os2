@@ -5678,7 +5678,7 @@ void RenderProcessHostImpl::OnProcessLaunched() {
       base::BindRepeating(&RenderProcessHostImpl::BindTracedProcess,
                           instance_weak_factory_.GetWeakPtr()));
 
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_OS2)
   system_tracing_service_ = std::make_unique<tracing::SystemTracingService>();
   child_process_->EnableSystemTracingService(
       system_tracing_service_->BindAndPassPendingRemote());
@@ -5881,6 +5881,13 @@ void RenderProcessHostImpl::ProvideStatusFileForRenderer() {
 #endif
 
 void RenderProcessHostImpl::ProvideSwapFileForRenderer() {
+#if BUILDFLAG(IS_OS2)
+  // LIBCx can only pass sockets and shared memory between processes, not
+  // regular file descriptors, so the renderer would receive an fd number that
+  // is invalid (or refers to an unrelated file) there. The renderer works
+  // without a swap file and keeps parked data in memory.
+  return;
+#else
   // In Incognito, nothing should be written to disk. Don't provide a file..
   if (GetBrowserContext()->IsOffTheRecord())
     return;
@@ -5913,6 +5920,7 @@ void RenderProcessHostImpl::ProvideSwapFileForRenderer() {
               allocator->ProvideTemporaryFile(std::move(file));
           },
           std::move(allocator)));
+#endif  // BUILDFLAG(IS_OS2)
 }
 
 #if BUILDFLAG(IS_ANDROID)

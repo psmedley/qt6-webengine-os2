@@ -28,6 +28,11 @@
 #include "third_party/skia/include/ports/SkFontScanner_FreeType.h"
 #endif
 
+#if BUILDFLAG(IS_OS2)
+#include "third_party/skia/include/ports/SkFontMgr_fontconfig.h"
+#include "third_party/skia/include/ports/SkFontScanner_FreeType.h"
+#endif
+
 #if BUILDFLAG(IS_FUCHSIA)
 #include <fuchsia/fonts/cpp/fidl.h>
 #include <lib/sys/cpp/component_context.h>
@@ -75,6 +80,9 @@ static sk_sp<SkFontMgr> fontmgr_factory() {
                                  SkFontScanner_Make_FreeType())
              : nullptr;
 #endif
+#elif BUILDFLAG(IS_OS2)
+  // OS/2 has no font service process; use fontconfig directly.
+  return SkFontMgr_New_FontConfig(nullptr, SkFontScanner_Make_FreeType());
 #elif BUILDFLAG(IS_FUCHSIA)
   fuchsia::fonts::ProviderSyncPtr provider;
   base::ComponentContextForProcess()->svc()->Connect(provider.NewRequest());

@@ -53,7 +53,7 @@ struct COMPONENT_EXPORT(PRINT_BACKEND) PrinterBasicInfo {
 
 using PrinterList = std::vector<PrinterBasicInfo>;
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
 
 struct COMPONENT_EXPORT(PRINT_BACKEND) AdvancedCapabilityValue {
   AdvancedCapabilityValue();
@@ -124,7 +124,7 @@ struct COMPONENT_EXPORT(PRINT_BACKEND) PaperMargins {
   int32_t left_margin_um;
 };
 
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
 
 #if BUILDFLAG(IS_WIN)
 
@@ -319,7 +319,7 @@ struct COMPONENT_EXPORT(PRINT_BACKEND) PrinterSemanticCapsAndDefaults {
   std::vector<gfx::Size> dpis;
   gfx::Size default_dpi;
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
   bool pin_supported = false;
   AdvancedCapabilities advanced_capabilities;
 
@@ -327,12 +327,11 @@ struct COMPONENT_EXPORT(PRINT_BACKEND) PrinterSemanticCapsAndDefaults {
   std::vector<mojom::PrintScalingType> print_scaling_types;
   mojom::PrintScalingType print_scaling_type_default =
       mojom::PrintScalingType::kUnknownPrintScalingType;
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
 
 #if BUILDFLAG(IS_WIN)
   std::optional<PageOutputQuality> page_output_quality;
 #endif  // BUILDFLAG(IS_WIN)
-};
 
 #if defined(UNIT_TEST)
 

@@ -2264,7 +2264,7 @@ TEST_F(URLCanonTest, CanonicalizeFileURL) {
     Component expected_host;
     Component expected_path;
   } cases[] = {
-#ifdef _WIN32
+#ifdef OS_DOSLIKE
       // Windows-style paths
       {"file:c:\\foo\\bar.html", "file:///C:/foo/bar.html", true, Component(),
        Component(7, 16)},
@@ -2339,7 +2339,7 @@ TEST_F(URLCanonTest, CanonicalizeFileURL) {
        Component(16, 1)},
       {"file://localhost/test", "file://localhost/test", true, Component(7, 9),
        Component(16, 5)},
-#endif  // _WIN32
+#endif  // OS_DOSLIKE
   };
 
   for (const auto& i : cases) {
@@ -2575,7 +2575,7 @@ TEST_F(URLCanonTest, CanonicalizeMailtoURL) {
   }
 }
 
-#ifndef WIN32
+#ifndef OS_DOSLIKE
 
 TEST_F(URLCanonTest, _itoa_s) {
   // We fill the buffer with 0xff to ensure that it's getting properly

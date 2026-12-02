@@ -53,6 +53,9 @@ typedef uint32_t MojoPlatformHandleType;
 // An Android IBinder reference.
 #define MOJO_PLATFORM_HANDLE_TYPE_BINDER ((MojoPlatformHandleType)6)
 
+// The |MojoPlatformHandle| value represents an OS/2 shared memory handle. Only
+// usable on OS/2 hosts.
+#define MOJO_PLATFORM_HANDLE_TYPE_OS2_SHMEM_HANDLE ((MojoPlatformHandleType)7)
 // |MojoPlatformHandle|: A handle to a native platform object.
 //
 //     |uint32_t struct_size|: The size of this structure. Used for versioning
