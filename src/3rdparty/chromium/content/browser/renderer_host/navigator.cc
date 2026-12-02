@@ -4,10 +4,12 @@
 
 #include "content/browser/renderer_host/navigator.h"
 
+#include <tuple>
 #include <utility>
 
 #include "base/check_op.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
@@ -15,6 +17,7 @@
 #include "base/time/time.h"
 #include "base/types/optional_util.h"
 #include "content/browser/child_process_security_policy_impl.h"
+#include "content/browser/interest_group/interest_group_features.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/debug_urls.h"
 #include "content/browser/renderer_host/frame_tree.h"
@@ -37,6 +40,7 @@
 #include "content/common/navigation_params_utils.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/disallow_activation_reason.h"
 #include "content/public/browser/global_request_id.h"
 #include "content/public/browser/invalidate_type.h"
 #include "content/public/browser/navigation_controller.h"
@@ -49,6 +53,7 @@
 #include "content/public/common/content_constants.h"
 #include "content/public/common/url_utils.h"
 #include "net/base/net_errors.h"
+#include "net/base/schemeful_site.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
@@ -68,6 +73,8 @@ using CrossOriginOpenerPolicyValue =
     network::mojom::CrossOriginOpenerPolicyValue;
 using CrossOriginEmbedderPolicyValue =
     network::mojom::CrossOriginEmbedderPolicyValue;
+using DocumentIsolationPolicyValue =
+    network::mojom::DocumentIsolationPolicyValue;
 
 // Map Cross-Origin-Opener-Policy header value to its corresponding WebFeature.
 std::optional<WebFeature> FeatureCoop(CrossOriginOpenerPolicyValue value) {
@@ -78,10 +85,9 @@ std::optional<WebFeature> FeatureCoop(CrossOriginOpenerPolicyValue value) {
       return WebFeature::kCrossOriginOpenerPolicySameOrigin;
     case CrossOriginOpenerPolicyValue::kSameOriginAllowPopups:
       return WebFeature::kCrossOriginOpenerPolicySameOriginAllowPopups;
-    case CrossOriginOpenerPolicyValue::kRestrictProperties:
-      return WebFeature::kCrossOriginOpenerPolicyRestrictProperties;
+    case CrossOriginOpenerPolicyValue::kNoopenerAllowPopups:
+      return WebFeature::kCrossOriginOpenerPolicyNoopenerAllowPopups;
     case CrossOriginOpenerPolicyValue::kSameOriginPlusCoep:
-    case CrossOriginOpenerPolicyValue::kRestrictPropertiesPlusCoep:
       return WebFeature::kCoopAndCoepIsolated;
   }
 }
@@ -97,10 +103,9 @@ std::optional<WebFeature> FeatureCoopRO(CrossOriginOpenerPolicyValue value) {
     case CrossOriginOpenerPolicyValue::kSameOriginAllowPopups:
       return WebFeature::
           kCrossOriginOpenerPolicySameOriginAllowPopupsReportOnly;
-    case CrossOriginOpenerPolicyValue::kRestrictProperties:
-      return WebFeature::kCrossOriginOpenerPolicyRestrictPropertiesReportOnly;
+    case CrossOriginOpenerPolicyValue::kNoopenerAllowPopups:
+      return WebFeature::kCrossOriginOpenerPolicyNoopenerAllowPopupsReportOnly;
     case CrossOriginOpenerPolicyValue::kSameOriginPlusCoep:
-    case CrossOriginOpenerPolicyValue::kRestrictPropertiesPlusCoep:
       return WebFeature::kCoopAndCoepIsolatedReportOnly;
   }
 }
@@ -128,6 +133,18 @@ std::optional<WebFeature> FeatureCoepRO(CrossOriginEmbedderPolicyValue value) {
       return WebFeature::kCrossOriginEmbedderPolicyCredentiallessReportOnly;
     case CrossOriginEmbedderPolicyValue::kRequireCorp:
       return WebFeature::kCrossOriginEmbedderPolicyRequireCorpReportOnly;
+  }
+}
+
+// Map Document-Isolation-Policy header value to its corresponding WebFeature.
+std::optional<WebFeature> FeatureDip(DocumentIsolationPolicyValue value) {
+  switch (value) {
+    case DocumentIsolationPolicyValue::kNone:
+      return std::nullopt;
+    case DocumentIsolationPolicyValue::kIsolateAndRequireCorp:
+      return WebFeature::kDocumentIsolationPolicyRequireCorp;
+    case DocumentIsolationPolicyValue::kIsolateAndCredentialless:
+      return WebFeature::kDocumentIsolationPolicyCredentialless;
   }
 }
 
@@ -172,6 +189,11 @@ void RecordWebPlatformSecurityMetrics(RenderFrameHostImpl* rfh,
   // [COEP]
   log(FeatureCoep(rfh->cross_origin_embedder_policy().value));
   log(FeatureCoepRO(rfh->cross_origin_embedder_policy().report_only_value));
+
+  // Document-Isolation-Policy
+  log(FeatureDip(rfh->policy_container_host()
+                     ->policies()
+                     .document_isolation_policy.value));
 
   // Record iframes embedded in cross-origin contexts without a CSP
   // frame-ancestor directive.
@@ -234,7 +256,11 @@ void RecordWebPlatformSecurityMetrics(RenderFrameHostImpl* rfh,
     DCHECK((page_coop == CoopValue::kSameOriginAllowPopups &&
             other_page_coop == CoopValue::kUnsafeNone) ||
            (page_coop == CoopValue::kUnsafeNone &&
-            other_page_coop == CoopValue::kSameOriginAllowPopups));
+            other_page_coop == CoopValue::kSameOriginAllowPopups) ||
+           (page_coop == CoopValue::kUnsafeNone &&
+            other_page_coop == CoopValue::kNoopenerAllowPopups) ||
+           (page_coop == CoopValue::kSameOriginAllowPopups &&
+            other_page_coop == CoopValue::kNoopenerAllowPopups));
     for (FrameTreeNode* frame_tree_node :
          other_tld->frame_tree_node()->frame_tree().Nodes()) {
       RenderFrameHostImpl* other_rfh = frame_tree_node->current_frame_host();
@@ -351,8 +377,8 @@ bool Navigator::CheckWebUIRendererDoesNotDisplayNormalURL(
   if (process_lock.is_error_page())
     return true;
 
-  bool frame_has_bindings = ((render_frame_host->GetEnabledBindings() &
-                              kWebUIBindingsPolicyMask) != 0);
+  bool frame_has_webui_bindings =
+      render_frame_host->GetEnabledBindings().HasAny(kWebUIBindingsPolicySet);
   bool is_allowed_in_web_ui_renderer =
       WebUIControllerFactoryRegistry::GetInstance()->IsURLAcceptableForWebUI(
           render_frame_host->GetProcess()->GetBrowserContext(), url);
@@ -366,14 +392,14 @@ bool Navigator::CheckWebUIRendererDoesNotDisplayNormalURL(
 
   // If the |render_frame_host| has any WebUI bindings, disallow URLs that are
   // not allowed in a WebUI renderer process.
-  if (frame_has_bindings) {
+  if (frame_has_webui_bindings) {
     // The process itself must have WebUI bit in the security policy.
     // Otherwise it indicates that there is a bug in browser process logic and
     // the browser process must be terminated.
     // TODO(nasko): Convert to CHECK() once it is confirmed this is not
     // violated in reality.
     if (!ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-            render_frame_host->GetProcess()->GetID())) {
+            render_frame_host->GetProcess()->GetDeprecatedID())) {
       base::debug::DumpWithoutCrashing();
     }
 
@@ -392,10 +418,8 @@ bool Navigator::CheckWebUIRendererDoesNotDisplayNormalURL(
       // process, it should be terminated, otherwise it is a bug in the
       // navigation logic and the browser process should be terminated to avoid
       // exposing users to security issues.
-      if (is_renderer_initiated_check)
-        return false;
-
-      CHECK(false);
+      CHECK(is_renderer_initiated_check);
+      return false;
     }
   }
 
@@ -450,10 +474,11 @@ bool Navigator::StartHistoryNavigationInNewSubframe(
     RenderFrameHostImpl* render_frame_host,
     mojo::PendingAssociatedRemote<mojom::NavigationClient>* navigation_client,
     blink::LocalFrameToken initiator_frame_token,
-    int initiator_process_id) {
+    int initiator_process_id,
+    base::TimeTicks actual_navigation_start) {
   return controller_.StartHistoryNavigationInNewSubframe(
       render_frame_host, navigation_client, initiator_frame_token,
-      initiator_process_id);
+      initiator_process_id, actual_navigation_start);
 }
 
 void Navigator::DidNavigate(
@@ -470,7 +495,7 @@ void Navigator::DidNavigate(
       frame_tree_node->render_manager()->current_frame_host()->GetWeakPtr();
 
   // Save the activation status of the previous page here before it gets reset
-  // in FrameTreeNode::ResetForNavigation. Look at the root since the
+  // in FrameTreeNode::UpdateUserActivationState. Look at the root since the
   // activation status for all frames on the page is aggregated in the main
   // frame of the current frame tree (but not across nested frame trees).
   bool previous_document_history_intervention_activation =
@@ -499,16 +524,26 @@ void Navigator::DidNavigate(
   // will hide the old View, and the
   // `RenderFrameHostManager::DidNavigateFrame()` will subsequently unload the
   // old page and show the new View.
-  //
-  // TODO(https://crbug.com/1473327): Move this into
-  // `RenderFrameHostManager::CommitPending` to accommodate both regular
-  // navigations and early-commit.
-  NavigationTransitionUtils::CaptureNavigationEntryScreenshot(
-      *navigation_request);
+  if (!was_within_same_document) {
+    NavigationTransitionUtils::
+        CaptureNavigationEntryScreenshotForCrossDocumentNavigations(
+            *navigation_request, /*did_receive_commit_ack=*/true);
+  }
+
+  base::WeakPtr<RenderFrameHostImpl> weak_rfh = render_frame_host->GetWeakPtr();
+  // Run tasks that must execute just before the commit.
+  delegate_->DidNavigateAnyFramePreCommit(navigation_request.get(),
+                                          was_within_same_document);
+
+  // NOTE: the pre commit tasks may result in the destruction of the render
+  // frame host, in which case we should exit this method early.
+  if (!weak_rfh) {
+    return;
+  }
 
   if (ui::PageTransitionIsMainFrame(params.transition)) {
     // Run tasks that must execute just before the commit.
-    delegate_->DidNavigateMainFramePreCommit(frame_tree_node,
+    delegate_->DidNavigateMainFramePreCommit(navigation_request.get(),
                                              was_within_same_document);
   }
 
@@ -545,6 +580,7 @@ void Navigator::DidNavigate(
   // holding.
   ContentBrowserClient* client = GetContentClient()->browser();
   const bool allow_main_frame_paint_holding =
+      !navigation_request->was_initiated_by_animated_transition() &&
       (was_on_initial_empty_document ||
        old_frame_origin.IsSameOriginWith(params.origin) ||
        old_frame_host->HasStickyUserActivation() ||
@@ -571,20 +607,50 @@ void Navigator::DidNavigate(
           .ShouldClearProxiesOnCommit(),
       navigation_request->commit_params().frame_policy, allow_paint_holding);
 
+  // Reset the old frame host's weak pointer to auction initiator page when it
+  // is a cross-document navigation and the frame does not go into bfcache.
+  if ((base::FeatureList::IsEnabled(features::kDetectInconsistentPageImpl)) &&
+      !was_within_same_document && old_frame_host &&
+      !old_frame_host->IsInBackForwardCache()) {
+    old_frame_host->set_auction_initiator_page(nullptr);
+  }
+
+  // The main frame, same site, and cross-site navigation checks for user
+  // activation mirror the checks in DocumentLoader::CommitNavigation() (note:
+  // CommitNavigation() is not called for same-document navigations, which is
+  // why we have the !was_within_same_document check). This is done to prevent
+  // newly navigated pages from re-using the sticky user activation state from
+  // the previously navigated page in the frame. We persist user activation
+  // across same-site navigations for compatibility reasons with user
+  // activation, and does not need to match the same-site checks used in the
+  // process model. See: crbug.com/736415, and crbug.com/40228985 for the
+  // specific regression that resulted in this requirement.
+  //
+  // Since we're only clearing or providing a new activation, we don't care if
+  // `UpdateUserActivationState` succeeds or not.
+  if (!was_within_same_document) {
+    if (!navigation_request->commit_params()
+             .should_have_sticky_user_activation) {
+      std::ignore = frame_tree_node->UpdateUserActivationState(
+          blink::mojom::UserActivationUpdateType::kClearActivation,
+          blink::mojom::UserActivationNotificationType::kNone);
+    } else {
+      std::ignore = frame_tree_node->UpdateUserActivationState(
+          blink::mojom::UserActivationUpdateType::kNotifyActivationStickyOnly,
+          blink::mojom::UserActivationNotificationType::kNone);
+    }
+  }
+
   // Save the new page's origin and other properties, and replicate them to
   // proxies, including the proxy created in DidNavigateFrame() to replace the
-  // old frame in cross-process navigation cases.
-  render_frame_host->browsing_context_state()->SetCurrentOrigin(
-      params.origin, params.has_potentially_trustworthy_unique_origin);
-  render_frame_host->browsing_context_state()->SetInsecureRequestPolicy(
-      params.insecure_request_policy);
-  render_frame_host->browsing_context_state()->SetInsecureNavigationsSet(
-      params.insecure_navigations_set);
-
-  if (!was_within_same_document) {
-    // Navigating to a new location means a new, fresh set of http headers
-    // and/or <meta> elements - we need to reset Permissions Policy.
-    frame_tree_node->ResetForNavigation();
+  // old frame in cross-process navigation cases. Note that the origin-related
+  // bits are set separately, through `SetLastCommittedOrigin()`.
+  if (!was_within_same_document ||
+      !::features::IsEnforceSameDocumentOriginInvariantsEnabled()) {
+    render_frame_host->browsing_context_state()->SetInsecureRequestPolicy(
+        params.insecure_request_policy);
+    render_frame_host->browsing_context_state()->SetInsecureNavigationsSet(
+        params.insecure_navigations_set);
   }
 
   // If the committing URL requires the SiteInstance's site to be assigned,
@@ -595,13 +661,11 @@ void Navigator::DidNavigate(
   const UrlInfo& url_info = navigation_request->GetUrlInfo();
   if (!site_instance->HasSite() &&
       SiteInstanceImpl::ShouldAssignSiteForUrlInfo(url_info)) {
-    NOTREACHED() << "SiteInstance should have already set a site: "
-                 << params.url;
     // TODO(alexmos): convert this to a CHECK and remove the fallback call to
     // ConvertToDefaultOrSetSite() after verifying that this doesn't happen in
     // practice.
-    base::debug::DumpWithoutCrashing();
-    site_instance->ConvertToDefaultOrSetSite(url_info);
+    NOTREACHED() << "SiteInstance should have already set a site: "
+                 << params.url;
   }
 
   // Need to update MIME type here because it's referred to in
@@ -642,9 +706,9 @@ void Navigator::DidNavigate(
   // record of it in rare cases where the last committed NavigationEntry may not
   // agree. Always update this even if the FrameNavigationEntry is null after
   // RendererDidNavigate, to ensure that a stale copy is not kept around.
-  // TODO(https://crbug.com/608402): Eliminate cases where the
+  // TODO(crbug.com/40467594): Eliminate cases where the
   // FrameNavigationEntry can be null after RendererDidNavigate.
-  // TODO(https://crbug.com/1304466): Merge this with
+  // TODO(crbug.com/40217743): Merge this with
   // RenderFrameHostImpl::DidNavigate if that can be moved after
   // RendererDidNavigate, allowing us to avoid duplicating the URL and origin in
   // RenderFrameHost.
@@ -655,20 +719,19 @@ void Navigator::DidNavigate(
   }
   render_frame_host->set_last_committed_frame_entry(frame_entry);
 
-  // If the history length and/or offset changed, update other renderers in the
+  // If the history length and/or index changed, update other renderers in the
   // FrameTree.
   if (old_entry_count != controller_.GetEntryCount() ||
       details.previous_entry_index !=
           controller_.GetLastCommittedEntryIndex()) {
+    int history_index = controller_.GetLastCommittedEntryIndex();
+    int history_count = controller_.GetEntryCount();
     frame_tree.root()->render_manager()->ExecutePageBroadcastMethod(
-        base::BindRepeating(
-            [](int history_offset, int history_count, RenderViewHostImpl* rvh) {
-              if (auto& broadcast = rvh->GetAssociatedPageBroadcast())
-                broadcast->SetHistoryOffsetAndLength(history_offset,
-                                                     history_count);
-            },
-            controller_.GetLastCommittedEntryIndex(),
-            controller_.GetEntryCount()),
+        [history_index, history_count](RenderViewHostImpl* rvh) {
+          if (auto& broadcast = rvh->GetAssociatedPageBroadcast()) {
+            broadcast->SetHistoryIndexAndLength(history_index, history_count);
+          }
+        },
         site_instance->group());
   }
 
@@ -676,24 +739,21 @@ void Navigator::DidNavigate(
   // group, update the browsing context group in all the renderers that have a
   // representation of this page. Do not update the page in the main frame's own
   // process, as it was already updated during commit.
-  // TODO(https://crbug.com/1446696): See if that can be consolidated with other
+  // TODO(crbug.com/40268712): See if that can be consolidated with other
   // similar IPCs.
   if (render_frame_host->is_main_frame() &&
       navigation_request->browsing_context_group_swap().ShouldSwap()) {
     SiteInstanceImpl* final_site_instance =
         render_frame_host->GetSiteInstance();
-    blink::BrowsingContextGroupInfo browsing_context_group_info(
-        final_site_instance->browsing_instance_token(),
-        final_site_instance->coop_related_group_token());
+    base::UnguessableToken browsing_context_group_token =
+        final_site_instance->browsing_instance_token();
     frame_tree.root()->render_manager()->ExecutePageBroadcastMethod(
-        base::BindRepeating(
-            [](const blink::BrowsingContextGroupInfo& info,
-               RenderViewHostImpl* rvh) {
-              if (auto& broadcast = rvh->GetAssociatedPageBroadcast()) {
-                broadcast->UpdatePageBrowsingContextGroup(info);
-              }
-            },
-            browsing_context_group_info),
+        [&browsing_context_group_token](RenderViewHostImpl* rvh) {
+          if (auto& broadcast = rvh->GetAssociatedPageBroadcast()) {
+            broadcast->UpdatePageBrowsingContextGroup(
+                browsing_context_group_token);
+          }
+        },
         final_site_instance->group());
   }
 
@@ -734,7 +794,7 @@ void Navigator::DidNavigate(
   // properties of RenderFrameHost / Page / Navigation Controller / Navigation
   // Request (e.g. `RenderFrameHost::GetLastCommittedURL`,
   // `NavigationRequest::GetHttpStatusCode`) before notifying the observers.
-  // TODO(crbug.com/1275933): Don't dispatch PrimaryPageChanged for initial
+  // TODO(crbug.com/40207280): Don't dispatch PrimaryPageChanged for initial
   // empty document navigations.
   if (!was_within_same_document && render_frame_host->is_main_frame()) {
     render_frame_host->GetPage().NotifyPageBecameCurrent();
@@ -782,6 +842,83 @@ void Navigator::Navigate(std::unique_ptr<NavigationRequest> request,
   FrameTreeNode* frame_tree_node = request->frame_tree_node();
   DCHECK_EQ(&(frame_tree_node->frame_tree()), &controller_.frame_tree());
 
+  //  TODO(crbug.com/40496584):Resolved an issue where creating RPHI would cause
+  //  a crash when the browser context was shut down. We are actively exploring
+  //  the appropriate long-term solution. Please remove this condition once the
+  //  final fix is implemented.
+  if (controller_.GetBrowserContext()->ShutdownStarted()) {
+    request->set_navigation_discard_reason(
+        NavigationDiscardReason::kNeverStarted);
+    return;
+  }
+
+  // Ignore potentially duplicated navigations, where the new navigation has the
+  // same params and details as the current ongoing navigations. These
+  // navigations are likely triggered unintentionally (e.g. due to double
+  // clicks).
+  NavigationRequest* ongoing_navigation_request =
+      frame_tree_node->navigation_request();
+  bool is_duplicate_navigation = false;
+  base::TimeDelta nav_start_diff;
+  if (ongoing_navigation_request &&
+      request->common_params().navigation_start -
+              ongoing_navigation_request->common_params().navigation_start <=
+          features::kDuplicateNavThreshold.Get() &&
+      ongoing_navigation_request->IsRendererInitiated() ==
+          request->IsRendererInitiated() &&
+      request->GetURL() == ongoing_navigation_request->GetURL() &&
+      request->common_params().method == "GET" &&
+      ongoing_navigation_request->common_params().method == "GET" &&
+      request->GetInitiatorFrameToken() ==
+          ongoing_navigation_request->GetInitiatorFrameToken() &&
+      request->common_params().initiator_origin ==
+          ongoing_navigation_request->common_params().initiator_origin &&
+      request->common_params().has_user_gesture ==
+          ongoing_navigation_request->common_params().has_user_gesture &&
+      request->common_params().should_replace_current_entry ==
+          ongoing_navigation_request->common_params()
+              .should_replace_current_entry &&
+      request->GetNavigationEntryOffset() ==
+          ongoing_navigation_request->GetNavigationEntryOffset() &&
+      request->GetReloadType() == ongoing_navigation_request->GetReloadType() &&
+      request->GetRestoreType() ==
+          ongoing_navigation_request->GetRestoreType() &&
+      request->common_params().referrer ==
+          ongoing_navigation_request->common_params().referrer &&
+      request->common_params().transition ==
+          ongoing_navigation_request->common_params().transition) {
+    is_duplicate_navigation = true;
+  }
+  base::UmaHistogramBoolean(
+      "Navigation.BrowserInitiated.IsDuplicateWithoutThresholdCheck",
+      is_duplicate_navigation);
+  if (is_duplicate_navigation) {
+    // The navigation is similar to a previous navigation. Check if it's started
+    // close enough to the start of the previous navigation, in which case we
+    // can just ignore the new navigation and keep the previous navigation.
+    bool start_diff_under_threshold =
+        (nav_start_diff <= features::kDuplicateNavThreshold.Get());
+    base::UmaHistogramBoolean(
+        "Navigation.BrowserInitiated.DuplicateNavIsUnderThreshold",
+        start_diff_under_threshold);
+    base::UmaHistogramTimes(
+        "Navigation.BrowserInitiated.DuplicateNavStartTimeDiff",
+        nav_start_diff);
+    if (start_diff_under_threshold &&
+        base::FeatureList::IsEnabled(features::kIgnoreDuplicateNavs)) {
+      request->set_navigation_discard_reason(
+          NavigationDiscardReason::kNeverStarted);
+      DVLOG(0) << "Ignoring duplicate navigation to "
+               << request->common_params().url
+               << " due to the short interval since the previous one.";
+
+      return;
+    } else {
+      ongoing_navigation_request->set_navigation_discard_reason(
+          NavigationDiscardReason::kNewDuplicateNavigation);
+    }
+  }
+
   metrics_data_ = std::make_unique<NavigationMetricsData>(
       request->common_params().navigation_start, request->common_params().url,
       GetPageUkmSourceId(*frame_tree_node->current_frame_host()),
@@ -796,12 +933,26 @@ void Navigator::Navigate(std::unique_ptr<NavigationRequest> request,
   // We don't want to dispatch a beforeunload handler if
   // is_history_navigation_in_new_child is true. This indicates a newly created
   // child frame which does not have a beforeunload handler.
-  bool should_dispatch_beforeunload =
+  //
+  // We also don't want to dispatch a beforeunload handler if the browser is
+  // forcibly navigating a frame to an error page, because the renderer should
+  // have no chance to respond before that occurs.
+  // TODO(crbug.com/406729265): LoadPostCommitErrorPage() does not initiate a
+  // navigation via Navigator::Navigate(). We should fix that, so that
+  // post-commit error page navigations don't bypass other important checks in
+  // this function.
+  const bool should_dispatch_beforeunload =
       !NavigationTypeUtils::IsSameDocument(
           request->common_params().navigation_type) &&
       !request->common_params().is_history_navigation_in_new_child_frame &&
       frame_tree_node->current_frame_host()->ShouldDispatchBeforeUnload(
-          false /* check_subframes_only */);
+          false /* check_subframes_only */) &&
+      request->browser_initiated_error_navigation_type() ==
+          NavigationRequest::BrowserInitiatedErrorNavigationType::kNone;
+
+  base::UmaHistogramBoolean(
+      "Navigation.BrowserInitiated.ShouldDispatchBeforeUnload",
+      should_dispatch_beforeunload);
 
   int nav_entry_id = request->nav_entry_id();
   bool is_pending_entry =
@@ -814,7 +965,7 @@ void Navigator::Navigate(std::unique_ptr<NavigationRequest> request,
   // is not needed then NavigationRequest::BeginNavigation should be directly
   // called instead.
   if (should_dispatch_beforeunload) {
-    frame_tree_node->navigation_request()->SetWaitingForRendererResponse();
+    frame_tree_node->navigation_request()->WillStartBeforeUnload();
     frame_tree_node->current_frame_host()->DispatchBeforeUnload(
         RenderFrameHostImpl::BeforeUnloadType::BROWSER_INITIATED_NAVIGATION,
         reload_type != ReloadType::NONE);
@@ -846,7 +997,8 @@ void Navigator::RequestOpenURL(
     blink::mojom::TriggeringEventInfo triggering_event_info,
     const std::string& href_translate,
     scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
-    const std::optional<blink::Impression>& impression) {
+    const std::optional<blink::Impression>& impression,
+    bool has_rel_opener) {
   // Note: This can be called for subframes (even when OOPIFs are not possible)
   // if the disposition calls for a different window.
 
@@ -864,7 +1016,7 @@ void Navigator::RequestOpenURL(
   // redirects.  http://crbug.com/311721.
   std::vector<GURL> redirect_chain;
 
-  int frame_tree_node_id = FrameTreeNode::kFrameTreeNodeInvalidId;
+  FrameTreeNodeId frame_tree_node_id;
 
   // Send the navigation to the current FrameTreeNode if it's destined for a
   // subframe in the current tab.  We'll assume it's for the main frame
@@ -880,7 +1032,7 @@ void Navigator::RequestOpenURL(
   // means this function currently can't be called for prerendering main frames.
   DCHECK(render_frame_host->lifecycle_state() !=
              RenderFrameHostImpl::LifecycleStateImpl::kPrerendering ||
-         frame_tree_node_id != FrameTreeNode::kFrameTreeNodeInvalidId);
+         frame_tree_node_id);
 
   OpenURLParams params(url, referrer, frame_tree_node_id, disposition,
                        ui::PAGE_TRANSITION_LINK,
@@ -904,7 +1056,8 @@ void Navigator::RequestOpenURL(
   params.source_site_instance = current_site_instance;
 
   params.source_render_frame_id = render_frame_host->GetRoutingID();
-  params.source_render_process_id = render_frame_host->GetProcess()->GetID();
+  params.source_render_process_id =
+      render_frame_host->GetProcess()->GetDeprecatedID();
 
   if (render_frame_host->web_ui()) {
     // Note that we hide the referrer for Web UI pages. We don't really want
@@ -920,8 +1073,9 @@ void Navigator::RequestOpenURL(
   params.blob_url_loader_factory = std::move(blob_url_loader_factory);
   params.href_translate = href_translate;
   params.impression = impression;
+  params.has_rel_opener = has_rel_opener;
 
-  delegate_->OpenURL(params);
+  delegate_->OpenURL(params, /*navigation_handle_callback=*/{});
 }
 
 void Navigator::NavigateFromFrameProxy(
@@ -946,16 +1100,17 @@ void Navigator::NavigateFromFrameProxy(
     const std::optional<blink::Impression>& impression,
     blink::mojom::NavigationInitiatorActivationAndAdStatus
         initiator_activation_and_ad_status,
+    base::TimeTicks actual_navigation_start_time,
     base::TimeTicks navigation_start_time,
     bool is_embedder_initiated_fenced_frame_navigation,
     bool is_unfenced_top_navigation,
     bool force_new_browsing_instance,
     bool is_container_initiated,
+    bool has_rel_opener,
     std::optional<std::u16string> embedder_shared_storage_context) {
   // |method != "POST"| should imply absence of |post_body|.
   if (method != "POST" && post_body) {
     NOTREACHED();
-    post_body = nullptr;
   }
 
   // Allow the delegate to cancel the cross-process navigation.
@@ -987,6 +1142,23 @@ void Navigator::NavigateFromFrameProxy(
     return;
   }
 
+  if (!will_navigate_from_frame_proxy_callback_for_testing_.is_null()) {
+    will_navigate_from_frame_proxy_callback_for_testing_.Run();
+  }
+
+  // Only active and prerendered documents are allowed to start navigation in
+  // their frame.
+  if (render_frame_host->lifecycle_state() !=
+      RenderFrameHostImpl::LifecycleStateImpl::kPrerendering) {
+    // If this is reached in case the RenderFrameHost is in BackForwardCache
+    // evict the document from BackForwardCache.
+    if (render_frame_host->IsInactiveAndDisallowActivation(
+            DisallowActivationReasonId::kBeginNavigation)) {
+      return;
+    }
+  }
+
+
   controller_.NavigateFromFrameProxy(
       render_frame_host, url, initiator_frame_token, initiator_process_id,
       initiator_origin, initiator_base_url, is_renderer_initiated,
@@ -994,15 +1166,22 @@ void Navigator::NavigateFromFrameProxy(
       should_replace_current_entry, download_policy, method, post_body,
       extra_headers, std::move(source_location),
       std::move(blob_url_loader_factory), is_form_submission, impression,
-      initiator_activation_and_ad_status, navigation_start_time,
-      is_embedder_initiated_fenced_frame_navigation, is_unfenced_top_navigation,
-      force_new_browsing_instance, is_container_initiated,
-      embedder_shared_storage_context);
+      initiator_activation_and_ad_status, actual_navigation_start_time,
+      navigation_start_time, is_embedder_initiated_fenced_frame_navigation,
+      is_unfenced_top_navigation, force_new_browsing_instance,
+      is_container_initiated, has_rel_opener, embedder_shared_storage_context);
+}
+
+void Navigator::SetWillNavigateFromFrameProxyCallbackForTesting(
+    const base::RepeatingClosure& callback) {
+  will_navigate_from_frame_proxy_callback_for_testing_ = callback;
 }
 
 void Navigator::BeforeUnloadCompleted(FrameTreeNode* frame_tree_node,
                                       bool proceed,
-                                      const base::TimeTicks& proceed_time) {
+                                      const base::TimeTicks& proceed_time,
+                                      bool for_legacy,
+                                      bool showed_dialog) {
   DCHECK(frame_tree_node);
 
   NavigationRequest* navigation_request = frame_tree_node->navigation_request();
@@ -1019,7 +1198,8 @@ void Navigator::BeforeUnloadCompleted(FrameTreeNode* frame_tree_node,
   // after the navigation started. The last user input should be respected, and
   // the navigation cancelled anyway.
   if (!proceed) {
-    CancelNavigation(frame_tree_node, NavigationDiscardReason::kCancelled);
+    CancelNavigation(frame_tree_node,
+                     NavigationDiscardReason::kExplicitCancellation);
     return;
   }
 
@@ -1037,7 +1217,8 @@ void Navigator::BeforeUnloadCompleted(FrameTreeNode* frame_tree_node,
 
   // Update the navigation start: it should be when it was determined that the
   // navigation will proceed.
-  navigation_request->set_navigation_start_time(proceed_time);
+  navigation_request->UpdateNavigationStartTime(proceed_time, for_legacy,
+                                                showed_dialog);
 
   DCHECK_EQ(NavigationRequest::WAITING_FOR_RENDERER_RESPONSE,
             navigation_request->state());
@@ -1076,7 +1257,8 @@ void Navigator::OnBeginNavigation(
     if (begin_params->initiator_frame_token &&
         frame_tree_node->navigator().StartHistoryNavigationInNewSubframe(
             frame_tree_node->current_frame_host(), &navigation_client,
-            *begin_params->initiator_frame_token, initiator_process_id)) {
+            *begin_params->initiator_frame_token, initiator_process_id,
+            common_params->actual_navigation_start)) {
       return;
     }
   }
@@ -1093,7 +1275,7 @@ void Navigator::OnBeginNavigation(
     // Preemptively clear this local pointer before deleting the request.
     ongoing_navigation_request = nullptr;
     frame_tree_node->ResetNavigationRequest(
-        NavigationDiscardReason::kNewNavigation);
+        NavigationDiscardReason::kNewOtherNavigationRendererInitiated);
   }
 
   // Verify this navigation has precedence.
@@ -1137,11 +1319,14 @@ void Navigator::OnBeginNavigation(
   // those frames.
   DCHECK(!NavigationTypeUtils::IsSameDocument(
       navigation_request->common_params().navigation_type));
-  bool should_dispatch_beforeunload =
+  const bool should_dispatch_beforeunload =
       frame_tree_node->current_frame_host()->ShouldDispatchBeforeUnload(
           true /* check_subframes_only */);
+  base::UmaHistogramBoolean(
+      "Navigation.RendererInitiated.ShouldDispatchBeforeUnload",
+      should_dispatch_beforeunload);
   if (should_dispatch_beforeunload) {
-    frame_tree_node->navigation_request()->SetWaitingForRendererResponse();
+    frame_tree_node->navigation_request()->WillStartBeforeUnload();
     frame_tree_node->current_frame_host()->DispatchBeforeUnload(
         RenderFrameHostImpl::BeforeUnloadType::RENDERER_INITIATED_NAVIGATION,
         NavigationTypeUtils::IsReload(
@@ -1276,7 +1461,11 @@ void Navigator::RecordNavigationMetrics(
   DCHECK(site_instance->HasProcess());
 
   if (!details.is_main_frame || !metrics_data_ ||
-      metrics_data_->url_ != original_request_url) {
+      metrics_data_->url_ != original_request_url ||
+      metrics_data_->ukm_source_id_ == ukm::kInvalidSourceId) {
+    // The source ID will be invalid for prerendered pages. See
+    // `GetPageUkmSourceId()`.
+    metrics_data_.reset();
     return;
   }
 

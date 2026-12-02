@@ -36,7 +36,6 @@
 #include "audio.h"
 #include "avfilter.h"
 #include "filters.h"
-#include "internal.h"
 #include "video.h"
 
 static const char *const var_names[] = {
@@ -45,9 +44,6 @@ static const char *const var_names[] = {
     "N",           ///< frame / sample number (starting at zero)
     "NB_CONSUMED_SAMPLES", ///< number of samples consumed by the filter (only audio)
     "NB_SAMPLES",  ///< number of samples in the current frame (only audio)
-#if FF_API_FRAME_PKT
-    "POS",         ///< original position in the file of the frame
-#endif
     "PREV_INPTS",  ///< previous  input PTS
     "PREV_INT",    ///< previous  input time in seconds
     "PREV_OUTPTS", ///< previous output PTS
@@ -58,8 +54,8 @@ static const char *const var_names[] = {
     "STARTT",      ///< time at start of movie
     "T",           ///< original time in the file of the frame
     "TB",          ///< timebase
-    "RTCTIME",     ///< wallclock (RTC) time in micro seconds
-    "RTCSTART",    ///< wallclock (RTC) time at the start of the movie in micro seconds
+    "RTCTIME",     ///< wallclock (RTC) time in microseconds
+    "RTCSTART",    ///< wallclock (RTC) time at the start of the movie in microseconds
     "S",           //   Number of samples in the current frame
     "SR",          //   Audio sample rate
     "FR",          ///< defined only for constant frame-rate video
@@ -73,9 +69,6 @@ enum var_name {
     VAR_N,
     VAR_NB_CONSUMED_SAMPLES,
     VAR_NB_SAMPLES,
-#if FF_API_FRAME_PKT
-    VAR_POS,
-#endif
     VAR_PREV_INPTS,
     VAR_PREV_INT,
     VAR_PREV_OUTPTS,
@@ -99,9 +92,13 @@ typedef struct SetPTSContext {
     const AVClass *class;
     char *expr_str;
     AVExpr *expr;
+    int strip_fps;
     double var_values[VAR_VARS_NB];
     enum AVMediaType type;
 } SetPTSContext;
+
+#define V(name_) \
+    setpts->var_values[VAR_##name_]
 
 static av_cold int init(AVFilterContext *ctx)
 {
@@ -114,40 +111,48 @@ static av_cold int init(AVFilterContext *ctx)
         return ret;
     }
 
-    setpts->var_values[VAR_N]           = 0.0;
-    setpts->var_values[VAR_S]           = 0.0;
-    setpts->var_values[VAR_PREV_INPTS]  = NAN;
-    setpts->var_values[VAR_PREV_INT]    = NAN;
-    setpts->var_values[VAR_PREV_OUTPTS] = NAN;
-    setpts->var_values[VAR_PREV_OUTT]   = NAN;
-    setpts->var_values[VAR_STARTPTS]    = NAN;
-    setpts->var_values[VAR_STARTT]      = NAN;
-    setpts->var_values[VAR_T_CHANGE]    = NAN;
+    V(N)           = 0.0;
+    V(S)           = 0.0;
+    V(PREV_INPTS)  = NAN;
+    V(PREV_INT)    = NAN;
+    V(PREV_OUTPTS) = NAN;
+    V(PREV_OUTT)   = NAN;
+    V(STARTPTS)    = NAN;
+    V(STARTT)      = NAN;
+    V(T_CHANGE)    = NAN;
     return 0;
 }
 
 static int config_input(AVFilterLink *inlink)
 {
+    FilterLink *l = ff_filter_link(inlink);
     AVFilterContext *ctx = inlink->dst;
     SetPTSContext *setpts = ctx->priv;
 
     setpts->type = inlink->type;
-    setpts->var_values[VAR_TB] = av_q2d(inlink->time_base);
-    setpts->var_values[VAR_RTCSTART] = av_gettime();
+    V(TB) = av_q2d(inlink->time_base);
+    V(RTCSTART) = av_gettime();
 
-    setpts->var_values[VAR_SR] =
-    setpts->var_values[VAR_SAMPLE_RATE] =
+    V(SR) = V(SAMPLE_RATE) =
         setpts->type == AVMEDIA_TYPE_AUDIO ? inlink->sample_rate : NAN;
 
-    setpts->var_values[VAR_FRAME_RATE] =
-    setpts->var_values[VAR_FR] =         inlink->frame_rate.num &&
-                                         inlink->frame_rate.den ?
-                                            av_q2d(inlink->frame_rate) : NAN;
+    V(FRAME_RATE) = V(FR) =
+        l->frame_rate.num && l->frame_rate.den ?
+        av_q2d(l->frame_rate) : NAN;
 
     av_log(inlink->src, AV_LOG_VERBOSE, "TB:%f FRAME_RATE:%f SAMPLE_RATE:%f\n",
-           setpts->var_values[VAR_TB],
-           setpts->var_values[VAR_FRAME_RATE],
-           setpts->var_values[VAR_SAMPLE_RATE]);
+           V(TB), V(FRAME_RATE), V(SAMPLE_RATE));
+    return 0;
+}
+
+static int config_output_video(AVFilterLink *outlink)
+{
+    FilterLink *l = ff_filter_link(outlink);
+    SetPTSContext *s = outlink->src->priv;
+
+    if (s->strip_fps)
+        l->frame_rate = (AVRational){ 1, 0 };
+
     return 0;
 }
 
@@ -162,28 +167,23 @@ static inline char *double2int64str(char *buf, double v)
 
 static double eval_pts(SetPTSContext *setpts, AVFilterLink *inlink, AVFrame *frame, int64_t pts)
 {
-    if (isnan(setpts->var_values[VAR_STARTPTS])) {
-        setpts->var_values[VAR_STARTPTS] = TS2D(pts);
-        setpts->var_values[VAR_STARTT  ] = TS2T(pts, inlink->time_base);
+    if (isnan(V(STARTPTS))) {
+        V(STARTPTS) = TS2D(pts);
+        V(STARTT  ) = TS2T(pts, inlink->time_base);
     }
-    if (isnan(setpts->var_values[VAR_T_CHANGE])) {
-        setpts->var_values[VAR_T_CHANGE] = TS2T(pts, inlink->time_base);
+    if (isnan(V(T_CHANGE))) {
+        V(T_CHANGE) = TS2T(pts, inlink->time_base);
     }
-    setpts->var_values[VAR_PTS       ] = TS2D(pts);
-    setpts->var_values[VAR_T         ] = TS2T(pts, inlink->time_base);
-#if FF_API_FRAME_PKT
-FF_DISABLE_DEPRECATION_WARNINGS
-    setpts->var_values[VAR_POS       ] = !frame || frame->pkt_pos == -1 ? NAN : frame->pkt_pos;
-FF_ENABLE_DEPRECATION_WARNINGS
-#endif
-    setpts->var_values[VAR_RTCTIME   ] = av_gettime();
+    V(PTS       ) = TS2D(pts);
+    V(T         ) = TS2T(pts, inlink->time_base);
+    V(RTCTIME   ) = av_gettime();
 
     if (frame) {
         if (inlink->type == AVMEDIA_TYPE_VIDEO) {
-            setpts->var_values[VAR_INTERLACED] = !!(frame->flags & AV_FRAME_FLAG_INTERLACED);
+            V(INTERLACED) = !!(frame->flags & AV_FRAME_FLAG_INTERLACED);
         } else if (inlink->type == AVMEDIA_TYPE_AUDIO) {
-            setpts->var_values[VAR_S] = frame->nb_samples;
-            setpts->var_values[VAR_NB_SAMPLES] = frame->nb_samples;
+            V(S) = frame->nb_samples;
+            V(NB_SAMPLES) = frame->nb_samples;
         }
     }
 
@@ -199,37 +199,37 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *frame)
 
     d = eval_pts(setpts, inlink, frame, frame->pts);
     frame->pts = D2TS(d);
+    if (setpts->strip_fps)
+        frame->duration = 0;
 
     av_log(inlink->dst, AV_LOG_TRACE,
             "N:%"PRId64" PTS:%s T:%f",
-            (int64_t)setpts->var_values[VAR_N],
-            d2istr(setpts->var_values[VAR_PTS]),
-            setpts->var_values[VAR_T]);
+           (int64_t)V(N), d2istr(V(PTS)), V(T));
     switch (inlink->type) {
     case AVMEDIA_TYPE_VIDEO:
         av_log(inlink->dst, AV_LOG_TRACE, " INTERLACED:%"PRId64,
-                (int64_t)setpts->var_values[VAR_INTERLACED]);
+                (int64_t)V(INTERLACED));
         break;
     case AVMEDIA_TYPE_AUDIO:
         av_log(inlink->dst, AV_LOG_TRACE, " NB_SAMPLES:%"PRId64" NB_CONSUMED_SAMPLES:%"PRId64,
-                (int64_t)setpts->var_values[VAR_NB_SAMPLES],
-                (int64_t)setpts->var_values[VAR_NB_CONSUMED_SAMPLES]);
+                (int64_t)V(NB_SAMPLES),
+                (int64_t)V(NB_CONSUMED_SAMPLES));
         break;
     }
     av_log(inlink->dst, AV_LOG_TRACE, " -> PTS:%s T:%f\n", d2istr(d), TS2T(d, inlink->time_base));
 
     if (inlink->type == AVMEDIA_TYPE_VIDEO) {
-        setpts->var_values[VAR_N] += 1.0;
+        V(N) += 1.0;
     } else {
-        setpts->var_values[VAR_N] += frame->nb_samples;
+        V(N) += frame->nb_samples;
     }
 
-    setpts->var_values[VAR_PREV_INPTS ] = TS2D(in_pts);
-    setpts->var_values[VAR_PREV_INT   ] = TS2T(in_pts, inlink->time_base);
-    setpts->var_values[VAR_PREV_OUTPTS] = TS2D(frame->pts);
-    setpts->var_values[VAR_PREV_OUTT]   = TS2T(frame->pts, inlink->time_base);
+    V(PREV_INPTS ) = TS2D(in_pts);
+    V(PREV_INT   ) = TS2T(in_pts, inlink->time_base);
+    V(PREV_OUTPTS) = TS2D(frame->pts);
+    V(PREV_OUTT)   = TS2T(frame->pts, inlink->time_base);
     if (setpts->type == AVMEDIA_TYPE_AUDIO) {
-        setpts->var_values[VAR_NB_CONSUMED_SAMPLES] += frame->nb_samples;
+        V(NB_CONSUMED_SAMPLES) += frame->nb_samples;
     }
     return ff_filter_frame(inlink->dst->outputs[0], frame);
 }
@@ -256,9 +256,7 @@ static int activate(AVFilterContext *ctx)
         double d = eval_pts(setpts, inlink, NULL, pts);
 
         av_log(ctx, AV_LOG_TRACE, "N:EOF PTS:%s T:%f -> PTS:%s T:%f\n",
-               d2istr(setpts->var_values[VAR_PTS]),
-               setpts->var_values[VAR_T],
-               d2istr(d), TS2T(d, inlink->time_base));
+               d2istr(V(PTS)), V(T), d2istr(d), TS2T(d, inlink->time_base));
         ff_outlink_set_status(outlink, status, D2TS(d));
         return 0;
     }
@@ -296,7 +294,7 @@ static int process_command(AVFilterContext *ctx, const char *cmd, const char *ar
         } else {
             av_expr_free(setpts->expr);
             setpts->expr = new_expr;
-            setpts->var_values[VAR_T_CHANGE] = NAN;
+            V(T_CHANGE) = NAN;
         }
     } else {
         ret = AVERROR(EINVAL);
@@ -304,6 +302,7 @@ static int process_command(AVFilterContext *ctx, const char *cmd, const char *ar
 
     return ret;
 }
+#undef V
 
 #define OFFSET(x) offsetof(SetPTSContext, x)
 #define V AV_OPT_FLAG_VIDEO_PARAM
@@ -314,6 +313,7 @@ static int process_command(AVFilterContext *ctx, const char *cmd, const char *ar
 #if CONFIG_SETPTS_FILTER
 static const AVOption setpts_options[] = {
     { "expr", "Expression determining the frame timestamp", OFFSET(expr_str), AV_OPT_TYPE_STRING, { .str = "PTS" }, .flags = V|F|R },
+    { "strip_fps",  "Unset framerate metadata", OFFSET(strip_fps), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, .flags = V|F },
     { NULL }
 };
 AVFILTER_DEFINE_CLASS(setpts);
@@ -326,20 +326,30 @@ static const AVFilterPad avfilter_vf_setpts_inputs[] = {
     },
 };
 
-const AVFilter ff_vf_setpts = {
-    .name            = "setpts",
-    .description     = NULL_IF_CONFIG_SMALL("Set PTS for the output video frame."),
+static const AVFilterPad outputs_video[] = {
+    {
+        .name         = "default",
+        .type         = AVMEDIA_TYPE_VIDEO,
+        .config_props = config_output_video,
+    },
+};
+
+const FFFilter ff_vf_setpts = {
+    .p.name          = "setpts",
+    .p.description   = NULL_IF_CONFIG_SMALL("Set PTS for the output video frame."),
+    .p.flags         = AVFILTER_FLAG_METADATA_ONLY,
+
+    .p.priv_class    = &setpts_class,
+
     .init            = init,
     .activate        = activate,
     .uninit          = uninit,
     .process_command = process_command,
-    .flags           = AVFILTER_FLAG_METADATA_ONLY,
 
     .priv_size = sizeof(SetPTSContext),
-    .priv_class = &setpts_class,
 
     FILTER_INPUTS(avfilter_vf_setpts_inputs),
-    FILTER_OUTPUTS(ff_video_default_filterpad),
+    FILTER_OUTPUTS(outputs_video),
 };
 #endif /* CONFIG_SETPTS_FILTER */
 
@@ -359,16 +369,16 @@ static const AVFilterPad asetpts_inputs[] = {
     },
 };
 
-const AVFilter ff_af_asetpts = {
-    .name            = "asetpts",
-    .description     = NULL_IF_CONFIG_SMALL("Set PTS for the output audio frame."),
+const FFFilter ff_af_asetpts = {
+    .p.name          = "asetpts",
+    .p.description   = NULL_IF_CONFIG_SMALL("Set PTS for the output audio frame."),
+    .p.priv_class    = &asetpts_class,
+    .p.flags         = AVFILTER_FLAG_METADATA_ONLY,
     .init            = init,
     .activate        = activate,
     .uninit          = uninit,
     .process_command = process_command,
     .priv_size       = sizeof(SetPTSContext),
-    .priv_class      = &asetpts_class,
-    .flags           = AVFILTER_FLAG_METADATA_ONLY,
     FILTER_INPUTS(asetpts_inputs),
     FILTER_OUTPUTS(ff_audio_default_filterpad),
 };

@@ -66,16 +66,20 @@ ProxyingRestrictedCookieManagerQt::~ProxyingRestrictedCookieManagerQt()
 
 void ProxyingRestrictedCookieManagerQt::GetAllForUrl(const GURL &url,
                                                      const net::SiteForCookies &site_for_cookies,
-                                                     const url::Origin &top_frame_origin, bool has_storage_access,
+                                                     const url::Origin &top_frame_origin,
+                                                     net::StorageAccessApiStatus storage_access_api_status,
                                                      network::mojom::CookieManagerGetOptionsPtr options,
                                                      bool is_ad_tagged,
+                                                     bool apply_devtools_overrides,
+                                                     bool force_disable_third_party_cookies,
                                                      GetAllForUrlCallback callback)
 {
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
 
     if (allowCookies(url, site_for_cookies)) {
-        underlying_restricted_cookie_manager_->GetAllForUrl(url, site_for_cookies, top_frame_origin, has_storage_access,
-                                                            std::move(options), is_ad_tagged, std::move(callback));
+        underlying_restricted_cookie_manager_->GetAllForUrl(url, site_for_cookies, top_frame_origin, storage_access_api_status,
+                                                            std::move(options), is_ad_tagged, apply_devtools_overrides,
+                                                            force_disable_third_party_cookies, std::move(callback));
     } else {
         std::move(callback).Run(std::vector<net::CookieWithAccessResult>());
     }
@@ -85,15 +89,18 @@ void ProxyingRestrictedCookieManagerQt::SetCanonicalCookie(const net::CanonicalC
                                                            const GURL &url,
                                                            const net::SiteForCookies &site_for_cookies,
                                                            const url::Origin &top_frame_origin,
-                                                           bool has_storage_access,
+                                                           net::StorageAccessApiStatus storage_access_api_status,
                                                            net::CookieInclusionStatus status,
+                                                           bool is_ad_tagged,
+                                                           bool apply_devtools_overrides,
                                                            SetCanonicalCookieCallback callback)
 {
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
 
     if (allowCookies(url, site_for_cookies)) {
         underlying_restricted_cookie_manager_->SetCanonicalCookie(cookie, url, site_for_cookies, top_frame_origin,
-                                                                  has_storage_access, status, std::move(callback));
+                                                                  storage_access_api_status, status,
+                                                                  is_ad_tagged, apply_devtools_overrides, std::move(callback));
     } else {
         std::move(callback).Run(false);
     }
@@ -102,44 +109,52 @@ void ProxyingRestrictedCookieManagerQt::SetCanonicalCookie(const net::CanonicalC
 void ProxyingRestrictedCookieManagerQt::AddChangeListener(const GURL &url,
                                                           const net::SiteForCookies &site_for_cookies,
                                                           const url::Origin &top_frame_origin,
-                                                          bool has_storage_access,
+                                                          net::StorageAccessApiStatus storage_access_api_status,
                                                           mojo::PendingRemote<network::mojom::CookieChangeListener> listener,
                                                           AddChangeListenerCallback callback)
 {
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
-    underlying_restricted_cookie_manager_->AddChangeListener(url, site_for_cookies, top_frame_origin, has_storage_access,
+    underlying_restricted_cookie_manager_->AddChangeListener(url, site_for_cookies, top_frame_origin, storage_access_api_status,
                                                              std::move(listener), std::move(callback));
 }
 
 void ProxyingRestrictedCookieManagerQt::SetCookieFromString(const GURL &url,
                                                             const net::SiteForCookies &site_for_cookies,
-                                                            const url::Origin &top_frame_origin, bool has_storage_access,
+                                                            const url::Origin &top_frame_origin,
+                                                            net::StorageAccessApiStatus storage_access_api_status,
+                                                            bool get_version_shared_memory,
+                                                            bool is_ad_tagged,
+                                                            bool apply_devtools_overrides,
                                                             const std::string &cookie,
                                                             SetCookieFromStringCallback callback)
 {
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
 
     if (allowCookies(url, site_for_cookies)) {
-        underlying_restricted_cookie_manager_->SetCookieFromString(url, site_for_cookies, top_frame_origin, has_storage_access,
+        underlying_restricted_cookie_manager_->SetCookieFromString(url, site_for_cookies, top_frame_origin, storage_access_api_status,
+                                                                   get_version_shared_memory, is_ad_tagged, apply_devtools_overrides,
                                                                    cookie, std::move(callback));
     } else {
-        std::move(callback).Run();
+        std::move(callback).Run(nullptr);
     }
 }
 
 void ProxyingRestrictedCookieManagerQt::GetCookiesString(const GURL &url,
                                                          const net::SiteForCookies &site_for_cookies,
                                                          const url::Origin &top_frame_origin,
-                                                         bool has_storage_access, bool get_version_shared_memory,
+                                                         net::StorageAccessApiStatus storage_access_api_status,
+                                                         bool get_version_shared_memory,
                                                          bool is_ad_tagged,
+                                                         bool apply_devtools_overrides,
+                                                         bool force_disable_third_party_cookies,
                                                          GetCookiesStringCallback callback)
 {
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
 
     if (allowCookies(url, site_for_cookies)) {
         underlying_restricted_cookie_manager_->GetCookiesString(url, site_for_cookies, top_frame_origin,
-                                                                has_storage_access, get_version_shared_memory,
-                                                                is_ad_tagged,
+                                                                storage_access_api_status, get_version_shared_memory,
+                                                                is_ad_tagged, apply_devtools_overrides, force_disable_third_party_cookies,
                                                                 std::move(callback));
     } else {
         std::move(callback).Run(network::mojom::kInvalidCookieVersion, base::ReadOnlySharedMemoryRegion(), "");
@@ -149,7 +164,8 @@ void ProxyingRestrictedCookieManagerQt::GetCookiesString(const GURL &url,
 void ProxyingRestrictedCookieManagerQt::CookiesEnabledFor(const GURL &url,
                                                           const net::SiteForCookies &site_for_cookies,
                                                           const url::Origin & /*top_frame_origin*/,
-                                                          bool /*has_storage_access*/,
+                                                          net::StorageAccessApiStatus /*storage_access_api_status*/,
+                                                          bool apply_devtools_overrides,
                                                           CookiesEnabledForCallback callback)
 {
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);

@@ -1192,7 +1192,7 @@ void StateManager11::syncState(const gl::Context *context,
                     mInternalDirtyBits.set(DIRTY_BIT_PRIMITIVE_TOPOLOGY);
                     invalidateVertexBuffer();
                     invalidateRenderTarget();
-                    // If OVR_multiview2 is enabled, the attribute divisor has to be updated for
+                    // If OVR_multiview is enabled, the attribute divisor has to be updated for
                     // each binding. When using compute, there could be no vertex array.
                     if (mIsMultiviewEnabled && mVertexArray11)
                     {
@@ -1508,7 +1508,7 @@ void StateManager11::syncViewport(const gl::Context *context)
     // The es 3.1 spec section 9.2 states that, "If there are no attachments, rendering
     // will be limited to a rectangle having a lower left of (0, 0) and an upper right of
     // (width, height), where width and height are the framebuffer object's default width
-    // and height." See http://anglebug.com/1594
+    // and height." See http://anglebug.com/42260558
     // If the Framebuffer has no color attachment and the default width or height is smaller
     // than the current viewport, use the smaller of the two sizes.
     // If framebuffer default width or height is 0, the params should not set.
@@ -1627,9 +1627,10 @@ void StateManager11::invalidateBoundViews()
 
 void StateManager11::invalidateVertexBuffer()
 {
-    unsigned int limit      = std::min<unsigned int>(mRenderer->getNativeCaps().maxVertexAttributes,
-                                                gl::MAX_VERTEX_ATTRIBS);
-    mDirtyVertexBufferRange = gl::RangeUI(0, limit);
+    mCurrentVertexBuffers.fill(nullptr);
+    mCurrentVertexStrides.fill(std::numeric_limits<UINT>::max());
+    mCurrentVertexOffsets.fill(std::numeric_limits<UINT>::max());
+    mDirtyVertexBufferRange = gl::RangeUI(gl::MAX_VERTEX_ATTRIBS, 0);
     invalidateInputLayout();
     invalidateShaders();
     mInternalDirtyBits.set(DIRTY_BIT_CURRENT_VALUE_ATTRIBS);
@@ -1691,6 +1692,7 @@ void StateManager11::invalidateImageBindings()
     mInternalDirtyBits.set(DIRTY_BIT_GRAPHICS_UAV_STATE);
     mInternalDirtyBits.set(DIRTY_BIT_COMPUTE_SRV_STATE);
     mInternalDirtyBits.set(DIRTY_BIT_COMPUTE_UAV_STATE);
+    mInternalDirtyBits.set(DIRTY_BIT_DRIVER_UNIFORMS);
 }
 
 void StateManager11::invalidateConstantBuffer(unsigned int slot)
@@ -1731,6 +1733,9 @@ void StateManager11::invalidateInputLayout()
 void StateManager11::invalidateIndexBuffer()
 {
     mIndexBufferIsDirty = true;
+    mAppliedIB          = nullptr;
+    mAppliedIBFormat    = DXGI_FORMAT_UNKNOWN;
+    mAppliedIBOffset    = std::numeric_limits<UINT>::max();
 }
 
 void StateManager11::setRenderTarget(ID3D11RenderTargetView *rtv, ID3D11DepthStencilView *dsv)
@@ -1788,6 +1793,30 @@ void StateManager11::onDeleteQueryObject(Query11 *query)
     mCurrentQueries.erase(query);
 }
 
+void StateManager11::onReleaseBuffer(ID3D11Buffer *buffer)
+{
+    if (buffer == nullptr)
+    {
+        return;
+    }
+
+    for (size_t attribIndex = 0; attribIndex < gl::MAX_VERTEX_ATTRIBS; ++attribIndex)
+    {
+        if (mCurrentVertexBuffers[attribIndex] == buffer)
+        {
+            mCurrentVertexBuffers[attribIndex] = nullptr;
+            mCurrentVertexStrides[attribIndex] = std::numeric_limits<UINT>::max();
+            mCurrentVertexOffsets[attribIndex] = std::numeric_limits<UINT>::max();
+            invalidateInputLayout();
+        }
+    }
+
+    if (mAppliedIB == buffer)
+    {
+        invalidateIndexBuffer();
+    }
+}
+
 angle::Result StateManager11::onMakeCurrent(const gl::Context *context)
 {
     ANGLE_TRY(ensureInitialized(context));
@@ -1842,7 +1871,7 @@ void StateManager11::unsetConflictingSRVs(gl::PipelineType pipeline,
     auto *currentSRVs                 = getSRVCache(shaderType);
     gl::PipelineType conflictPipeline = gl::GetPipelineType(shaderType);
     bool foundOne                     = false;
-    size_t count                      = std::min(currentSRVs->size(), currentSRVs->highestUsed());
+    size_t count = std::min(currentSRVs->size(), currentSRVs->highestUsed() + 1);
     for (size_t resourceIndex = 0; resourceIndex < count; ++resourceIndex)
     {
         auto &record = (*currentSRVs)[resourceIndex];
@@ -1881,7 +1910,7 @@ void StateManager11::unsetConflictingUAVs(gl::PipelineType pipeline,
     bool foundOne = false;
 
     ID3D11DeviceContext *deviceContext = mRenderer->getDeviceContext();
-    size_t count = std::min(mCurComputeUAVs.size(), mCurComputeUAVs.highestUsed());
+    size_t count = std::min(mCurComputeUAVs.size(), mCurComputeUAVs.highestUsed() + 1);
     for (size_t resourceIndex = 0; resourceIndex < count; ++resourceIndex)
     {
         auto &record = mCurComputeUAVs[resourceIndex];
@@ -1907,7 +1936,7 @@ void StateManager11::unsetConflictingRTVs(uintptr_t resource, CacheType &viewCac
 {
     ID3D11DeviceContext *deviceContext = mRenderer->getDeviceContext();
 
-    size_t count = std::min(viewCache.size(), viewCache.highestUsed());
+    size_t count = std::min(viewCache.size(), viewCache.highestUsed() + 1);
     for (size_t resourceIndex = 0; resourceIndex < count; ++resourceIndex)
     {
         auto &record = viewCache[resourceIndex];
@@ -1992,11 +2021,11 @@ angle::Result StateManager11::ensureInitialized(const gl::Context *context)
 
     mShaderConstants.init(caps);
 
-    mIsMultiviewEnabled = extensions.multiviewOVR || extensions.multiview2OVR;
+    mIsMultiviewEnabled = extensions.multiviewOVR;
 
     mIndependentBlendStates = extensions.drawBuffersIndexedAny();  // requires FL10_1
 
-    // FL9_3 is limited to 4; ES3.1 context on FL11_0 is limited to 7
+    // ES3.1 context on FL11_0 is limited to 7
     mCurBlendStateExt =
         gl::BlendStateExt(GetImplAs<Context11>(context)->getNativeCaps().maxDrawBuffers);
 
@@ -2013,14 +2042,13 @@ void StateManager11::deinitialize()
     mInputLayoutCache.clear();
     mVertexDataManager.deinitialize();
     mIndexDataManager.deinitialize();
+    invalidateVertexBuffer();
+    invalidateIndexBuffer();
 
     for (d3d11::Buffer &ShaderDriverConstantBuffer : mShaderDriverConstantBuffers)
     {
         ShaderDriverConstantBuffer.reset();
     }
-
-    mPointSpriteVertexBuffer.reset();
-    mPointSpriteIndexBuffer.reset();
 }
 
 // Applies the render target surface, depth stencil surface, viewport rectangle and
@@ -2118,7 +2146,8 @@ void StateManager11::invalidateCurrentValueAttrib(size_t attribIndex)
 
 angle::Result StateManager11::syncCurrentValueAttribs(
     const gl::Context *context,
-    const std::vector<gl::VertexAttribCurrentValueData> &currentValues)
+    const std::vector<gl::VertexAttribCurrentValueData> &currentValues,
+    DirtyBits::Iterator &iter)
 {
     const gl::ProgramExecutable *executable = mExecutableD3D->getExecutable();
     const auto &activeAttribsMask           = executable->getActiveAttribLocationsMask();
@@ -2131,11 +2160,11 @@ angle::Result StateManager11::syncCurrentValueAttribs(
 
     const auto &vertexAttributes = mVertexArray11->getState().getVertexAttributes();
     const auto &vertexBindings   = mVertexArray11->getState().getVertexBindings();
-    mDirtyCurrentValueAttribs    = (mDirtyCurrentValueAttribs & ~dirtyActiveAttribs);
 
     for (auto attribIndex : dirtyActiveAttribs)
     {
         if (vertexAttributes[attribIndex].enabled)
+            mDirtyCurrentValueAttribs.reset(attribIndex);
             continue;
 
         const auto *attrib                      = &vertexAttributes[attribIndex];
@@ -2144,11 +2173,22 @@ angle::Result StateManager11::syncCurrentValueAttribs(
         currentValueAttrib->currentValueType    = currentValue.Type;
         currentValueAttrib->attribute           = attrib;
         currentValueAttrib->binding             = &vertexBindings[attrib->bindingIndex];
-
-        mDirtyVertexBufferRange.extend(static_cast<unsigned int>(attribIndex));
+        currentValueAttrib->bufferBindingPointer =
+            &mVertexArray11->getBufferBindingPointer(attrib->bindingIndex);
 
         ANGLE_TRY(mVertexDataManager.storeCurrentValue(context, currentValue, currentValueAttrib,
                                                        static_cast<size_t>(attribIndex)));
+        // Only clear the dirty bit after storeCurrentValue succeeds so a failed allocation will be
+        // retried on a subsequent draw call.
+        mDirtyCurrentValueAttribs.reset(attribIndex);
+        // D3D11 emulates disabled ("current value") vertex attributes using a stride-0 vertex
+        // buffer. storeCurrentValue writes the new constant into a D3D11 buffer and updates
+        // mCurrentValueAttribs[attribIndex], so we must set
+        // DIRTY_BIT_VERTEX_BUFFERS_AND_INPUT_LAYOUT (via invalidateInputLayout and iter) so
+        // syncVertexBuffersAndInputLayout -> applyVertexBuffers binds the updated buffer and offset
+        // to D3D11 via IASetVertexBuffers.
+        invalidateInputLayout();
+        iter.setLaterBit(DIRTY_BIT_VERTEX_BUFFERS_AND_INPUT_LAYOUT);
     }
 
     return angle::Result::Continue;
@@ -2341,7 +2381,6 @@ angle::Result StateManager11::updateState(const gl::Context *context,
 
     for (auto iter = dirtyBitsCopy.begin(), end = dirtyBitsCopy.end(); iter != end; ++iter)
     {
-        mInternalDirtyBits.reset(*iter);
         switch (*iter)
         {
             case DIRTY_BIT_RENDER_TARGET:
@@ -2390,7 +2429,8 @@ angle::Result StateManager11::updateState(const gl::Context *context,
                 ANGLE_TRY(syncProgram(context, mode));
                 break;
             case DIRTY_BIT_CURRENT_VALUE_ATTRIBS:
-                ANGLE_TRY(syncCurrentValueAttribs(context, glState.getVertexAttribCurrentValues()));
+                ANGLE_TRY(
+                    syncCurrentValueAttribs(context, glState.getVertexAttribCurrentValues(), iter));
                 break;
             case DIRTY_BIT_TRANSFORM_FEEDBACK:
                 ANGLE_TRY(syncTransformFeedbackBuffers(context));
@@ -2407,6 +2447,10 @@ angle::Result StateManager11::updateState(const gl::Context *context,
                 UNREACHABLE();
                 break;
         }
+
+        // Clear the dirty bit only after its sync handler succeeds so that if an ANGLE_TRY fails,
+        // the bit remains set and will be retried on a subsequent draw call.
+        mInternalDirtyBits.reset(*iter);
     }
 
     // Check that we haven't set any dirty bits in the flushing of the dirty bits loop, except
@@ -2819,7 +2863,7 @@ angle::Result StateManager11::setImageState(const gl::Context *context,
 
     if (mShaderConstants.onImageChange(type, index, imageUnit))
     {
-        invalidateProgramUniforms();
+        invalidateDriverUniforms();
     }
 
     return angle::Result::Continue;
@@ -3072,7 +3116,7 @@ angle::Result StateManager11::syncProgramForCompute(const gl::Context *context)
     Context11 *context11 = GetImplAs<Context11>(context);
     ANGLE_TRY(context11->triggerDispatchCallProgramRecompilation(context));
 
-    mExecutableD3D->updateCachedComputeImage2DBindLayout(context);
+    mExecutableD3D->updateCachedImage2DBindLayout(context, gl::ShaderType::Compute);
 
     // Binaries must be compiled before the sync.
     ASSERT(mExecutableD3D->hasComputeExecutableForCachedImage2DBindLayout());
@@ -3128,10 +3172,11 @@ angle::Result StateManager11::syncVertexBuffersAndInputLayout(
     ANGLE_TRY(mInputLayoutCache.getInputLayout(GetImplAs<Context11>(context), state,
                                                mCurrentAttributes, sortedSemanticIndices, mode,
                                                vertexOrIndexCount, instanceCount, &inputLayout));
-    setInputLayoutInternal(inputLayout);
 
-    // Update the applied vertex buffers.
+    // Update the applied vertex buffers before committing inputLayout so that if applyVertexBuffers
+    // fails via ANGLE_TRY, we do not leave a partially updated input layout state.
     ANGLE_TRY(applyVertexBuffers(context, mode, indexTypeOrInvalid, firstVertex));
+    setInputLayoutInternal(inputLayout);
 
     return angle::Result::Continue;
 }
@@ -3141,146 +3186,46 @@ angle::Result StateManager11::applyVertexBuffers(const gl::Context *context,
                                                  gl::DrawElementsType indexTypeOrInvalid,
                                                  GLint firstVertex)
 {
-    Context11 *context11  = GetImplAs<Context11>(context);
-    RendererD3D *renderer = context11->getRenderer();
+    // Resolve all vertex buffers and offsets into local arrays before calling
+    // queueVertexBufferChange. If getBuffer or computeOffset fails partway through the loop, this
+    // avoids leaving uncommitted buffer pointers queued in mCurrentVertexBuffers and
+    // mDirtyVertexBufferRange without applyVertexBufferChanges being called.
+    gl::AttribArray<ID3D11Buffer *> buffers = {};
+    gl::AttribArray<UINT> vertexStrides     = {};
+    gl::AttribArray<UINT> vertexOffsets     = {};
 
-    bool programUsesInstancedPointSprites =
-        mExecutableD3D->usesPointSize() &&
-        mExecutableD3D->usesInstancedPointSpriteEmulation(renderer);
-    bool instancedPointSpritesActive =
-        programUsesInstancedPointSprites && (mode == gl::PrimitiveMode::Points);
-
-    // Note that if we use instance emulation, we reserve the first buffer slot.
-    size_t reservedBuffers = GetReservedBufferCount(programUsesInstancedPointSprites);
-
-    for (size_t attribIndex = 0; attribIndex < (gl::MAX_VERTEX_ATTRIBS - reservedBuffers);
-         ++attribIndex)
+    for (size_t attribIndex = 0; attribIndex < mCurrentAttributes.size(); ++attribIndex)
     {
-        ID3D11Buffer *buffer = nullptr;
-        UINT vertexStride    = 0;
-        UINT vertexOffset    = 0;
+        const TranslatedAttribute &attrib = *mCurrentAttributes[attribIndex];
+        Buffer11 *bufferStorage = attrib.storage ? GetAs<Buffer11>(attrib.storage) : nullptr;
 
-        if (attribIndex < mCurrentAttributes.size())
+        // If indexed pointsprite emulation is active, then we need to take a less efficient code
+        // path. Emulated indexed pointsprite rendering requires that the vertex buffers match
+        // exactly to the indices passed by the caller.  This could expand or shrink the vertex
+        // buffer depending on the number of points indicated by the index list or how many
+        // duplicates are found on the index list.
+        if (bufferStorage == nullptr)
         {
-            const TranslatedAttribute &attrib = *mCurrentAttributes[attribIndex];
-            Buffer11 *bufferStorage = attrib.storage ? GetAs<Buffer11>(attrib.storage) : nullptr;
-
-            // If indexed pointsprite emulation is active, then we need to take a less efficent code
-            // path. Emulated indexed pointsprite rendering requires that the vertex buffers match
-            // exactly to the indices passed by the caller.  This could expand or shrink the vertex
-            // buffer depending on the number of points indicated by the index list or how many
-            // duplicates are found on the index list.
-            if (bufferStorage == nullptr)
-            {
-                ASSERT(attrib.vertexBuffer.get());
-                buffer = GetAs<VertexBuffer11>(attrib.vertexBuffer.get())->getBuffer().get();
-            }
-            else if (instancedPointSpritesActive &&
-                     indexTypeOrInvalid != gl::DrawElementsType::InvalidEnum)
-            {
-                ASSERT(mVertexArray11->isCachedIndexInfoValid());
-                TranslatedIndexData indexInfo = mVertexArray11->getCachedIndexInfo();
-                if (indexInfo.srcIndexData.srcBuffer != nullptr)
-                {
-                    const uint8_t *bufferData = nullptr;
-                    ANGLE_TRY(indexInfo.srcIndexData.srcBuffer->getData(context, &bufferData));
-                    ASSERT(bufferData != nullptr);
-
-                    ptrdiff_t offset =
-                        reinterpret_cast<ptrdiff_t>(indexInfo.srcIndexData.srcIndices);
-                    indexInfo.srcIndexData.srcBuffer  = nullptr;
-                    indexInfo.srcIndexData.srcIndices = bufferData + offset;
-                }
-
-                ANGLE_TRY(bufferStorage->getEmulatedIndexedBuffer(context, &indexInfo.srcIndexData,
-                                                                  attrib, firstVertex, &buffer));
-
-                mVertexArray11->updateCachedIndexInfo(indexInfo);
-            }
-            else
-            {
-                ANGLE_TRY(bufferStorage->getBuffer(
-                    context, BUFFER_USAGE_VERTEX_OR_TRANSFORM_FEEDBACK, &buffer));
-            }
-
-            vertexStride = attrib.stride;
-            ANGLE_TRY(attrib.computeOffset(context, firstVertex, &vertexOffset));
+            ASSERT(attrib.vertexBuffer.get());
+            buffers[attribIndex] =
+                GetAs<VertexBuffer11>(attrib.vertexBuffer.get())->getBuffer().get();
+        }
+        else
+        {
+            BufferFeedback feedback;
+            ANGLE_TRY(bufferStorage->getBuffer(context, BUFFER_USAGE_VERTEX_OR_TRANSFORM_FEEDBACK,
+                                               &buffers[attribIndex], &feedback));
+            attrib.bufferBindingPointer->get()->applyImplFeedback(context, feedback);
         }
 
-        size_t bufferIndex = reservedBuffers + attribIndex;
-
-        queueVertexBufferChange(bufferIndex, buffer, vertexStride, vertexOffset);
+        vertexStrides[attribIndex] = attrib.stride;
+        ANGLE_TRY(attrib.computeOffset(context, firstVertex, &vertexOffsets[attribIndex]));
     }
 
-    // Instanced PointSprite emulation requires two additional ID3D11Buffers. A vertex buffer needs
-    // to be created and added to the list of current buffers, strides and offsets collections.
-    // This buffer contains the vertices for a single PointSprite quad.
-    // An index buffer also needs to be created and applied because rendering instanced data on
-    // D3D11 FL9_3 requires DrawIndexedInstanced() to be used. Shaders that contain gl_PointSize and
-    // used without the GL_POINTS rendering mode require a vertex buffer because some drivers cannot
-    // handle missing vertex data and will TDR the system.
-    if (programUsesInstancedPointSprites)
+    for (size_t attribIndex = 0; attribIndex < gl::MAX_VERTEX_ATTRIBS; ++attribIndex)
     {
-        constexpr UINT kPointSpriteVertexStride = sizeof(float) * 5;
-
-        if (!mPointSpriteVertexBuffer.valid())
-        {
-            static constexpr float kPointSpriteVertices[] = {
-                // Position        | TexCoord
-                -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, /* v0 */
-                -1.0f, 1.0f,  0.0f, 0.0f, 0.0f, /* v1 */
-                1.0f,  1.0f,  0.0f, 1.0f, 0.0f, /* v2 */
-                1.0f,  -1.0f, 0.0f, 1.0f, 1.0f, /* v3 */
-                -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, /* v4 */
-                1.0f,  1.0f,  0.0f, 1.0f, 0.0f, /* v5 */
-            };
-
-            D3D11_SUBRESOURCE_DATA vertexBufferData = {kPointSpriteVertices, 0, 0};
-            D3D11_BUFFER_DESC vertexBufferDesc;
-            vertexBufferDesc.ByteWidth           = sizeof(kPointSpriteVertices);
-            vertexBufferDesc.BindFlags           = D3D11_BIND_VERTEX_BUFFER;
-            vertexBufferDesc.Usage               = D3D11_USAGE_IMMUTABLE;
-            vertexBufferDesc.CPUAccessFlags      = 0;
-            vertexBufferDesc.MiscFlags           = 0;
-            vertexBufferDesc.StructureByteStride = 0;
-
-            ANGLE_TRY(mRenderer->allocateResource(context11, vertexBufferDesc, &vertexBufferData,
-                                                  &mPointSpriteVertexBuffer));
-        }
-
-        // Set the stride to 0 if GL_POINTS mode is not being used to instruct the driver to avoid
-        // indexing into the vertex buffer.
-        UINT stride = instancedPointSpritesActive ? kPointSpriteVertexStride : 0;
-        queueVertexBufferChange(0, mPointSpriteVertexBuffer.get(), stride, 0);
-
-        if (!mPointSpriteIndexBuffer.valid())
-        {
-            // Create an index buffer and set it for pointsprite rendering
-            static constexpr unsigned short kPointSpriteIndices[] = {
-                0, 1, 2, 3, 4, 5,
-            };
-
-            D3D11_SUBRESOURCE_DATA indexBufferData = {kPointSpriteIndices, 0, 0};
-            D3D11_BUFFER_DESC indexBufferDesc;
-            indexBufferDesc.ByteWidth           = sizeof(kPointSpriteIndices);
-            indexBufferDesc.BindFlags           = D3D11_BIND_INDEX_BUFFER;
-            indexBufferDesc.Usage               = D3D11_USAGE_IMMUTABLE;
-            indexBufferDesc.CPUAccessFlags      = 0;
-            indexBufferDesc.MiscFlags           = 0;
-            indexBufferDesc.StructureByteStride = 0;
-
-            ANGLE_TRY(mRenderer->allocateResource(context11, indexBufferDesc, &indexBufferData,
-                                                  &mPointSpriteIndexBuffer));
-        }
-
-        if (instancedPointSpritesActive)
-        {
-            // The index buffer is applied here because Instanced PointSprite emulation uses the a
-            // non-indexed rendering path in ANGLE (DrawArrays). This means that applyIndexBuffer()
-            // on the renderer will not be called and setting this buffer here ensures that the
-            // rendering path will contain the correct index buffers.
-            syncIndexBuffer(mPointSpriteIndexBuffer.get(), DXGI_FORMAT_R16_UINT, 0);
-        }
+        queueVertexBufferChange(attribIndex, buffers[attribIndex], vertexStrides[attribIndex],
+                                vertexOffsets[attribIndex]);
     }
 
     applyVertexBufferChanges();
@@ -3299,7 +3244,7 @@ angle::Result StateManager11::applyIndexBuffer(const gl::Context *context,
     }
 
     gl::DrawElementsType destElementType = mVertexArray11->getCachedDestinationIndexType();
-    gl::Buffer *elementArrayBuffer       = mVertexArray11->getState().getElementArrayBuffer();
+    gl::Buffer *elementArrayBuffer       = mVertexArray11->getElementArrayBuffer();
 
     TranslatedIndexData indexInfo;
     ANGLE_TRY(mIndexDataManager.prepareIndexData(context, indexType, destElementType, indexCount,
@@ -3313,7 +3258,9 @@ angle::Result StateManager11::applyIndexBuffer(const gl::Context *context,
     if (indexInfo.storage)
     {
         Buffer11 *storage = GetAs<Buffer11>(indexInfo.storage);
-        ANGLE_TRY(storage->getBuffer(context, BUFFER_USAGE_INDEX, &buffer));
+        BufferFeedback feedback;
+        ANGLE_TRY(storage->getBuffer(context, BUFFER_USAGE_INDEX, &buffer, &feedback));
+        elementArrayBuffer->applyImplFeedback(context, feedback);
     }
     else
     {
@@ -3321,9 +3268,7 @@ angle::Result StateManager11::applyIndexBuffer(const gl::Context *context,
         buffer                     = indexBuffer->getBuffer().get();
     }
 
-    // Track dirty indices in the index range cache.
-    indexInfo.srcIndexData.srcIndicesChanged =
-        syncIndexBuffer(buffer, bufferFormat, indexInfo.startOffset);
+    syncIndexBuffer(buffer, bufferFormat, indexInfo.startOffset);
 
     mIndexBufferIsDirty = false;
 
@@ -3337,7 +3282,10 @@ void StateManager11::setIndexBuffer(ID3D11Buffer *buffer,
 {
     if (syncIndexBuffer(buffer, indexFormat, offset))
     {
-        invalidateIndexBuffer();
+        // Only mark the index buffer dirty for the next GL draw without calling
+        // invalidateIndexBuffer(), since syncIndexBuffer just updated mAppliedIB, mAppliedIBFormat,
+        // and mAppliedIBOffset to match the D3D11 device context.
+        mIndexBufferIsDirty = true;
     }
 }
 
@@ -3664,10 +3612,12 @@ angle::Result StateManager11::syncUniformBuffersForShader(const gl::Context *con
         UINT firstConstant                  = 0;
         UINT numConstants                   = 0;
 
+        BufferFeedback feedback;
         ANGLE_TRY(bufferStorage->getConstantBufferRange(context, uniformBufferOffset,
                                                         uniformBufferSize, &constantBuffer,
-                                                        &firstConstant, &numConstants));
+                                                        &firstConstant, &numConstants, &feedback));
         ASSERT(constantBuffer);
+        uniformBuffer.get()->applyImplFeedback(context, feedback);
 
         switch (shaderType)
         {
@@ -3782,9 +3732,11 @@ angle::Result StateManager11::syncUniformBuffersForShader(const gl::Context *con
 
         Buffer11 *bufferStorage                    = GetImplAs<Buffer11>(uniformBuffer.get());
         const d3d11::ShaderResourceView *bufferSRV = nullptr;
+        BufferFeedback feedback;
         ANGLE_TRY(bufferStorage->getStructuredBufferRangeSRV(
             context, static_cast<unsigned int>(uniformBufferOffset), cache.byteWidth,
-            cache.structureByteStride, &bufferSRV));
+            cache.structureByteStride, &bufferSRV, &feedback));
+        uniformBuffer.get()->applyImplFeedback(context, feedback);
 
         ASSERT(bufferSRV->valid());
         setShaderResourceInternal(shaderType, cache.registerIndex, bufferSRV);
@@ -3827,7 +3779,7 @@ angle::Result StateManager11::getUAVsForShaderStorageBuffers(const gl::Context *
             previouslyBound.end())
         {
             // D3D11 doesn't support binding a buffer multiple times
-            // http://anglebug.com/3032
+            // http://anglebug.com/42261718
             ERR() << "Writing to multiple blocks on the same buffer is not allowed.";
             return angle::Result::Stop;
         }
@@ -3845,8 +3797,11 @@ angle::Result StateManager11::getUAVsForShaderStorageBuffers(const gl::Context *
         {
             viewSize = bufferStorage->getSize();
         }
+
+        BufferFeedback feedback;
         ANGLE_TRY(bufferStorage->getRawUAVRange(context, shaderStorageBuffer.getOffset(), viewSize,
-                                                &uavPtr));
+                                                &uavPtr, &feedback));
+        shaderStorageBuffer.get()->applyImplFeedback(context, feedback);
 
         setUnorderedAccessViewInternal(registerIndex, uavPtr, uavList);
     }
@@ -3881,10 +3836,12 @@ angle::Result StateManager11::getUAVsForAtomicCounterBuffers(const gl::Context *
 {
     const gl::State &glState                = context->getState();
     const gl::ProgramExecutable *executable = glState.getProgramExecutable();
-    for (const auto &atomicCounterBuffer : executable->getAtomicCounterBuffers())
+    const std::vector<gl::AtomicCounterBuffer> &atomicCounterBuffers =
+        executable->getAtomicCounterBuffers();
+    for (size_t index = 0; index < atomicCounterBuffers.size(); ++index)
     {
-        GLuint binding     = atomicCounterBuffer.pod.binding;
-        const auto &buffer = glState.getIndexedAtomicCounterBuffer(binding);
+        const GLuint binding = executable->getAtomicCounterBufferBinding(index);
+        const auto &buffer   = glState.getIndexedAtomicCounterBuffer(binding);
         const unsigned int registerIndex =
             mExecutableD3D->getAtomicCounterBufferRegisterIndex(binding, shaderType);
         ASSERT(registerIndex != GL_INVALID_INDEX);
@@ -3902,13 +3859,16 @@ angle::Result StateManager11::getUAVsForAtomicCounterBuffers(const gl::Context *
 
         Buffer11 *bufferStorage = GetImplAs<Buffer11>(buffer.get());
         // TODO(enrico.galli@intel.com): Check to make sure that we aren't binding the same buffer
-        // multiple times, as this is unsupported by D3D11. http://anglebug.com/3141
+        // multiple times, as this is unsupported by D3D11. http://anglebug.com/42261818
 
         // Bindings only have a valid size if bound using glBindBufferRange. Therefore, we use the
         // buffer size for glBindBufferBase
         GLsizeiptr viewSize = (buffer.getSize() > 0) ? buffer.getSize() : bufferStorage->getSize();
         d3d11::UnorderedAccessView *uavPtr = nullptr;
-        ANGLE_TRY(bufferStorage->getRawUAVRange(context, buffer.getOffset(), viewSize, &uavPtr));
+        BufferFeedback feedback;
+        ANGLE_TRY(bufferStorage->getRawUAVRange(context, buffer.getOffset(), viewSize, &uavPtr,
+                                                &feedback));
+        buffer.get()->applyImplFeedback(context, feedback);
 
         setUnorderedAccessViewInternal(registerIndex, uavPtr, uavList);
     }
@@ -4022,16 +3982,7 @@ void StateManager11::syncPrimitiveTopology(const gl::State &glState,
                 return;
             }
 
-            // If instanced pointsprites are enabled and the shader uses gl_PointSize, the topology
-            // must be D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST.
-            if (usesPointSize && mRenderer->getFeatures().useInstancedPointSpriteEmulation.enabled)
-            {
-                primitiveTopology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-            }
-            else
-            {
-                primitiveTopology = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST;
-            }
+            primitiveTopology = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST;
             break;
         }
         case gl::PrimitiveMode::Lines:

@@ -26,6 +26,7 @@
 #include "encode.h"
 #include "put_bits.h"
 #include "libavutil/crc.h"
+#include "libavutil/mem.h"
 
 typedef struct TTAEncContext {
     const AVCRC *crc_table;
@@ -129,8 +130,8 @@ pkt_alloc:
         }
         c->predictor = temp;
 
-        s->dsp.filter_process(filter->qm, filter->dx, filter->dl, &filter->error, &value,
-                              filter->shift, filter->round);
+        value = s->dsp.filter_process(filter->qm, filter->dx, filter->dl, &filter->error, value,
+                                      filter->shift, filter->round);
         outval = (value > 0) ? (value << 1) - 1: -value << 1;
 
         k = rice->k0;
@@ -210,8 +211,5 @@ const FFCodec ff_tta_encoder = {
     .init           = tta_encode_init,
     .close          = tta_encode_close,
     FF_CODEC_ENCODE_CB(tta_encode_frame),
-    .p.sample_fmts  = (const enum AVSampleFormat[]){ AV_SAMPLE_FMT_U8,
-                                                     AV_SAMPLE_FMT_S16,
-                                                     AV_SAMPLE_FMT_S32,
-                                                     AV_SAMPLE_FMT_NONE },
+    CODEC_SAMPLEFMTS(AV_SAMPLE_FMT_U8, AV_SAMPLE_FMT_S16, AV_SAMPLE_FMT_S32),
 };

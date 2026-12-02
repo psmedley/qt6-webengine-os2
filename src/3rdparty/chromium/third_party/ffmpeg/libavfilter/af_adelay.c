@@ -19,13 +19,12 @@
  */
 
 #include "libavutil/avstring.h"
-#include "libavutil/eval.h"
+#include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/samplefmt.h"
 #include "avfilter.h"
 #include "audio.h"
 #include "filters.h"
-#include "internal.h"
 
 typedef struct ChanDelay {
     int64_t delay;
@@ -158,22 +157,35 @@ CHANGE_DELAY(flt, float,   0)
 CHANGE_DELAY(dbl, double,  0)
 
 static int parse_delays(char *p, char **saveptr, int64_t *result, AVFilterContext *ctx, int sample_rate) {
-    float delay, div;
-    int ret;
+    double delay, div;
     char *arg;
-    char type = 0;
+    char suffix;
 
     if (!(arg = av_strtok(p, "|", saveptr)))
         return 1;
 
-    ret = av_sscanf(arg, "%"SCNd64"%c", result, &type);
-    if (ret != 2 || type != 'S') {
-        div = type == 's' ? 1.0 : 1000.0;
-        if (av_sscanf(arg, "%f", &delay) != 1) {
+    suffix = arg[strlen(arg) - 1];
+    if (suffix != 'S') {
+        double delay_samples;
+
+        div = suffix == 's' ? 1.0 : 1000.0;
+        if (av_sscanf(arg, "%lf", &delay) != 1) {
             av_log(ctx, AV_LOG_ERROR, "Invalid syntax for delay.\n");
             return AVERROR(EINVAL);
         }
-        *result = delay * sample_rate / div;
+        delay_samples = delay * sample_rate / div;
+        if (!isfinite(delay_samples) || delay_samples < -0x1p63 || delay_samples >= 0x1p63) {
+            av_log(ctx, AV_LOG_ERROR, "Delay is out of range.\n");
+            return AVERROR(EINVAL);
+        }
+        *result = delay_samples;
+    } else {
+        char type;
+
+        if (av_sscanf(arg, "%"SCNd64"%c", result, &type) != 2 || type != 'S') {
+            av_log(ctx, AV_LOG_ERROR, "Invalid syntax for delay.\n");
+            return AVERROR(EINVAL);
+        }
     }
 
     if (*result < 0) {
@@ -466,17 +478,17 @@ static const AVFilterPad adelay_inputs[] = {
     },
 };
 
-const AVFilter ff_af_adelay = {
-    .name          = "adelay",
-    .description   = NULL_IF_CONFIG_SMALL("Delay one or more audio channels."),
+const FFFilter ff_af_adelay = {
+    .p.name        = "adelay",
+    .p.description = NULL_IF_CONFIG_SMALL("Delay one or more audio channels."),
+    .p.priv_class  = &adelay_class,
+    .p.flags       = AVFILTER_FLAG_SUPPORT_TIMELINE_INTERNAL,
     .priv_size     = sizeof(AudioDelayContext),
-    .priv_class    = &adelay_class,
     .activate      = activate,
     .uninit        = uninit,
     FILTER_INPUTS(adelay_inputs),
     FILTER_OUTPUTS(ff_audio_default_filterpad),
     FILTER_SAMPLEFMTS(AV_SAMPLE_FMT_U8P, AV_SAMPLE_FMT_S16P, AV_SAMPLE_FMT_S32P,
                       AV_SAMPLE_FMT_FLTP, AV_SAMPLE_FMT_DBLP),
-    .flags         = AVFILTER_FLAG_SUPPORT_TIMELINE_INTERNAL,
     .process_command = process_command,
 };

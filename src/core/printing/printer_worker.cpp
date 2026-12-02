@@ -8,10 +8,11 @@
 
 #include <QPainter>
 #include <QPagedPaintDevice>
+#include <QThread>
 
 namespace QtWebEngineCore {
 
-PrinterWorker::PrinterWorker(QSharedPointer<QByteArray> data, QPagedPaintDevice *device)
+PrinterWorker::PrinterWorker(std::shared_ptr<QByteArray> data, QPagedPaintDevice *device)
     : m_data(data), m_device(device)
 {
 }
@@ -25,6 +26,19 @@ void PrinterWorker::print()
         Q_EMIT resultReady(false);
         return;
     }
+
+    // We will modify device settings for individual pages, but we don't own
+    // the device object. Make its settings restorable.
+    QPageSize defaultPageSize = m_device->pageLayout().pageSize();
+    QPageLayout::Orientation defaultOrientation = m_device->pageLayout().orientation();
+    QMarginsF defaultMargins = m_device->pageLayout().margins();
+
+    auto finish = [&](bool ok) {
+        m_device->setPageSize(defaultPageSize);
+        m_device->setPageOrientation(defaultOrientation);
+        m_device->setPageMargins(defaultMargins);
+        Q_EMIT resultReady(ok);
+    };
 
     PdfiumDocumentWrapperQt pdfiumWrapper(m_data->constData(), m_data->size());
 
@@ -46,10 +60,21 @@ void PrinterWorker::print()
             m_device->newPage();
 
         for (int i = fromPage; i != toPage; m_firstPageFirst ? i++ : i--) {
-            QSizeF documentSize = (pdfiumWrapper.pageSize(i) * resolution);
-            bool isLandscape = documentSize.width() > documentSize.height();
+            // Page size (A4, A5, etc...)
+            QSizeF pageSizePoints = pdfiumWrapper.pageSize(i);
+            QPageSize pageSize(pageSizePoints, QPageSize::Point, QString(),
+                               QPageSize::FuzzyOrientationMatch);
+            m_device->setPageSize(pageSize);
+
+            // Page orientation
+            bool isLandscape = pageSizePoints.width() > pageSizePoints.height();
             m_device->setPageOrientation(isLandscape ? QPageLayout::Landscape
                                                       : QPageLayout::Portrait);
+
+            // Margins: they are determined at PDF generation; don't apply them here again
+            m_device->setPageMargins(QMarginsF());
+
+            QSizeF documentSize = pageSizePoints * resolution;
             QRectF paintRect = m_device->pageLayout().paintRectPixels(m_deviceResolution);
             documentSize = documentSize.scaled(paintRect.size(), Qt::KeepAspectRatio);
 
@@ -58,31 +83,32 @@ void PrinterWorker::print()
             // first page
             if (!painter.isActive() && !painter.begin(m_device)) {
                 qWarning("Failure to print on device: Could not open printer for painting.");
-                Q_EMIT resultReady(false);
-                return;
+                return finish(false);
             }
 
             if (i != fromPage)
                 m_device->newPage();
 
             for (int printedPages = 0; printedPages < pageCopies; printedPages++) {
+                // The page being printed requests interruption when it is destroyed; this lets
+                // us return early and avoid doing extra work in the background.
+                if (QThread::currentThread()->isInterruptionRequested())
+                    return finish(false);
+
                 if (printedPages > 0)
                     m_device->newPage();
 
                 QImage currentImage =
                         pdfiumWrapper.pageAsQImage(i, documentSize.width(), documentSize.height());
-                if (currentImage.isNull()) {
-                    Q_EMIT resultReady(false);
-                    return;
-                }
+                if (currentImage.isNull())
+                    return finish(false);
                 painter.drawImage(0, 0, currentImage);
             }
         }
     }
     painter.end();
 
-    Q_EMIT resultReady(true);
-    return;
+    return finish(true);
 }
 
 } // namespace QtWebEngineCore

@@ -8,6 +8,8 @@
 
 #include "base/numerics/clamped_math.h"
 #include "base/observer_list.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
@@ -35,14 +37,25 @@ bool ShouldUpdateTextInputState(const ui::mojom::TextInputState& old_state,
   return true;
 #else
   NOTREACHED();
-  return true;
 #endif
+}
+
+// We want to validate with the viewport's rect. However this lookup can be
+// invoked on a `RenderWidgetHostViewChildFrame` which has been disconnected
+// from the viewport. In such a case we return the requested size of the child
+// view
+gfx::Rect GetViewportRect(RenderWidgetHostViewBase* view) {
+  auto* root_view = view->GetRootView();
+  if (root_view) {
+    return gfx::Rect(root_view->GetVisibleViewportSize());
+  } else {
+    return gfx::Rect(view->GetRequestedRendererSize());
+  }
 }
 
 }  // namespace
 
-TextInputManager::TextInputManager(bool should_do_learning)
-    : active_view_(nullptr), should_do_learning_(should_do_learning) {}
+TextInputManager::TextInputManager() : active_view_(nullptr) {}
 
 TextInputManager::~TextInputManager() {
   // If there is an active view, we should unregister it first so that the
@@ -124,6 +137,23 @@ TextInputManager::GetCompositionRangeInfo() const {
   return active_view_ ? &composition_range_info_map_.at(active_view_) : nullptr;
 }
 
+#if BUILDFLAG(IS_WIN)
+const blink::mojom::ProximateCharacterRangeBounds*
+TextInputManager::GetProximateCharacterBoundsInfo(
+    const RenderWidgetHostViewBase& view) const {
+  // TODO(crbug.com/355578906): Remove const_cast<RenderWidgetHostViewBase*>,
+  // which is needed because TextInputManager::ViewMap has mutable
+  // `RenderWidgetHostViewBase*` keys and the two RenderWidgetHostViewAura
+  // callers are const methods passing (*this).
+  // - RenderWidgetHostViewAura::GetProximateCharacterBounds
+  // - RenderWidgetHostViewAura::GetProximateCharacterIndexFromPoint
+  const auto found = proximate_character_bounds_map_.find(
+      const_cast<RenderWidgetHostViewBase*>(&view));
+  return found != proximate_character_bounds_map_.end() ? found->second.get()
+                                                        : nullptr;
+}
+#endif  // BUILDFLAG(IS_WIN)
+
 const TextInputManager::TextSelection* TextInputManager::GetTextSelection(
     RenderWidgetHostViewBase* view) const {
   DCHECK(!view || IsRegistered(view));
@@ -143,8 +173,9 @@ const std::optional<gfx::Rect> TextInputManager::GetTextControlBounds() const {
   auto control_bounds = state->edit_context_control_bounds.value();
   auto new_top_left =
       active_view_->TransformPointToRootCoordSpace(control_bounds.origin());
-  return std::optional<gfx::Rect>(
-      gfx::Rect(new_top_left, control_bounds.size()));
+  control_bounds.set_origin(new_top_left);
+  control_bounds.AdjustToFit(GetViewportRect(active_view_));
+  return control_bounds;
 }
 
 const std::optional<gfx::Rect> TextInputManager::GetTextSelectionBounds()
@@ -156,8 +187,9 @@ const std::optional<gfx::Rect> TextInputManager::GetTextSelectionBounds()
   auto selection_bounds = state->edit_context_selection_bounds.value();
   auto new_top_left =
       active_view_->TransformPointToRootCoordSpace(selection_bounds.origin());
-  return std::optional<gfx::Rect>(
-      gfx::Rect(new_top_left, selection_bounds.size()));
+  selection_bounds.set_origin(new_top_left);
+  selection_bounds.AdjustToFit(GetViewportRect(active_view_));
+  return selection_bounds;
 }
 
 void TextInputManager::UpdateTextInputState(
@@ -189,12 +221,13 @@ void TextInputManager::UpdateTextInputState(
       "ime", "TextInputManager::UpdateTextInputState", "changed", changed,
       "text_input_state - type, selection, composition, "
       "show_ime_if_needed, control_bounds",
-      std::to_string(text_input_state.type) + ", " +
+      base::NumberToString(text_input_state.type) + ", " +
           text_input_state.selection.ToString() + ", " +
           (text_input_state.composition.has_value()
                ? text_input_state.composition->ToString()
                : "") +
-          ", " + std::to_string(text_input_state.show_ime_if_needed) + ", " +
+          ", " + base::NumberToString(text_input_state.show_ime_if_needed) +
+          ", " +
           (text_input_state.edit_context_control_bounds.has_value()
                ? text_input_state.edit_context_control_bounds->ToString()
                : ""));
@@ -205,6 +238,13 @@ void TextInputManager::UpdateTextInputState(
     ime_text_span_info->bounds = gfx::Rect(
         view->TransformPointToRootCoordSpace(bounds.origin()), bounds.size());
   }
+
+  // Observers can run nested message loops (e.g. a third-party IME pumping
+  // messages inside InputMethod::OnTextInputTypeChanged()). Those can destroy
+  // the WebContents, and with it |this|, or unregister |view|. Re-validate
+  // both after every notification below before touching any state.
+  base::WeakPtr<TextInputManager> weak_this = weak_ptr_factory_.GetWeakPtr();
+  base::WeakPtr<RenderWidgetHostViewBase> weak_view = view->GetWeakPtr();
 
   // If |view| is different from |active_view| and its |TextInputState.type| is
   // not NONE, |active_view_| should change to |view|.
@@ -222,6 +262,11 @@ void TextInputManager::UpdateTextInputState(
       RenderWidgetHostViewBase* active_view = active_view_;
       active_view_ = nullptr;
       NotifyObserversAboutInputStateUpdate(active_view, true);
+      // |view| may also have been unregistered without being destroyed (e.g.
+      // moved to another TextInputManager); it must not become |active_view_|.
+      if (!weak_this || !weak_view || !IsRegistered(view)) {
+        return;
+      }
     }
     active_view_ = view;
   }
@@ -233,6 +278,18 @@ void TextInputManager::UpdateTextInputState(
 
   NotifyObserversAboutInputStateUpdate(view, changed);
 }
+
+#if BUILDFLAG(IS_WIN)
+void TextInputManager::UpdateProximateCharacterBounds(
+    RenderWidgetHostViewBase& view,
+    blink::mojom::ProximateCharacterRangeBoundsPtr proximate_bounds) {
+  if (!proximate_bounds) {
+    proximate_character_bounds_map_.erase(&view);
+    return;
+  }
+  proximate_character_bounds_map_[&view] = std::move(proximate_bounds);
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 void TextInputManager::ImeCancelComposition(RenderWidgetHostViewBase* view) {
   DCHECK(IsRegistered(view));
@@ -343,41 +400,34 @@ void TextInputManager::NotifySelectionBoundsChanged(
 // TODO(ekaramad): We use |range| only on Mac OS; but we still track its value
 // here for other platforms. See if there is a nice way around this with minimal
 // #ifdefs for platform specific code (https://crbug.com/602427).
-// This also applies to |line_bounds| which are only used on Android.
 void TextInputManager::ImeCompositionRangeChanged(
     RenderWidgetHostViewBase* view,
     const gfx::Range& range,
-    const std::optional<std::vector<gfx::Rect>>& character_bounds,
-    const std::optional<std::vector<gfx::Rect>>& line_bounds) {
+    const std::optional<std::vector<gfx::Rect>>& character_bounds) {
   DCHECK(IsRegistered(view));
 
   if (character_bounds.has_value()) {
     composition_range_info_map_[view].character_bounds.clear();
 
+    gfx::Rect viewport_rect = GetViewportRect(view);
     // The values for the bounds should be converted to root view's coordinates
     // before being stored.
     for (auto& rect : character_bounds.value()) {
+      gfx::Rect clamped_rect = rect;
+      clamped_rect.set_origin(
+          view->TransformPointToRootCoordSpace(clamped_rect.origin()));
+      clamped_rect.AdjustToFit(viewport_rect);
       composition_range_info_map_[view].character_bounds.emplace_back(
-          view->TransformPointToRootCoordSpace(rect.origin()), rect.size());
+          clamped_rect);
     }
 
     composition_range_info_map_[view].range.set_start(range.start());
     composition_range_info_map_[view].range.set_end(range.end());
   }
-  // Transform the values in line bounds to the root coordinate space if they
-  // exist.
-  std::optional<std::vector<gfx::Rect>> transformed_line_bounds;
-  if (line_bounds.has_value()) {
-    transformed_line_bounds.emplace();
-    for (auto& rect : line_bounds.value()) {
-      transformed_line_bounds->emplace_back(
-          view->TransformPointToRootCoordSpace(rect.origin()), rect.size());
-    }
-  }
 
   for (auto& observer : observer_list_) {
-    observer.OnImeCompositionRangeChanged(
-        this, view, character_bounds.has_value(), transformed_line_bounds);
+    observer.OnImeCompositionRangeChanged(this, view,
+                                          character_bounds.has_value());
   }
 }
 
@@ -407,6 +457,9 @@ void TextInputManager::Unregister(RenderWidgetHostViewBase* view) {
   selection_region_map_.erase(view);
   composition_range_info_map_.erase(view);
   text_selection_map_.erase(view);
+#if BUILDFLAG(IS_WIN)
+  proximate_character_bounds_map_.erase(view);
+#endif  // BUILDFLAG(IS_WIN)
 
   if (active_view_ == view) {
     active_view_ = nullptr;

@@ -18,6 +18,7 @@
 #include "third_party/blink/renderer/core/paint/svg_object_painter.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
 #include "third_party/blink/renderer/core/style/paint_order_array.h"
+#include "third_party/blink/renderer/platform/geometry/stroke_data.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context_state_saver.h"
 #include "third_party/blink/renderer/platform/graphics/paint/drawing_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_record.h"
@@ -27,13 +28,13 @@
 
 namespace blink {
 
-static absl::optional<AffineTransform> SetupNonScalingStrokeContext(
+static std::optional<AffineTransform> SetupNonScalingStrokeContext(
     const LayoutSVGShape& layout_svg_shape,
     GraphicsContextStateSaver& state_saver) {
   const AffineTransform& non_scaling_stroke_transform =
       layout_svg_shape.NonScalingStrokeTransform();
   if (!non_scaling_stroke_transform.IsInvertible())
-    return absl::nullopt;
+    return std::nullopt;
   state_saver.Save();
   state_saver.Context().ConcatCTM(non_scaling_stroke_transform.Inverse());
   return non_scaling_stroke_transform;
@@ -42,8 +43,9 @@ static absl::optional<AffineTransform> SetupNonScalingStrokeContext(
 void SVGShapePainter::Paint(const PaintInfo& paint_info) {
   if (paint_info.phase != PaintPhase::kForeground ||
       layout_svg_shape_.StyleRef().Visibility() != EVisibility::kVisible ||
-      layout_svg_shape_.IsShapeEmpty())
+      layout_svg_shape_.IsShapeEmpty()) {
     return;
+  }
 
   if (SVGModelObjectPainter::CanUseCullRect(layout_svg_shape_.StyleRef())) {
     if (!paint_info.GetCullRect().IntersectsTransformed(
@@ -54,20 +56,24 @@ void SVGShapePainter::Paint(const PaintInfo& paint_info) {
   // Shapes cannot have children so do not call TransformCullRect.
 
   ScopedSVGTransformState transform_state(paint_info, layout_svg_shape_);
+  const PaintInfo& content_paint_info = transform_state.ContentPaintInfo();
+
   {
-    ScopedSVGPaintState paint_state(layout_svg_shape_, paint_info);
-    SVGModelObjectPainter::RecordHitTestData(layout_svg_shape_, paint_info);
+    ScopedSVGPaintState paint_state(layout_svg_shape_, content_paint_info);
+    SVGModelObjectPainter::RecordHitTestData(layout_svg_shape_,
+                                             content_paint_info);
     SVGModelObjectPainter::RecordRegionCaptureData(layout_svg_shape_,
-                                                   paint_info);
+                                                   content_paint_info);
     if (!DrawingRecorder::UseCachedDrawingIfPossible(
-            paint_info.context, layout_svg_shape_, paint_info.phase)) {
-      SVGDrawingRecorder recorder(paint_info.context, layout_svg_shape_,
-                                  paint_info.phase);
-      PaintShape(paint_info);
+            content_paint_info.context, layout_svg_shape_,
+            content_paint_info.phase)) {
+      SVGDrawingRecorder recorder(content_paint_info.context, layout_svg_shape_,
+                                  content_paint_info.phase);
+      PaintShape(content_paint_info);
     }
   }
 
-  SVGModelObjectPainter(layout_svg_shape_).PaintOutline(paint_info);
+  SVGModelObjectPainter(layout_svg_shape_).PaintOutline(content_paint_info);
 }
 
 void SVGShapePainter::PaintShape(const PaintInfo& paint_info) {
@@ -88,20 +94,25 @@ void SVGShapePainter::PaintShape(const PaintInfo& paint_info) {
   for (unsigned i = 0; i < 3; i++) {
     switch (paint_order[i]) {
       case PT_FILL: {
-        cc::PaintFlags fill_flags;
-        if (!SVGObjectPainter(layout_svg_shape_)
-                 .PreparePaint(paint_info.GetPaintFlags(), style,
-                               kApplyToFillMode, fill_flags)) {
-          break;
+        if (SVGObjectPainter::HasFill(style,
+                                      paint_info.GetSvgContextPaints())) {
+          cc::PaintFlags fill_flags;
+          if (!SVGObjectPainter(layout_svg_shape_,
+                                paint_info.GetSvgContextPaints())
+                   .PreparePaint(paint_info.GetPaintFlags(), style,
+                                 kApplyToFillMode, fill_flags)) {
+            break;
+          }
+          fill_flags.setAntiAlias(should_anti_alias);
+          FillShape(paint_info.context, fill_flags, style.FillRule());
         }
-        fill_flags.setAntiAlias(should_anti_alias);
-        FillShape(paint_info.context, fill_flags, style.FillRule());
         break;
       }
       case PT_STROKE:
-        if (style.HasVisibleStroke()) {
+        if (SVGObjectPainter::HasVisibleStroke(
+                style, paint_info.GetSvgContextPaints())) {
           GraphicsContextStateSaver state_saver(paint_info.context, false);
-          absl::optional<AffineTransform> non_scaling_transform;
+          std::optional<AffineTransform> non_scaling_transform;
 
           if (layout_svg_shape_.HasNonScalingStroke()) {
             // Non-scaling stroke needs to reset the transform back to the
@@ -114,7 +125,8 @@ void SVGShapePainter::PaintShape(const PaintInfo& paint_info) {
           }
 
           cc::PaintFlags stroke_flags;
-          if (!SVGObjectPainter(layout_svg_shape_)
+          if (!SVGObjectPainter(layout_svg_shape_,
+                                paint_info.GetSvgContextPaints())
                    .PreparePaint(paint_info.GetPaintFlags(), style,
                                  kApplyToStrokeMode, stroke_flags,
                                  base::OptionalToPtr(non_scaling_transform))) {
@@ -136,7 +148,6 @@ void SVGShapePainter::PaintShape(const PaintInfo& paint_info) {
         break;
       default:
         NOTREACHED();
-        break;
     }
   }
 }
@@ -190,8 +201,6 @@ void SVGShapePainter::FillShape(GraphicsContext& context,
 
 void SVGShapePainter::StrokeShape(GraphicsContext& context,
                                   const cc::PaintFlags& flags) {
-  DCHECK(layout_svg_shape_.StyleRef().HasVisibleStroke());
-
   AutoDarkMode auto_dark_mode(PaintAutoDarkMode(
       layout_svg_shape_.StyleRef(), DarkModeFilter::ElementRole::kSVG));
 
@@ -238,6 +247,20 @@ void SVGShapePainter::PaintMarkers(const PaintInfo& paint_info) {
       *client, style.MarkerMidResource());
   auto* marker_end = GetSVGResourceAsType<LayoutSVGResourceMarker>(
       *client, style.MarkerEndResource());
+  if (paint_info.IsPrivacyPreserving()) {
+    if (marker_start && marker_start->GetElement() &&
+        !marker_start->GetElement()->IsInCanvasSubtree()) {
+      marker_start = nullptr;
+    }
+    if (marker_mid && marker_mid->GetElement() &&
+        !marker_mid->GetElement()->IsInCanvasSubtree()) {
+      marker_mid = nullptr;
+    }
+    if (marker_end && marker_end->GetElement() &&
+        !marker_end->GetElement()->IsInCanvasSubtree()) {
+      marker_end = nullptr;
+    }
+  }
   if (!marker_start && !marker_mid && !marker_end)
     return;
 
@@ -266,18 +289,30 @@ void SVGShapePainter::PaintMarker(const PaintInfo& paint_info,
   cc::PaintCanvas* canvas = paint_info.context.Canvas();
 
   canvas->save();
-  canvas->concat(AffineTransformToSkM44(transform));
+  canvas->concat(transform.ToSkM44());
   if (SVGLayoutSupport::IsOverflowHidden(marker))
     canvas->clipRect(gfx::RectFToSkRect(marker.Viewport()));
-  auto* builder = MakeGarbageCollected<PaintRecordBuilder>(paint_info.context);
+  PaintRecordBuilder builder(paint_info.context);
   // It's expensive to track the transformed paint cull rect for each
   // marker so just disable culling. The shape paint call will already
   // be culled if it is outside the paint info cull rect.
-  const PaintInfo marker_paint_info(builder->Context(), CullRect::Infinite(),
-                                    paint_info.phase,
-                                    paint_info.GetPaintFlags());
+  auto* context_paints = paint_info.GetSvgContextPaints();
+  if (context_paints) {
+    transform.PostConcat(context_paints->transform);
+  }
+  SVGObjectPainter object_painter(layout_svg_shape_, context_paints);
+  SvgContextPaints marker_context_paints(
+      object_painter.ResolveContextPaint(
+          layout_svg_shape_.StyleRef().FillPaint()),
+      object_painter.ResolveContextPaint(
+          layout_svg_shape_.StyleRef().StrokePaint()),
+      transform);
+  PaintInfo marker_paint_info(
+      builder.Context(), CullRect::Infinite(), paint_info.phase,
+      paint_info.DescendantPaintingBlocked(), paint_info.GetPaintFlags(),
+      &marker_context_paints);
   SVGContainerPainter(marker).Paint(marker_paint_info);
-  builder->EndRecording(*canvas);
+  builder.EndRecording(*canvas);
 
   canvas->restore();
 }

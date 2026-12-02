@@ -14,6 +14,8 @@ TestWebEngineView {
     settings.screenCaptureEnabled: true
     profile.persistentPermissionsPolicy: WebEngineProfile.PersistentPermissionsPolicy.AskEveryTime
 
+    JsConsoleMessageSpy { id: promiseMessageSpy }
+
     TestCase {
         id: testCase
         name: "GetUserMedia"
@@ -67,13 +69,18 @@ TestWebEngineView {
         }
 
         function test_getUserMedia(row) {
+            promiseMessageSpy.target = webEngineView;
             loadSync(Qt.resolvedUrl("test1.html"))
 
             // 1. Rejecting request on QML side should reject promise on JS side.
             jsGetUserMedia(row.constraints)
             verifyPermissionType(row.feature)
             rejectPendingRequest()
-            tryVerify(jsPromiseRejected)
+            promiseMessageSpy.wait()
+            compare(promiseMessageSpy.popMessage(), "rejected")
+
+            resetRequestState()
+            wait(1000)
 
             // 2. Accepting request on QML side should either fulfill or reject the
             // Promise on JS side. Due to the potential lack of physical media devices
@@ -83,13 +90,23 @@ TestWebEngineView {
             jsGetUserMedia(row.constraints)
             verifyPermissionType(row.feature)
             acceptPendingRequest()
-            tryVerify(jsPromiseSettled)
+            promiseMessageSpy.wait()
+            var message = promiseMessageSpy.popMessage()
+            verify((message === "fulfilled") || (message === "rejected"))
+
+            resetRequestState()
+            wait(1000)
 
             // 3. Media feature permissions are not remembered.
             jsGetUserMedia(row.constraints);
             verifyPermissionType(row.feature)
             acceptPendingRequest()
-            tryVerify(jsPromiseSettled)
+            promiseMessageSpy.wait()
+            var message = promiseMessageSpy.popMessage()
+            verify((message === "fulfilled") || (message === "rejected"))
+
+            resetRequestState()
+            promiseMessageSpy.target = null;
         }
     }
 
@@ -158,10 +175,12 @@ TestWebEngineView {
     function acceptPendingRequest() {
         if (permissionObject)
             permissionObject.grant()
-        resetRequestState()
     }
 
     function resetRequestState() {
+        if (permissionObject)
+            permissionObject.reset()
+
         permissionObject = undefined
         isDesktopMediaRequestHandled = false
         gotEmptyDesktopMediaRequest = false
@@ -170,37 +189,6 @@ TestWebEngineView {
     function rejectPendingRequest() {
         if (permissionObject)
             permissionObject.deny()
-        resetRequestState()
-    }
-
-    ////
-    // Intercept promise callback results
-
-    SignalSpy {
-        id: promiseMessageSpy
-        target: webEngineView
-        signalName: "javaScriptConsoleMessage"
-    }
-
-    function jsPromiseSettled()
-    {
-        return promiseMessageSpy.count > 0;
-    }
-
-    function jsPromiseFulfilled()
-    {
-        if (!jsPromiseSettled())
-            return false;
-
-        return promiseMessageSpy.signalArguments[0][1] === "fulfilled"
-    }
-
-    function jsPromiseRejected()
-    {
-        if (!jsPromiseSettled())
-            return false;
-
-        return promiseMessageSpy.signalArguments[0][1] === "rejected"
     }
 
     ////

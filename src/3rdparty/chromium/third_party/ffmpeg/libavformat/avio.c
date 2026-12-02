@@ -19,17 +19,26 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "config_components.h"
+
+#include <stdlib.h>
+
 #include "libavutil/avstring.h"
 #include "libavutil/dict.h"
+#include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/time.h"
 #include "libavutil/avassert.h"
+#include "avio_internal.h"
 #include "os_support.h"
 #include "internal.h"
 #if CONFIG_NETWORK
 #include "network.h"
 #endif
 #include "url.h"
+
+#define IO_BUFFER_SIZE 32768
+#define NETWORK_IO_BUFFER_SIZE 262144
 
 /** @name Logging context. */
 /*@{*/
@@ -53,22 +62,64 @@ static void *urlcontext_child_next(void *obj, void *prev)
 #define OFFSET(x) offsetof(URLContext,x)
 #define E AV_OPT_FLAG_ENCODING_PARAM
 #define D AV_OPT_FLAG_DECODING_PARAM
-static const AVOption options[] = {
+static const AVOption urlcontext_options[] = {
     {"protocol_whitelist", "List of protocols that are allowed to be used", OFFSET(protocol_whitelist), AV_OPT_TYPE_STRING, { .str = NULL },  0, 0, D },
     {"protocol_blacklist", "List of protocols that are not allowed to be used", OFFSET(protocol_blacklist), AV_OPT_TYPE_STRING, { .str = NULL },  0, 0, D },
     {"rw_timeout", "Timeout for IO operations (in microseconds)", offsetof(URLContext, rw_timeout), AV_OPT_TYPE_INT64, { .i64 = 0 }, 0, INT64_MAX, AV_OPT_FLAG_ENCODING_PARAM | AV_OPT_FLAG_DECODING_PARAM },
+    {"prefer_libcurl", "use the libcurl protocol for http(s) URLs when available", OFFSET(prefer_libcurl), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, D },
     { NULL }
 };
 
-const AVClass ffurl_context_class = {
+static const AVClass url_context_class = {
     .class_name       = "URLContext",
     .item_name        = urlcontext_to_name,
-    .option           = options,
+    .option           = urlcontext_options,
     .version          = LIBAVUTIL_VERSION_INT,
     .child_next       = urlcontext_child_next,
     .child_class_iterate = ff_urlcontext_child_class_iterate,
 };
 /*@}*/
+
+static void *avio_child_next(void *obj, void *prev)
+{
+    AVIOContext *s = obj;
+    return prev ? NULL : s->opaque;
+}
+
+static const AVClass *child_class_iterate(void **iter)
+{
+    const AVClass *c = *iter ? NULL : &url_context_class;
+    *iter = (void*)(uintptr_t)c;
+    return c;
+}
+
+#define AVIOOFFSET(x) offsetof(AVIOContext,x)
+#define E AV_OPT_FLAG_ENCODING_PARAM
+#define D AV_OPT_FLAG_DECODING_PARAM
+static const AVOption avio_options[] = {
+    {"protocol_whitelist", "List of protocols that are allowed to be used", AVIOOFFSET(protocol_whitelist), AV_OPT_TYPE_STRING, { .str = NULL },  0, 0, D },
+    { NULL },
+};
+
+const AVClass ff_avio_class = {
+    .class_name = "AVIOContext",
+    .item_name  = av_default_item_name,
+    .version    = LIBAVUTIL_VERSION_INT,
+    .option     = avio_options,
+    .child_next = avio_child_next,
+    .child_class_iterate = child_class_iterate,
+};
+
+URLContext *ffio_geturlcontext(AVIOContext *s)
+{
+    if (!s)
+        return NULL;
+
+    if (s->opaque && s->read_packet == ffurl_read2)
+        return s->opaque;
+    else
+        return NULL;
+}
 
 static int url_alloc_for_protocol(URLContext **puc, const URLProtocol *up,
                                   const char *filename, int flags,
@@ -78,8 +129,8 @@ static int url_alloc_for_protocol(URLContext **puc, const URLProtocol *up,
     int err;
 
 #if CONFIG_NETWORK
-    if (up->flags & URL_PROTOCOL_FLAG_NETWORK && !ff_network_init())
-        return AVERROR(EIO);
+    if (up->flags & URL_PROTOCOL_FLAG_NETWORK && (err = ff_network_init()) < 0)
+        return err;
 #endif
     if ((flags & AVIO_FLAG_READ) && !up->url_read) {
         av_log(NULL, AV_LOG_ERROR,
@@ -96,12 +147,13 @@ static int url_alloc_for_protocol(URLContext **puc, const URLProtocol *up,
         err = AVERROR(ENOMEM);
         goto fail;
     }
-    uc->av_class = &ffurl_context_class;
+    uc->av_class = &url_context_class;
     uc->filename = (char *)&uc[1];
     strcpy(uc->filename, filename);
     uc->prot            = up;
     uc->flags           = flags;
     uc->is_streamed     = 0; /* default = not streamed */
+    uc->uses_network    = !!(up->flags & URL_PROTOCOL_FLAG_NETWORK);
     uc->max_packet_size = 0; /* default: stream file */
     if (up->priv_data_size) {
         uc->priv_data = av_mallocz(up->priv_data_size);
@@ -194,7 +246,7 @@ int ffurl_connect(URLContext *uc, AVDictionary **options)
     if ((err = av_dict_set(options, "protocol_whitelist", uc->protocol_whitelist, 0)) < 0)
         return err;
     if ((err = av_dict_set(options, "protocol_blacklist", uc->protocol_blacklist, 0)) < 0)
-        return err;
+        goto fail;
 
     err =
         uc->prot->url_open2 ? uc->prot->url_open2(uc,
@@ -215,6 +267,11 @@ int ffurl_connect(URLContext *uc, AVDictionary **options)
         if (!uc->is_streamed && ffurl_seek(uc, 0, SEEK_SET) < 0)
             uc->is_streamed = 1;
     return 0;
+
+fail:
+    if (options == &tmp_opts)
+        av_dict_free(&tmp_opts);
+    return err;
 }
 
 int ffurl_accept(URLContext *s, URLContext **c)
@@ -223,6 +280,17 @@ int ffurl_accept(URLContext *s, URLContext **c)
     if (s->prot->url_accept)
         return s->prot->url_accept(s, c);
     return AVERROR(EBADF);
+}
+
+int avio_accept(AVIOContext *s, AVIOContext **c)
+{
+    int ret;
+    URLContext *sc = s->opaque;
+    URLContext *cc = NULL;
+    ret = ffurl_accept(sc, &cc);
+    if (ret < 0)
+        return ret;
+    return ffio_fdopen(c, cc);
 }
 
 int ffurl_handshake(URLContext *c)
@@ -235,6 +303,12 @@ int ffurl_handshake(URLContext *c)
     }
     c->is_connected = 1;
     return 0;
+}
+
+int avio_handshake(AVIOContext *c)
+{
+    URLContext *cc = c->opaque;
+    return ffurl_handshake(cc);
 }
 
 #define URL_SCHEME_CHARS                        \
@@ -277,8 +351,9 @@ static const struct URLProtocol *url_find_protocol(const char *filename)
         }
     }
     av_freep(&protocols);
-    if (av_strstart(filename, "https:", NULL) || av_strstart(filename, "tls:", NULL))
-        av_log(NULL, AV_LOG_WARNING, "https protocol not found, recompile FFmpeg with "
+    if (av_strstart(filename, "https:", NULL) || av_strstart(filename, "tls:", NULL) ||
+        av_strstart(filename, "dtls:", NULL))
+        av_log(NULL, AV_LOG_WARNING, "https or dtls protocol not found, recompile FFmpeg with "
                                      "openssl, gnutls or securetransport enabled.\n");
 
     return NULL;
@@ -297,16 +372,54 @@ int ffurl_alloc(URLContext **puc, const char *filename, int flags,
     return AVERROR_PROTOCOL_NOT_FOUND;
 }
 
-int ffurl_open_whitelist(URLContext **puc, const char *filename, int flags,
-                         const AVIOInterruptCB *int_cb, AVDictionary **options,
-                         const char *whitelist, const char* blacklist,
-                         URLContext *parent)
+#if CONFIG_LIBCURL_PROTOCOL
+extern const URLProtocol ff_libcurl_protocol;
+
+/* Decide whether an http(s) URL should be routed to the libcurl protocol instead
+ * of the native one. Controlled by the per-open "prefer_libcurl" option. */
+static int prefer_libcurl(const char *filename, AVDictionary **options,
+                          URLContext *parent)
+{
+    URLContext dummy = { .av_class = &url_context_class };
+    AVDictionaryEntry *e;
+
+    if (!av_strstart(filename, "http://",  NULL) &&
+        !av_strstart(filename, "https://", NULL))
+        return 0;
+
+    if (parent && parent->prefer_libcurl)
+        return 1;
+
+    if (!options || !(e = av_dict_get(*options, "prefer_libcurl", NULL, 0)))
+        return 0;
+    if (av_opt_set(&dummy, "prefer_libcurl", e->value, 0) < 0)
+        return 0;
+
+    return dummy.prefer_libcurl;
+}
+#endif
+
+static int url_open_whitelist(URLContext **puc, const char *filename, int flags,
+                              const AVIOInterruptCB *int_cb, AVDictionary **options,
+                              const char *whitelist, const char* blacklist,
+                              URLContext *parent, AVFormatContext *avfc)
 {
     AVDictionary *tmp_opts = NULL;
     AVDictionaryEntry *e;
-    int ret = ffurl_alloc(puc, filename, flags, int_cb);
+    int ret;
+
+#if CONFIG_LIBCURL_PROTOCOL
+    /* The option itself is applied to the URLContext further down; here it only
+     * picks the protocol, before the context exists. */
+    if (prefer_libcurl(filename, options, parent))
+        ret = url_alloc_for_protocol(puc, &ff_libcurl_protocol, filename, flags,
+                                     int_cb);
+    else
+#endif
+        ret = ffurl_alloc(puc, filename, flags, int_cb);
     if (ret < 0)
         return ret;
+    (*puc)->avfc = avfc;
     if (parent) {
         ret = av_opt_copy(*puc, parent);
         if (ret < 0)
@@ -340,12 +453,127 @@ int ffurl_open_whitelist(URLContext **puc, const char *filename, int flags,
 
     ret = ffurl_connect(*puc, options);
 
-    if (!ret)
+    if (!ret) {
+        if (parent)
+            parent->uses_network |= (*puc)->uses_network;
         return 0;
+    }
 fail:
     ffurl_closep(puc);
     return ret;
 }
+
+int ffurl_open_whitelist(URLContext **puc, const char *filename, int flags,
+                         const AVIOInterruptCB *int_cb, AVDictionary **options,
+                         const char *whitelist, const char* blacklist,
+                         URLContext *parent)
+{
+    return url_open_whitelist(puc, filename, flags, int_cb, options,
+                              whitelist, blacklist, parent, NULL);
+}
+
+int ffio_fdopen(AVIOContext **sp, URLContext *h)
+{
+    AVIOContext *s;
+    uint8_t *buffer = NULL;
+    int buffer_size, max_packet_size;
+
+    max_packet_size = h->max_packet_size;
+    if (max_packet_size) {
+        buffer_size = max_packet_size; /* no need to bufferize more than one packet */
+    } else if (h->uses_network && !(h->flags & AVIO_FLAG_WRITE)) {
+        buffer_size = NETWORK_IO_BUFFER_SIZE;
+    } else {
+        buffer_size = IO_BUFFER_SIZE;
+    }
+    if (!(h->flags & AVIO_FLAG_WRITE) && h->is_streamed) {
+        if (buffer_size > INT_MAX/2)
+            return AVERROR(EINVAL);
+        buffer_size *= 2;
+    }
+    buffer = av_malloc(buffer_size);
+    if (!buffer)
+        return AVERROR(ENOMEM);
+
+    *sp = avio_alloc_context(buffer, buffer_size, h->flags & AVIO_FLAG_WRITE, h,
+                             ffurl_read2, ffurl_write2, ffurl_seek2);
+    if (!*sp) {
+        av_freep(&buffer);
+        return AVERROR(ENOMEM);
+    }
+    s = *sp;
+    if (h->protocol_whitelist) {
+        s->protocol_whitelist = av_strdup(h->protocol_whitelist);
+        if (!s->protocol_whitelist) {
+            avio_closep(sp);
+            return AVERROR(ENOMEM);
+        }
+    }
+    if (h->protocol_blacklist) {
+        s->protocol_blacklist = av_strdup(h->protocol_blacklist);
+        if (!s->protocol_blacklist) {
+            avio_closep(sp);
+            return AVERROR(ENOMEM);
+        }
+    }
+    s->direct = h->flags & AVIO_FLAG_DIRECT;
+
+    s->seekable = h->is_streamed ? 0 : AVIO_SEEKABLE_NORMAL;
+    s->max_packet_size = max_packet_size;
+    s->min_packet_size = h->min_packet_size;
+    if(h->prot) {
+        s->read_pause = h->prot->url_read_pause;
+        s->read_seek  = h->prot->url_read_seek;
+
+        if (h->prot->url_read_seek)
+            s->seekable |= AVIO_SEEKABLE_TIME;
+    }
+    ((FFIOContext*)s)->short_seek_get = ffurl_get_short_seek;
+    s->av_class = &ff_avio_class;
+    return 0;
+}
+
+int ffio_open_whitelist2(AVIOContext **s, const char *filename, int flags,
+                         const AVIOInterruptCB *int_cb, AVDictionary **options,
+                         const char *whitelist, const char *blacklist,
+                         AVFormatContext *avfc)
+{
+    URLContext *h;
+    int err;
+
+    *s = NULL;
+
+    err = url_open_whitelist(&h, filename, flags, int_cb, options, whitelist,
+                             blacklist, NULL, avfc);
+    if (err < 0)
+        return err;
+    err = ffio_fdopen(s, h);
+    if (err < 0) {
+        ffurl_close(h);
+        return err;
+    }
+    return 0;
+}
+
+int ffio_open_whitelist(AVIOContext **s, const char *filename, int flags,
+                        const AVIOInterruptCB *int_cb, AVDictionary **options,
+                        const char *whitelist, const char *blacklist)
+{
+    return ffio_open_whitelist2(s, filename, flags, int_cb, options,
+                                whitelist, blacklist, NULL);
+}
+
+int avio_open2(AVIOContext **s, const char *filename, int flags,
+               const AVIOInterruptCB *int_cb, AVDictionary **options)
+{
+    return ffio_open_whitelist(s, filename, flags, int_cb, options, NULL, NULL);
+}
+
+int avio_open(AVIOContext **s, const char *filename, int flags)
+{
+    return avio_open2(s, filename, flags, NULL, NULL);
+}
+
 
 static inline int retry_transfer_wrapper(URLContext *h, uint8_t *buf,
                                          const uint8_t *cbuf,
@@ -408,11 +636,7 @@ int ffurl_read_complete(URLContext *h, unsigned char *buf, int size)
     return retry_transfer_wrapper(h, buf, NULL, size, size, 1);
 }
 
-#if FF_API_AVIO_WRITE_NONCONST
-int ffurl_write2(void *urlcontext, uint8_t *buf, int size)
-#else
 int ffurl_write2(void *urlcontext, const uint8_t *buf, int size)
-#endif
 {
     URLContext *h = urlcontext;
 
@@ -462,6 +686,46 @@ int ffurl_closep(URLContext **hh)
 int ffurl_close(URLContext *h)
 {
     return ffurl_closep(&h);
+}
+
+int avio_close(AVIOContext *s)
+{
+    FFIOContext *const ctx = ffiocontext(s);
+    URLContext *h;
+    int ret, error;
+
+    if (!s)
+        return 0;
+
+    avio_flush(s);
+    h         = s->opaque;
+    s->opaque = NULL;
+
+    av_freep(&s->buffer);
+    if (s->write_flag)
+        av_log(s, AV_LOG_VERBOSE,
+               "Statistics: %"PRId64" bytes written, %d seeks, %d writeouts\n",
+               ctx->bytes_written, ctx->seek_count, ctx->writeout_count);
+    else
+        av_log(s, AV_LOG_VERBOSE, "Statistics: %"PRId64" bytes read, %d seeks\n",
+               ctx->bytes_read, ctx->seek_count);
+    av_opt_free(s);
+
+    error = s->error;
+    avio_context_free(&s);
+
+    ret = ffurl_close(h);
+    if (ret < 0)
+        return ret;
+
+    return error;
+}
+
+int avio_closep(AVIOContext **s)
+{
+    int ret = avio_close(*s);
+    *s = NULL;
+    return ret;
 }
 
 
@@ -529,11 +793,9 @@ int ffurl_delete(const char *url)
     return ret;
 }
 
-#if !FF_API_AVIODIRCONTEXT
 struct AVIODirContext {
     struct URLContext *url_context;
 };
-#endif
 
 int avio_open_dir(AVIODirContext **s, const char *url, AVDictionary **options)
 {

@@ -5,7 +5,9 @@
 #include "content/app/mac_init.h"
 
 #import <Cocoa/Cocoa.h>
+
 #include "base/mac/mac_util.h"
+#include "content/common/mac/system_policy.h"
 
 namespace content {
 
@@ -40,6 +42,8 @@ void InitializeMac() {
       @"NSAutoFillHeuristicControllerEnabled" : @NO,
     }];
   }
+
+  SetSystemPolicyCrashKeys();
 }
 
 }  // namespace content

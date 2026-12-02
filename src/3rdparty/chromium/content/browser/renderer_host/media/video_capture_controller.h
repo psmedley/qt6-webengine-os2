@@ -20,13 +20,16 @@
 #include "content/browser/renderer_host/media/video_capture_provider.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/video_capture_device_launcher.h"
-#include "media/capture/mojom/video_capture.mojom.h"
-#include "media/capture/mojom/video_capture_types.mojom.h"
+#include "media/capture/mojom/video_capture_types.mojom-forward.h"
 #include "media/capture/video/video_frame_receiver.h"
 #include "media/capture/video_capture_types.h"
 #include "mojo/public/cpp/bindings/remote.h"
-#include "third_party/blink/public/common/media/video_capture.h"
+#include "services/video_effects/public/cpp/buildflags.h"
 #include "third_party/blink/public/common/mediastream/media_stream_request.h"
+
+#if BUILDFLAG(ENABLE_VIDEO_EFFECTS)
+#include "services/video_effects/public/mojom/video_effects_processor.mojom-forward.h"
+#endif
 
 namespace content {
 
@@ -65,7 +68,8 @@ class CONTENT_EXPORT VideoCaptureController
   void AddClient(const VideoCaptureControllerID& id,
                  VideoCaptureControllerEventHandler* event_handler,
                  const media::VideoCaptureSessionId& session_id,
-                 const media::VideoCaptureParams& params);
+                 const media::VideoCaptureParams& params,
+                 std::optional<url::Origin> origin);
 
   // Stop video capture. This will take back all buffers held by
   // |event_handler|, and |event_handler| shouldn't use those buffers any more.
@@ -108,6 +112,8 @@ class CONTENT_EXPORT VideoCaptureController
 
   bool has_received_frames() const { return has_received_frames_; }
 
+  const std::optional<url::Origin> GetFirstClientOrigin() const;
+
   // Implementation of media::VideoFrameReceiver interface:
   void OnCaptureConfigurationChanged() override;
   void OnNewBuffer(int32_t buffer_id,
@@ -136,8 +142,12 @@ class CONTENT_EXPORT VideoCaptureController
       const media::VideoCaptureParams& params,
       VideoCaptureDeviceLaunchObserver* callbacks,
       base::OnceClosure done_cb,
-      mojo::PendingRemote<video_capture::mojom::VideoEffectsManager>
-          video_effects_manager);
+#if BUILDFLAG(ENABLE_VIDEO_EFFECTS)
+      mojo::PendingRemote<video_effects::mojom::VideoEffectsProcessor>
+          video_effects_processor,
+#endif
+      mojo::PendingRemote<media::mojom::ReadonlyVideoEffectsManager>
+          readonly_video_effects_manager);
   void ReleaseDeviceAsync(base::OnceClosure done_cb);
   bool IsDeviceAlive() const;
   void GetPhotoState(
@@ -155,6 +165,7 @@ class CONTENT_EXPORT VideoCaptureController
       base::OnceCallback<void(media::mojom::ApplySubCaptureTargetResult)>
           callback);
   void RequestRefreshFrame();
+  void InvalidateBuffers();
   void SetDesktopCaptureWindowIdAsync(gfx::NativeViewId window_id,
                                       base::OnceClosure done_cb);
   int serial_id() const { return serial_id_; }
@@ -218,6 +229,9 @@ class CONTENT_EXPORT VideoCaptureController
         buffer_read_permission_;
   };
 
+  // `kError` is an absorbing state which stops the flow of data to clients.
+  enum class State { kStarting, kStarted, kError };
+
   ~VideoCaptureController() override;
 
   // Find a client of |id| and |handler| in |clients|.
@@ -272,9 +286,7 @@ class CONTENT_EXPORT VideoCaptureController
   // All clients served by this controller.
   ControllerClients controller_clients_;
 
-  // Takes on only the states 'STARTING', 'STARTED' and 'ERROR'. 'ERROR' is an
-  // absorbing state which stops the flow of data to clients.
-  blink::VideoCaptureState state_;
+  State state_ = State::kStarting;
 
   int next_buffer_context_id_ = 0;
 
@@ -283,6 +295,8 @@ class CONTENT_EXPORT VideoCaptureController
   base::TimeTicks time_of_start_request_;
 
   std::optional<media::VideoCaptureFormat> video_capture_format_;
+
+  std::optional<url::Origin> first_client_origin_;
 
   // As a work-around to technical limitations, we don't allow multiple
   // captures of the same tab, by the same capturer, if the first capturer

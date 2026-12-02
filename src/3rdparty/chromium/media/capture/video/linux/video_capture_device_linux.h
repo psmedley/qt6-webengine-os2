@@ -15,7 +15,6 @@
 #include <memory>
 
 #include "base/task/single_thread_task_runner.h"
-#include "gpu/ipc/common/gpu_memory_buffer_support.h"
 #include "media/capture/video/linux/v4l2_capture_device_impl.h"
 #include "media/capture/video/video_capture_device.h"
 #include "media/capture/video_capture_types.h"
@@ -49,13 +48,11 @@ class CAPTURE_EXPORT VideoCaptureDeviceLinux : public VideoCaptureDevice {
   void AllocateAndStart(const VideoCaptureParams& params,
                         std::unique_ptr<Client> client) override;
   void StopAndDeAllocate() override;
+  void InvalidateBuffers() override;
   void TakePhoto(TakePhotoCallback callback) override;
   void GetPhotoState(GetPhotoStateCallback callback) override;
   void SetPhotoOptions(mojom::PhotoSettingsPtr settings,
                        SetPhotoOptionsCallback callback) override;
-
-  void SetGPUEnvironmentForTesting(
-      std::unique_ptr<gpu::GpuMemoryBufferSupport> gmb_support);
 
  protected:
   virtual void SetRotation(int rotation);
@@ -72,9 +69,6 @@ class CAPTURE_EXPORT VideoCaptureDeviceLinux : public VideoCaptureDevice {
   // VideoCaptureDeviceLinux lives but otherwise operating and deleted on
   // |v4l2_thread_|.
   std::unique_ptr<V4L2CaptureDelegate> capture_impl_;
-
-  // For GPU Environment Testing.
-  std::unique_ptr<gpu::GpuMemoryBufferSupport> gmb_support_test_;
 
   scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
 

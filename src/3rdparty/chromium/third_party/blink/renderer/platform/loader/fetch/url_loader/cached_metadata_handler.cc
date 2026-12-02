@@ -23,12 +23,13 @@ class CachedMetadataSenderImpl : public CachedMetadataSender {
                            mojom::blink::CodeCacheType);
   ~CachedMetadataSenderImpl() override = default;
 
-  void Send(CodeCacheHost*, const uint8_t*, size_t) override;
+  void Send(CodeCacheHost*, base::span<const uint8_t>) override;
   bool IsServedFromCacheStorage() override { return false; }
 
  private:
   const KURL response_url_;
   const base::Time response_time_;
+  const base::Time original_response_time_;
   const mojom::blink::CodeCacheType code_cache_type_;
 };
 
@@ -37,6 +38,7 @@ CachedMetadataSenderImpl::CachedMetadataSenderImpl(
     mojom::blink::CodeCacheType code_cache_type)
     : response_url_(response.CurrentRequestUrl()),
       response_time_(response.ResponseTime()),
+      original_response_time_(response.OriginalResponseTime()),
       code_cache_type_(code_cache_type) {
   // WebAssembly always uses the site isolated code cache.
   DCHECK(response.CacheStorageCacheName().IsNull() ||
@@ -47,15 +49,14 @@ CachedMetadataSenderImpl::CachedMetadataSenderImpl(
 }
 
 void CachedMetadataSenderImpl::Send(CodeCacheHost* code_cache_host,
-                                    const uint8_t* data,
-                                    size_t size) {
+                                    base::span<const uint8_t> data) {
   if (!code_cache_host)
     return;
   // TODO(crbug.com/862940): This should use the Blink variant of the
   // interface.
   code_cache_host->get()->DidGenerateCacheableMetadata(
-      code_cache_type_, response_url_, response_time_,
-      mojo_base::BigBuffer(base::make_span(data, size)));
+      code_cache_type_, response_url_, original_response_time_,
+      mojo_base::BigBuffer(data));
 }
 
 // This is a CachedMetadataSender implementation that does nothing.
@@ -64,7 +65,7 @@ class NullCachedMetadataSender : public CachedMetadataSender {
   NullCachedMetadataSender() = default;
   ~NullCachedMetadataSender() override = default;
 
-  void Send(CodeCacheHost*, const uint8_t*, size_t) override {}
+  void Send(CodeCacheHost*, base::span<const uint8_t>) override {}
   bool IsServedFromCacheStorage() override { return false; }
 };
 
@@ -76,7 +77,7 @@ class ServiceWorkerCachedMetadataSender : public CachedMetadataSender {
                                     scoped_refptr<const SecurityOrigin>);
   ~ServiceWorkerCachedMetadataSender() override = default;
 
-  void Send(CodeCacheHost*, const uint8_t*, size_t) override;
+  void Send(CodeCacheHost*, base::span<const uint8_t>) override;
   bool IsServedFromCacheStorage() override { return true; }
 
  private:
@@ -97,13 +98,11 @@ ServiceWorkerCachedMetadataSender::ServiceWorkerCachedMetadataSender(
 }
 
 void ServiceWorkerCachedMetadataSender::Send(CodeCacheHost* code_cache_host,
-                                             const uint8_t* data,
-                                             size_t size) {
+                                             base::span<const uint8_t> data) {
   if (!code_cache_host)
     return;
   code_cache_host->get()->DidGenerateCacheableMetadataInCacheStorage(
-      response_url_, response_time_,
-      mojo_base::BigBuffer(base::make_span(data, size)),
+      response_url_, response_time_, mojo_base::BigBuffer(data),
       cache_storage_cache_name_);
 }
 
@@ -114,18 +113,17 @@ void CachedMetadataSender::SendToCodeCacheHost(
     WTF::String url,
     base::Time response_time,
     const String& cache_storage_name,
-    const uint8_t* data,
-    size_t size) {
-  if (!code_cache_host)
+    base::span<const uint8_t> data) {
+  if (!code_cache_host) {
     return;
+  }
   if (cache_storage_name.IsNull()) {
     code_cache_host->get()->DidGenerateCacheableMetadata(
-        code_cache_type, KURL(url), response_time,
-        mojo_base::BigBuffer(base::make_span(data, size)));
+        code_cache_type, KURL(url), response_time, mojo_base::BigBuffer(data));
   } else {
     code_cache_host->get()->DidGenerateCacheableMetadataInCacheStorage(
-        KURL(url), response_time,
-        mojo_base::BigBuffer(base::make_span(data, size)), cache_storage_name);
+        KURL(url), response_time, mojo_base::BigBuffer(data),
+        cache_storage_name);
   }
 }
 
@@ -134,6 +132,11 @@ std::unique_ptr<CachedMetadataSender> CachedMetadataSender::Create(
     const ResourceResponse& response,
     mojom::blink::CodeCacheType code_cache_type,
     scoped_refptr<const SecurityOrigin> requestor_origin) {
+  if (!RuntimeEnabledFeatures::ServiceWorkerCodeCacheEnabled() &&
+      response.WasFetchedViaServiceWorker()) {
+    return std::make_unique<NullCachedMetadataSender>();
+  }
+
   // Non-ServiceWorker scripts and passthrough SW responses use the site
   // isolated code cache.
   if (!response.WasFetchedViaServiceWorker() ||
@@ -147,6 +150,11 @@ std::unique_ptr<CachedMetadataSender> CachedMetadataSender::Create(
   if (!response.CacheStorageCacheName().IsNull()) {
     // TODO(leszeks): Check whether it's correct that |origin| can be nullptr.
     if (!requestor_origin) {
+      return std::make_unique<NullCachedMetadataSender>();
+    }
+    // If the service worker uses a synthetic response (`new Response()`) or a
+    // response fetched from a different URL, disable code caching.
+    if (!response.HasMatchingServiceWorkerUrl()) {
       return std::make_unique<NullCachedMetadataSender>();
     }
     return std::make_unique<ServiceWorkerCachedMetadataSender>(
@@ -169,6 +177,11 @@ std::unique_ptr<CachedMetadataSender> CachedMetadataSender::Create(
 bool ShouldUseIsolatedCodeCache(
     mojom::blink::RequestContextType request_context,
     const ResourceResponse& response) {
+  if (!RuntimeEnabledFeatures::ServiceWorkerCodeCacheEnabled() &&
+      response.WasFetchedViaServiceWorker()) {
+    return false;
+  }
+
   // Service worker script has its own code cache.
   if (request_context == mojom::blink::RequestContextType::SERVICE_WORKER)
     return false;

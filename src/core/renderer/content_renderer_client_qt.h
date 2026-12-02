@@ -71,7 +71,7 @@ public:
     uint64_t VisitedLinkHash(std::string_view canonical_url) override;
     bool IsLinkVisited(uint64_t linkHash) override;
     std::unique_ptr<blink::WebPrescientNetworking> CreatePrescientNetworking(content::RenderFrame *render_frame) override;
-    void GetSupportedKeySystems(media::GetSupportedKeySystemsCB cb) override;
+    std::unique_ptr<media::KeySystemSupportRegistration> GetSupportedKeySystems(content::RenderFrame *render_frame, media::GetSupportedKeySystemsCB cb) override;
     void RunScriptsAtDocumentStart(content::RenderFrame *render_frame) override;
     void RunScriptsAtDocumentEnd(content::RenderFrame *render_frame) override;
     void RunScriptsAtDocumentIdle(content::RenderFrame *render_frame) override;
@@ -82,11 +82,11 @@ public:
     bool OverrideCreatePlugin(content::RenderFrame *render_frame,
                               const blink::WebPluginParams &params,
                               blink::WebPlugin **plugin) override;
-    bool IsOriginIsolatedPepperPlugin(const base::FilePath& plugin_path) override;
 
     void WillSendRequest(blink::WebLocalFrame *frame,
                          ui::PageTransition transition_type,
-                         const blink::WebURL &url,
+                         const blink::WebURL &upstream_url,
+                         const blink::WebURL &target_url,
                          const net::SiteForCookies &site_for_cookies,
                          const url::Origin *initiator_origin,
                          GURL *new_url) override;
@@ -95,6 +95,26 @@ public:
     chrome::WebRtcLoggingAgentImpl *GetWebRtcLoggingAgent();
 #endif
 
+#if QT_CONFIG(webengine_extensions)
+    void WillEvaluateServiceWorkerOnWorkerThread(
+            blink::WebServiceWorkerContextProxy *context_proxy, v8::Local<v8::Context> v8_context,
+            int64_t service_worker_version_id, const GURL &service_worker_scope,
+            const GURL &script_url, const blink::ServiceWorkerToken &service_worker_token) override;
+
+    void WillDestroyServiceWorkerContextOnWorkerThread(v8::Local<v8::Context> context,
+                                                       int64_t service_worker_version_id,
+                                                       const GURL &service_worker_scope,
+                                                       const GURL &script_url) override;
+
+    void DidInitializeServiceWorkerContextOnWorkerThread(
+            blink::WebServiceWorkerContextProxy *context_proxy, const GURL &service_worker_scope,
+            const GURL &script_url) override;
+
+    void DidStartServiceWorkerContextOnWorkerThread(int64_t service_worker_version_id,
+                                                    const GURL &service_worker_scope,
+                                                    const GURL &script_url) override;
+    bool AllowScriptExtensionForServiceWorker(const url::Origin &script_origin) override;
+#endif
 
 private:
 #if QT_CONFIG(webengine_spellchecker)

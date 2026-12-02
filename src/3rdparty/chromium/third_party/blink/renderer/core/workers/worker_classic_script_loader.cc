@@ -28,6 +28,8 @@
 #include "third_party/blink/renderer/core/workers/worker_classic_script_loader.h"
 
 #include <memory>
+
+#include "base/compiler_specific.h"
 #include "base/memory/scoped_refptr.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
@@ -37,6 +39,7 @@
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/loader/resource/script_resource.h"
 #include "third_party/blink/renderer/core/origin_trials/origin_trial_context.h"
+#include "third_party/blink/renderer/core/probe/core_probes.h"
 #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
 #include "third_party/blink/renderer/platform/loader/fetch/detachable_use_counter.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_client_settings_object.h"
@@ -141,10 +144,8 @@ void WorkerClassicScriptLoader::LoadTopLevelScriptAsynchronously(
     network::mojom::CredentialsMode credentials_mode,
     base::OnceClosure response_callback,
     base::OnceClosure finished_callback,
-    RejectCoepUnsafeNone reject_coep_unsafe_none,
     mojo::PendingRemote<network::mojom::blink::URLLoaderFactory>
-        blob_url_loader_factory,
-    absl::optional<uint64_t> main_script_identifier) {
+        blob_url_loader_factory) {
   DCHECK(fetch_client_settings_object_fetcher);
   DCHECK(response_callback || finished_callback);
   response_callback_ = std::move(response_callback);
@@ -164,15 +165,12 @@ void WorkerClassicScriptLoader::LoadTopLevelScriptAsynchronously(
   if (worker_main_script_load_params) {
     auto* worker_global_scope = DynamicTo<WorkerGlobalScope>(execution_context);
     DCHECK(worker_global_scope);
-    if (main_script_identifier.has_value()) {
-      worker_global_scope->SetMainResoureIdentifier(
-          main_script_identifier.value());
-      request.SetInspectorId(main_script_identifier.value());
-    } else {
-      request.SetInspectorId(CreateUniqueIdentifier());
-    }
+    auto identifier = CreateUniqueIdentifier();
+    worker_global_scope->SetMainResoureIdentifier(identifier);
+    request.SetInspectorId(identifier);
     request.SetReferrerString(Referrer::NoReferrer());
     request.SetPriority(ResourceLoadPriority::kHigh);
+    probe::WillSendWorkerMainRequest(worker_global_scope, identifier, url);
     FetchParameters fetch_params(
         std::move(request),
         ResourceLoaderOptions(execution_context.GetCurrentWorld()));
@@ -187,7 +185,6 @@ void WorkerClassicScriptLoader::LoadTopLevelScriptAsynchronously(
   ResourceLoaderOptions resource_loader_options(
       execution_context.GetCurrentWorld());
   need_to_cancel_ = true;
-  resource_loader_options.reject_coep_unsafe_none = reject_coep_unsafe_none;
   if (blob_url_loader_factory) {
     resource_loader_options.url_loader_factory =
         base::MakeRefCounted<base::RefCountedData<
@@ -205,6 +202,22 @@ void WorkerClassicScriptLoader::LoadTopLevelScriptAsynchronously(
 const KURL& WorkerClassicScriptLoader::ResponseURL() const {
   DCHECK(!Failed());
   return response_url_;
+}
+
+TextEncoding WorkerClassicScriptLoader::GetScriptEncoding() const {
+  // If `decoder_` is available, return its encoding so that any BOM-detected
+  // encoding override is reflected.
+  if (decoder_) {
+    return decoder_->Encoding();
+  }
+  // Otherwise, resolve `response_encoding_` with the same fallback rules as
+  // `TextResourceDecoder::DefaultEncoding` (UTF-8 when unspecified, or Latin-1
+  // when invalid).
+  if (response_encoding_.empty()) {
+    return Utf8Encoding();
+  }
+  TextEncoding encoding(response_encoding_);
+  return encoding.IsValid() ? encoding : Latin1Encoding();
 }
 
 void WorkerClassicScriptLoader::DidReceiveResponse(
@@ -248,27 +261,26 @@ void WorkerClassicScriptLoader::DidReceiveResponse(
     std::move(response_callback_).Run();
 }
 
-void WorkerClassicScriptLoader::DidReceiveData(const char* data, unsigned len) {
+void WorkerClassicScriptLoader::DidReceiveData(base::span<const char> data) {
   if (failed_)
     return;
 
   if (!decoder_) {
     decoder_ = std::make_unique<TextResourceDecoder>(TextResourceDecoderOptions(
-        TextResourceDecoderOptions::kPlainTextContent,
-        response_encoding_.empty() ? UTF8Encoding()
-                                   : WTF::TextEncoding(response_encoding_)));
+        TextResourceDecoderOptions::kPlainTextContent, GetScriptEncoding()));
   }
 
-  if (!len)
+  if (data.empty()) {
     return;
+  }
 
-  source_text_.Append(decoder_->Decode(data, len));
+  source_text_.Append(decoder_->Decode(data));
 }
 
 void WorkerClassicScriptLoader::DidReceiveCachedMetadata(
     mojo_base::BigBuffer data) {
   cached_metadata_ = std::make_unique<Vector<uint8_t>>(data.size());
-  memcpy(cached_metadata_->data(), data.data(), data.size());
+  UNSAFE_TODO(memcpy(cached_metadata_->data(), data.data(), data.size()));
 }
 
 void WorkerClassicScriptLoader::DidFinishLoading(uint64_t identifier) {
@@ -291,7 +303,8 @@ void WorkerClassicScriptLoader::DidFailRedirectCheck(uint64_t) {
   NotifyError();
 }
 
-void WorkerClassicScriptLoader::DidReceiveData(base::span<const char> span) {
+void WorkerClassicScriptLoader::DidReceiveDataWorkerMainScript(
+    base::span<const char> span) {
   if (!decoder_) {
     decoder_ = std::make_unique<TextResourceDecoder>(TextResourceDecoderOptions(
         TextResourceDecoderOptions::kPlainTextContent,
@@ -299,7 +312,7 @@ void WorkerClassicScriptLoader::DidReceiveData(base::span<const char> span) {
   }
   if (!span.size())
     return;
-  source_text_.Append(decoder_->Decode(span.data(), span.size()));
+  source_text_.Append(decoder_->Decode(span));
 }
 
 void WorkerClassicScriptLoader::OnFinishedLoadingWorkerMainScript() {

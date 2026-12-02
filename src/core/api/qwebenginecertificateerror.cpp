@@ -26,6 +26,10 @@ QWebEngineCertificateError::QWebEngineCertificateError(
 {
 }
 
+QWebEngineCertificateError::QWebEngineCertificateError()
+    = default;
+
+
 QWebEngineCertificateError::QWebEngineCertificateError(const QWebEngineCertificateError &) = default;
 
 QWebEngineCertificateError& QWebEngineCertificateError::operator=(const QWebEngineCertificateError &) = default;
@@ -58,14 +62,13 @@ QWebEngineCertificateError::~QWebEngineCertificateError() = default;
     \value CertificateNonUniqueName The host name specified in the certificate is not unique.
     \value CertificateWeakKey The certificate contains a weak key.
     \value CertificateNameConstraintViolation The certificate claimed DNS names that are in violation of name constraints.
-    \value CertificateValidityTooLong The certificate has a validity period that is too long. (Added in Qt 5.7)
-    \value CertificateTransparencyRequired Certificate Transparency was required for this connection, but the server
-            did not provide CT information that complied with the policy. (Added in Qt 5.8)
-    \value CertificateKnownInterceptionBlocked The certificate is known to be
-            used for interception by an entity other the device owner. (Added in
-            5.15)
-    \value SslObsoleteVersion The connection uses an obsolete version of SSL/TLS. (Added in Qt 6.2, deprecated in Qt 6.4)
-    \value CertificateSymantecLegacy The certificate is a legacy Symantec one that's no longer valid. (Added in Qt 6.2)
+    \value [since 5.7] CertificateValidityTooLong The certificate has a validity period that is too long.
+    \value [since 5.8] CertificateTransparencyRequired Certificate Transparency was required for this connection, but the server
+            did not provide CT information that complied with the policy.
+    \value [since 5.15] CertificateKnownInterceptionBlocked The certificate is known to be
+            used for interception by an entity other the device owner.
+    \value [since 6.2, deprecated in Qt 6.4] SslObsoleteVersion The connection uses an obsolete version of SSL/TLS.
+    \value [since 6.2, deprecated in Qt 6.11] CertificateSymantecLegacy The certificate is a legacy Symantec one that's no longer valid.
 */
 
 /*!
@@ -82,7 +85,8 @@ bool QWebEngineCertificateError::isOverridable() const
 }
 
 /*!
-    Returns the URL that triggered the error.
+    \property QWebEngineCertificateError::url
+    \brief The URL that triggered the error.
 
     \sa description()
 */
@@ -109,7 +113,8 @@ bool QWebEngineCertificateError::isMainFrame() const
 }
 
 /*!
-    Returns the type of the error.
+    \property QWebEngineCertificateError::type
+    \brief The type of the error.
 
     \sa description(), isOverridable()
 */
@@ -121,7 +126,8 @@ QWebEngineCertificateError::Type QWebEngineCertificateError::type() const
 }
 
 /*!
-    Returns a short localized human-readable description of the error.
+    \property QWebEngineCertificateError::description
+    \brief A short localized human-readable description of the error.
 
     \sa url(), isOverridable()
 */

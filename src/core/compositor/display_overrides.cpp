@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 // Qt-Security score:significant reason:default
 
-#include "display_skia_output_device.h"
 #include "display_software_output_surface.h"
 #include "native_skia_output_device.h"
 
@@ -42,18 +41,6 @@ viz::SkiaOutputSurfaceImplOnGpu::CreateOutputDevice()
 
 #if QT_CONFIG(opengl)
     if (graphicsApi == QSGRendererInterface::OpenGL) {
-        if (gl::GetGLImplementation() != gl::kGLImplementationEGLANGLE) {
-#if !defined(Q_OS_MACOS)
-            if (context_state_->gr_context_type() == gpu::GrContextType::kGL) {
-                return std::make_unique<QtWebEngineCore::DisplaySkiaOutputDevice>(
-                        context_state_, renderer_settings_.requires_alpha_channel,
-                        shared_gpu_deps_->memory_tracker(), GetDidSwapBuffersCompleteCallback());
-            }
-#else
-            qFatal("macOS only supports ANGLE.");
-#endif // !defined(Q_OS_MACOS)
-        }
-
         return std::make_unique<QtWebEngineCore::NativeSkiaOutputDeviceOpenGL>(
                 context_state_, renderer_settings_.requires_alpha_channel,
                 shared_gpu_deps_->memory_tracker(), dependency_.get(), shared_image_factory_.get(),

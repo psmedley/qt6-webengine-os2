@@ -29,7 +29,6 @@ std::string_view TransportTypeToString(TransportType type) {
   // a compiler error if a new value is added to the enum and this method is
   // not updated to reflect it.
   NOTREACHED();
-  return "<invalid transport type>";
 }
 
 TransportInfo::TransportInfo() = default;
@@ -62,9 +61,7 @@ TransportInfo::TransportInfo(const TransportInfo&) = default;
 
 TransportInfo::~TransportInfo() = default;
 
-#if !BUILDFLAG(IS_MAC_13)
 bool TransportInfo::operator==(const TransportInfo& other) const = default;
-#endif
 
 std::string TransportInfo::ToString() const {
   return base::StrCat({

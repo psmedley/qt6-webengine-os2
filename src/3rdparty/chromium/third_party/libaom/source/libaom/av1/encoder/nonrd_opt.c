@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2023, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -10,6 +10,7 @@
  */
 
 #include "config/aom_dsp_rtcd.h"
+#include "config/av1_rtcd.h"
 
 #include "av1/common/reconinter.h"
 
@@ -56,7 +57,7 @@ static AOM_FORCE_INLINE void update_yrd_loop_vars(
   this_rdc->dist += av1_block_error_lp(low_coeff, low_dqcoeff, step << 4) >> 2;
 }
 
-static INLINE void aom_process_hadamard_lp_8x16(MACROBLOCK *x,
+static inline void aom_process_hadamard_lp_8x16(MACROBLOCK *x,
                                                 int max_blocks_high,
                                                 int max_blocks_wide,
                                                 int num_4x4_w, int step,
@@ -319,8 +320,12 @@ void av1_block_yrd(MACROBLOCK *x, RD_STATS *this_rdc, int *skippable,
   }
 
   // If skippable is set, rate gets clobbered later.
-  this_rdc->rate <<= (2 + AV1_PROB_COST_SHIFT);
-  this_rdc->rate += (eob_cost << AV1_PROB_COST_SHIFT);
+  // Clamp to INT_MAX / 2 to avoid the INT_MAX invalid-rate sentinel and leave
+  // headroom for mode, MV, and chroma rate costs added by callers.
+  const int64_t block_rate =
+      ((int64_t)this_rdc->rate << (2 + AV1_PROB_COST_SHIFT)) +
+      ((int64_t)eob_cost << AV1_PROB_COST_SHIFT);
+  this_rdc->rate = (int)AOMMIN(block_rate, INT_MAX / 2);
 }
 
 // Explicitly enumerate the cases so the compiler can generate SIMD for the
@@ -330,9 +335,8 @@ void av1_block_yrd(MACROBLOCK *x, RD_STATS *this_rdc, int *skippable,
 // av1_nonrd_pick_inter_mode_sb takes up about 3% of total encoding time, the
 // potential room of improvement for writing AVX2 optimization is only 3% * 8% =
 // 0.24% of total encoding time.
-static AOM_INLINE void scale_square_buf_vals(int16_t *dst, int tx_width,
-                                             const int16_t *src,
-                                             int src_stride) {
+static inline void scale_square_buf_vals(int16_t *dst, int tx_width,
+                                         const int16_t *src, int src_stride) {
 #define DO_SCALING                                                   \
   do {                                                               \
     for (int idy = 0; idy < tx_width; ++idy) {                       \
@@ -433,7 +437,7 @@ void av1_block_yrd_idtx(MACROBLOCK *x, const uint8_t *const pred_buf,
   DECLARE_BLOCK_YRD_BUFFERS()
   DECLARE_BLOCK_YRD_VARS()
   for (int r = 0; r < max_blocks_high; r += block_step) {
-    for (int c = 0, s = 0; c < max_blocks_wide; c += block_step, s += step) {
+    for (int c = 0; c < max_blocks_wide; c += block_step) {
       DECLARE_LOOP_VARS_BLOCK_YRD()
       scale_square_buf_vals(low_coeff, tx_wd, src_diff, diff_stride);
       av1_quantize_lp(low_coeff, tx_wd * tx_wd, p->round_fp_QTX,
@@ -455,8 +459,10 @@ void av1_block_yrd_idtx(MACROBLOCK *x, const uint8_t *const pred_buf,
     }
   }
   // If skippable is set, rate gets clobbered later.
-  this_rdc->rate <<= (2 + AV1_PROB_COST_SHIFT);
-  this_rdc->rate += (eob_cost << AV1_PROB_COST_SHIFT);
+  const int64_t block_rate =
+      ((int64_t)this_rdc->rate << (2 + AV1_PROB_COST_SHIFT)) +
+      ((int64_t)eob_cost << AV1_PROB_COST_SHIFT);
+  this_rdc->rate = (int)AOMMIN(block_rate, INT_MAX / 2);
 }
 
 int64_t av1_model_rd_for_sb_uv(AV1_COMP *cpi, BLOCK_SIZE plane_bsize,
@@ -561,7 +567,7 @@ static void compute_intra_yprediction(const AV1_COMMON *cm,
 // Checks whether Intra mode needs to be pruned based on
 // 'intra_y_mode_bsize_mask_nrd' and 'prune_hv_pred_modes_using_blksad'
 // speed features.
-static INLINE bool is_prune_intra_mode(
+static inline bool is_prune_intra_mode(
     AV1_COMP *cpi, int mode_index, int force_intra_check, BLOCK_SIZE bsize,
     uint8_t segment_id, SOURCE_SAD source_sad_nonrd,
     uint8_t color_sensitivity[MAX_MB_PLANE - 1]) {
@@ -627,14 +633,14 @@ void av1_estimate_block_intra(int plane, int block, int row, int col,
 
   av1_predict_intra_block_facade(cm, xd, plane, col, row, tx_size);
 
-  if (args->prune_mode_based_on_sad) {
+  if (args->prune_mode_based_on_sad || args->prune_palette_sad) {
     unsigned int this_sad = cpi->ppi->fn_ptr[plane_bsize].sdf(
         p->src.buf, p->src.stride, pd->dst.buf, pd->dst.stride);
     const unsigned int sad_threshold =
         args->best_sad != UINT_MAX ? args->best_sad + (args->best_sad >> 4)
                                    : UINT_MAX;
     // Skip the evaluation of current mode if its SAD is more than a threshold.
-    if (this_sad > sad_threshold) {
+    if (args->prune_mode_based_on_sad && this_sad > sad_threshold) {
       // For the current mode, set rate and distortion to maximum possible
       // values and return.
       // Note: args->rdc->rate is checked in av1_nonrd_pick_intra_mode() to skip
@@ -664,7 +670,8 @@ void av1_estimate_block_intra(int plane, int block, int row, int col,
   p->src.buf = src_buf_base;
   pd->dst.buf = dst_buf_base;
   assert(args->rdc->rate != INT_MAX && args->rdc->dist != INT64_MAX);
-  args->rdc->rate += this_rdc.rate;
+  args->rdc->rate =
+      (int)AOMMIN((int64_t)args->rdc->rate + this_rdc.rate, INT_MAX / 2);
   args->rdc->dist += this_rdc.dist;
 }
 
@@ -708,7 +715,7 @@ void av1_estimate_intra_mode(AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
                              PRED_BUFFER *tmp_buffers,
                              PRED_BUFFER **this_mode_pred, RD_STATS *best_rdc,
                              BEST_PICKMODE *best_pickmode,
-                             PICK_MODE_CONTEXT *ctx) {
+                             unsigned int *best_sad_norm) {
   AV1_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mi = xd->mi[0];
@@ -806,6 +813,8 @@ void av1_estimate_intra_mode(AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
 
   struct estimate_block_intra_args args;
   init_estimate_block_intra_args(&args, cpi, x);
+  if (prune_palette_testing_inter(cpi, x->source_variance))
+    args.prune_palette_sad = true;
   TX_SIZE intra_tx_size = AOMMIN(
       AOMMIN(max_txsize_lookup[bsize],
              tx_mode_to_biggest_tx_size[txfm_params->tx_mode_search_type]),
@@ -921,13 +930,10 @@ void av1_estimate_intra_mode(AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
       mi->uv_mode = this_mode;
       mi->mv[0].as_int = INVALID_MV;
       mi->mv[1].as_int = INVALID_MV;
-      if (!this_rdc.skip_txfm)
-        memset(ctx->blk_skip, 0,
-               sizeof(x->txfm_search_info.blk_skip[0]) * ctx->num_4x4_blk);
     }
   }
-  if (best_pickmode->best_ref_frame == INTRA_FRAME)
-    memset(ctx->blk_skip, 0,
-           sizeof(x->txfm_search_info.blk_skip[0]) * ctx->num_4x4_blk);
   mi->tx_size = best_pickmode->best_tx_size;
+
+  *best_sad_norm = args.best_sad >>
+                   (b_width_log2_lookup[bsize] + b_height_log2_lookup[bsize]);
 }

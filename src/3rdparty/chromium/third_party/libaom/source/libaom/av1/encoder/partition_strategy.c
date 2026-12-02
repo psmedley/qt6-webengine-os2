@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2019, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -11,8 +11,12 @@
 
 #include <float.h>
 
+#include "config/aom_config.h"
+
 #include "av1/encoder/encodeframe_utils.h"
+#if CONFIG_THREE_PASS
 #include "av1/encoder/thirdpass.h"
+#endif
 #include "config/aom_dsp_rtcd.h"
 
 #include "av1/common/enums.h"
@@ -31,7 +35,7 @@
 #include "av1/encoder/rdopt.h"
 
 #if !CONFIG_REALTIME_ONLY
-static AOM_INLINE void simple_motion_search_prune_part_features(
+static inline void simple_motion_search_prune_part_features(
     AV1_COMP *const cpi, MACROBLOCK *x, SIMPLE_MOTION_DATA_TREE *sms_tree,
     int mi_row, int mi_col, BLOCK_SIZE bsize, float *features,
     int features_to_get);
@@ -78,7 +82,7 @@ static bool ext_ml_model_decision_after_part_ab(
     int *const partition_vert4_allowed, unsigned int pb_source_variance,
     int mi_row, int mi_col);
 
-static INLINE int convert_bsize_to_idx(BLOCK_SIZE bsize) {
+static inline int convert_bsize_to_idx(BLOCK_SIZE bsize) {
   switch (bsize) {
     case BLOCK_128X128: return 0;
     case BLOCK_64X64: return 1;
@@ -135,10 +139,10 @@ static void write_features_to_file(const char *const path,
 //   -- add support for pruning rectangular partitions
 //   -- use reconstructed pixels instead of source pixels for padding
 //   -- use chroma pixels in addition to luma pixels
-void av1_intra_mode_cnn_partition(const AV1_COMMON *const cm, MACROBLOCK *x,
-                                  int quad_tree_idx,
-                                  int intra_cnn_based_part_prune_level,
-                                  PartitionSearchState *part_state) {
+static void intra_mode_cnn_partition(const AV1_COMMON *const cm, MACROBLOCK *x,
+                                     int quad_tree_idx,
+                                     int intra_cnn_based_part_prune_level,
+                                     PartitionSearchState *part_state) {
   assert(cm->seq_params->sb_size >= BLOCK_64X64 &&
          "Invalid sb_size for intra_cnn!");
   const PartitionBlkParams *blk_params = &part_state->part_blk_params;
@@ -206,7 +210,6 @@ void av1_intra_mode_cnn_partition(const AV1_COMMON *const cm, MACROBLOCK *x,
                                                 bit_depth, &output)) {
         aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
                            "Error allocating CNN data");
-        return;
       }
     } else {
       uint8_t *image[1] = { x->plane[AOM_PLANE_Y].src.buf - stride - 1 };
@@ -215,7 +218,6 @@ void av1_intra_mode_cnn_partition(const AV1_COMMON *const cm, MACROBLOCK *x,
                                          cnn_config, &thread_data, &output)) {
         aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
                            "Error allocating CNN data");
-        return;
       }
     }
 
@@ -341,7 +343,7 @@ void av1_intra_mode_cnn_partition(const AV1_COMMON *const cm, MACROBLOCK *x,
   }
 }
 
-static INLINE int get_simple_motion_search_prune_agg(int qindex,
+static inline int get_simple_motion_search_prune_agg(int qindex,
                                                      int prune_level,
                                                      int is_rect_part) {
   assert(prune_level < TOTAL_AGG_LVLS);
@@ -351,7 +353,7 @@ static INLINE int get_simple_motion_search_prune_agg(int qindex,
 
   // Aggressiveness value for SIMPLE_MOTION_SEARCH_PRUNE_LEVEL except
   // QIDX_BASED_AGG_LVL
-  const int sms_prune_agg_levels[TOTAL_SIMPLE_AGG_LVLS] = { 0, 1, 2, 3 };
+  const int sms_prune_agg_levels[TOTAL_SIMPLE_AGG_LVLS] = { 0, 1, 2, 3, 4, 5 };
   if (prune_level < TOTAL_SIMPLE_AGG_LVLS) {
     return sms_prune_agg_levels[prune_level];
   }
@@ -360,13 +362,16 @@ static INLINE int get_simple_motion_search_prune_agg(int qindex,
   // Aggressive pruning for lower quantizers in non-boosted frames to prune
   // rectangular partitions.
   const int qband = is_rect_part ? (qindex <= 90 ? 1 : 0) : 0;
-  const int sms_prune_agg_qindex_based[2] = { 1, 2 };
+  const int sms_prune_agg_qindex_based[2] = { 3, 4 };
   return sms_prune_agg_qindex_based[qband];
 }
 
-void av1_simple_motion_search_based_split(AV1_COMP *const cpi, MACROBLOCK *x,
-                                          SIMPLE_MOTION_DATA_TREE *sms_tree,
-                                          PartitionSearchState *part_state) {
+// Performs a simple_motion_search with a single reference frame and extract
+// the variance of residues. Then use the features to determine whether we want
+// to go straight to splitting without trying PARTITION_NONE
+static void simple_motion_search_based_split(AV1_COMP *const cpi, MACROBLOCK *x,
+                                             SIMPLE_MOTION_DATA_TREE *sms_tree,
+                                             PartitionSearchState *part_state) {
   const AV1_COMMON *const cm = &cpi->common;
   const PartitionBlkParams *blk_params = &part_state->part_blk_params;
   const int mi_row = blk_params->mi_row, mi_col = blk_params->mi_col;
@@ -381,16 +386,20 @@ void av1_simple_motion_search_based_split(AV1_COMP *const cpi, MACROBLOCK *x,
   assert(bsize_idx >= 0 && bsize_idx <= 4 &&
          "Invalid bsize in simple_motion_search_based_split");
 
-  const float *ml_mean = av1_simple_motion_search_split_mean[bsize_idx];
-  const float *ml_std = av1_simple_motion_search_split_std[bsize_idx];
-  const NN_CONFIG *nn_config =
-      av1_simple_motion_search_split_nn_config[bsize_idx];
-
   const int agg = get_simple_motion_search_prune_agg(
       x->qindex, cpi->sf.part_sf.simple_motion_search_prune_agg, 0);
   if (agg < 0) {
     return;
   }
+
+  int ml_model_index = (agg == SIMPLE_AGG_LVL1 || agg == SIMPLE_AGG_LVL2);
+
+  const float *ml_mean =
+      av1_simple_motion_search_split_mean[ml_model_index][bsize_idx];
+  const float *ml_std =
+      av1_simple_motion_search_split_std[ml_model_index][bsize_idx];
+  const NN_CONFIG *nn_config =
+      av1_simple_motion_search_split_nn_config[ml_model_index][bsize_idx];
 
   const float split_only_thresh =
       av1_simple_motion_search_split_thresh[agg][res_idx][bsize_idx];
@@ -439,9 +448,8 @@ void av1_simple_motion_search_based_split(AV1_COMP *const cpi, MACROBLOCK *x,
   if (cpi->sf.part_sf.simple_motion_search_rect_split) {
     const float scale = res_idx >= 2 ? 3.0f : 2.0f;
     const float rect_split_thresh =
-        scale * av1_simple_motion_search_no_split_thresh
-                    [cpi->sf.part_sf.simple_motion_search_rect_split][res_idx]
-                    [bsize_idx];
+        scale * av1_simple_motion_search_no_split_thresh[SIMPLE_AGG_LVL3]
+                                                        [res_idx][bsize_idx];
     if (score < rect_split_thresh) {
       part_state->do_rectangular_split = 0;
     }
@@ -521,7 +529,7 @@ static int simple_motion_search_get_best_ref(
 //  - whether a left marcoblock exists
 //  - width of left macroblock
 //  - height of left macroblock
-static AOM_INLINE void simple_motion_search_prune_part_features(
+static inline void simple_motion_search_prune_part_features(
     AV1_COMP *const cpi, MACROBLOCK *x, SIMPLE_MOTION_DATA_TREE *sms_tree,
     int mi_row, int mi_col, BLOCK_SIZE bsize, float *features,
     int features_to_get) {
@@ -636,9 +644,12 @@ static AOM_INLINE void simple_motion_search_prune_part_features(
   features[f_idx++] = (float)mi_size_high_log2[left_bsize];
 }
 
-void av1_simple_motion_search_prune_rect(AV1_COMP *const cpi, MACROBLOCK *x,
-                                         SIMPLE_MOTION_DATA_TREE *sms_tree,
-                                         PartitionSearchState *part_state) {
+// Performs a simple_motion_search with two reference frames and extract
+// the variance of residues. Then use the features to determine whether we want
+// to prune some partitions.
+static void simple_motion_search_prune_rect(AV1_COMP *const cpi, MACROBLOCK *x,
+                                            SIMPLE_MOTION_DATA_TREE *sms_tree,
+                                            PartitionSearchState *part_state) {
   const AV1_COMMON *const cm = &cpi->common;
   const PartitionBlkParams *blk_params = &part_state->part_blk_params;
   const int mi_row = blk_params->mi_row, mi_col = blk_params->mi_col;
@@ -964,8 +975,8 @@ BLOCK_SIZE av1_predict_max_partition(const AV1_COMP *const cpi,
 
 // Get the minimum partition block width and height(in log scale) under a
 // SIMPLE_MOTION_DATA_TREE.
-static AOM_INLINE void get_min_bsize(const SIMPLE_MOTION_DATA_TREE *sms_tree,
-                                     int *min_bw, int *min_bh) {
+static inline void get_min_bsize(const SIMPLE_MOTION_DATA_TREE *sms_tree,
+                                 int *min_bw, int *min_bh) {
   if (!sms_tree) return;
 
   const BLOCK_SIZE bsize = sms_tree->block_size;
@@ -994,7 +1005,7 @@ static AOM_INLINE void get_min_bsize(const SIMPLE_MOTION_DATA_TREE *sms_tree,
   }
 }
 
-static INLINE void add_rd_feature(int64_t rd, int64_t best_rd, float *features,
+static inline void add_rd_feature(int64_t rd, int64_t best_rd, float *features,
                                   int *feature_idx) {
   const int rd_valid = rd > 0 && rd < INT64_MAX;
   const float rd_ratio = rd_valid ? (float)rd / best_rd : 1.0f;
@@ -1022,7 +1033,10 @@ void av1_ml_early_term_after_split(AV1_COMP *const cpi, MACROBLOCK *const x,
   const NN_CONFIG *nn_config = NULL;
   float thresh = -1e6;
   switch (bsize) {
-    case BLOCK_128X128: break;
+    case BLOCK_128X128:
+      nn_config = &av1_early_term_after_split_nnconfig_64;
+      thresh = is_480p_or_larger ? -2.0f : -1.2f;
+      break;
     case BLOCK_64X64:
       nn_config = &av1_early_term_after_split_nnconfig_64;
       thresh = is_480p_or_larger ? -2.0f : -1.2f;
@@ -1206,10 +1220,10 @@ void av1_ml_prune_rect_partition(AV1_COMP *const cpi, const MACROBLOCK *const x,
 
 // Use a ML model to predict if horz_a, horz_b, vert_a, and vert_b should be
 // considered.
-void av1_ml_prune_ab_partition(AV1_COMP *const cpi, int part_ctx, int var_ctx,
-                               int64_t best_rd,
-                               PartitionSearchState *part_state,
-                               int *ab_partitions_allowed) {
+static void ml_prune_ab_partition(AV1_COMP *const cpi, int part_ctx,
+                                  int var_ctx, int64_t best_rd,
+                                  PartitionSearchState *part_state,
+                                  int *ab_partitions_allowed) {
   const PartitionBlkParams blk_params = part_state->part_blk_params;
   const int mi_row = blk_params.mi_row;
   const int mi_col = blk_params.mi_col;
@@ -1307,18 +1321,20 @@ void av1_ml_prune_ab_partition(AV1_COMP *const cpi, int part_ctx, int var_ctx,
 
 #define FEATURES 18
 #define LABELS 4
+#define NEW_LABELS 3
 // Use a ML model to predict if horz4 and vert4 should be considered.
 void av1_ml_prune_4_partition(AV1_COMP *const cpi, MACROBLOCK *const x,
                               int part_ctx, int64_t best_rd,
                               PartitionSearchState *part_state,
                               int *part4_allowed,
                               unsigned int pb_source_variance) {
+  const AV1_COMMON *const cm = &cpi->common;
   const PartitionBlkParams blk_params = part_state->part_blk_params;
   const int mi_row = blk_params.mi_row;
   const int mi_col = blk_params.mi_col;
   const BLOCK_SIZE bsize = blk_params.bsize;
 
-  int64_t(*rect_part_rd)[SUB_PARTITIONS_RECT] = part_state->rect_part_rd;
+  int64_t (*rect_part_rd)[SUB_PARTITIONS_RECT] = part_state->rect_part_rd;
   int64_t *split_rd = part_state->split_rd;
   if (ext_ml_model_decision_after_part_ab(
           cpi, x, bsize, part_ctx, best_rd, rect_part_rd, split_rd,
@@ -1329,15 +1345,34 @@ void av1_ml_prune_4_partition(AV1_COMP *const cpi, MACROBLOCK *const x,
   if (best_rd >= 1000000000) return;
   int64_t *horz_rd = rect_part_rd[HORZ4];
   int64_t *vert_rd = rect_part_rd[VERT4];
+
+  const int is_720p_or_larger = AOMMIN(cm->width, cm->height) >= 720;
+  const int is_480p_or_larger = AOMMIN(cm->width, cm->height) >= 480;
+  // res_idx is 0 for res < 480p, 1 for 480p, 2 for 720p+
+  const int res_idx = is_480p_or_larger + is_720p_or_larger;
+
+  const int bsize_idx = convert_bsize_to_idx(bsize);
+  if (bsize_idx < 0) return;
+  const float *ml_mean = av1_partition4_nn_mean[bsize_idx];
+  const float *ml_std = av1_partition4_nn_std[bsize_idx];
+
+  int ml_model_index = (cpi->sf.part_sf.ml_4_partition_search_level_index < 3);
+
   const NN_CONFIG *nn_config = NULL;
   // 4-way partitions are only allowed for these three square block sizes.
   switch (bsize) {
-    case BLOCK_16X16: nn_config = &av1_4_partition_nnconfig_16; break;
-    case BLOCK_32X32: nn_config = &av1_4_partition_nnconfig_32; break;
-    case BLOCK_64X64: nn_config = &av1_4_partition_nnconfig_64; break;
+    case BLOCK_16X16:
+      nn_config = &av1_4_partition_nnconfig_16[ml_model_index];
+      break;
+    case BLOCK_32X32:
+      nn_config = &av1_4_partition_nnconfig_32[ml_model_index];
+      break;
+    case BLOCK_64X64:
+      nn_config = &av1_4_partition_nnconfig_64[ml_model_index];
+      break;
     default: assert(0 && "Unexpected bsize.");
   }
-  if (!nn_config) return;
+  if (!nn_config || !ml_mean || !ml_std) return;
 
   // Generate features.
   float features[FEATURES];
@@ -1421,6 +1456,12 @@ void av1_ml_prune_4_partition(AV1_COMP *const cpi, MACROBLOCK *const x,
   }
   assert(feature_index == FEATURES);
 
+  if (ml_model_index) {
+    for (int idx = 0; idx < FEATURES; idx++) {
+      features[idx] = (features[idx] - ml_mean[idx]) / ml_std[idx];
+    }
+  }
+
   // Write features to file
   if (!frame_is_intra_only(&cpi->common)) {
     write_features_to_file(cpi->oxcf.partition_info_path,
@@ -1428,34 +1469,61 @@ void av1_ml_prune_4_partition(AV1_COMP *const cpi, MACROBLOCK *const x,
                            FEATURES, 7, bsize, mi_row, mi_col);
   }
 
-  // Calculate scores using the NN model.
-  float score[LABELS] = { 0.0f };
-  av1_nn_predict(features, nn_config, 1, score);
-  int int_score[LABELS];
-  int max_score = -1000;
-  for (int i = 0; i < LABELS; ++i) {
-    int_score[i] = (int)(100 * score[i]);
-    max_score = AOMMAX(int_score[i], max_score);
-  }
+  if (ml_model_index == 0) {
+    // Calculate scores using the NN model.
+    float score[LABELS] = { 0.0f };
+    av1_nn_predict(features, nn_config, 1, score);
+    int int_score[LABELS];
+    int max_score = -1000;
+    for (int i = 0; i < LABELS; ++i) {
+      int_score[i] = (int)(100 * score[i]);
+      max_score = AOMMAX(int_score[i], max_score);
+    }
 
-  // Make decisions based on the model scores.
-  int thresh = max_score;
-  switch (bsize) {
-    case BLOCK_16X16: thresh -= 500; break;
-    case BLOCK_32X32: thresh -= 500; break;
-    case BLOCK_64X64: thresh -= 200; break;
-    default: break;
-  }
-  av1_zero_array(part4_allowed, NUM_PART4_TYPES);
-  for (int i = 0; i < LABELS; ++i) {
-    if (int_score[i] >= thresh) {
-      if ((i >> 0) & 1) part4_allowed[HORZ4] = 1;
-      if ((i >> 1) & 1) part4_allowed[VERT4] = 1;
+    // Make decisions based on the model scores.
+    int thresh = max_score;
+    switch (bsize) {
+      case BLOCK_16X16: thresh -= 500; break;
+      case BLOCK_32X32: thresh -= 500; break;
+      case BLOCK_64X64: thresh -= 200; break;
+      default: break;
+    }
+    av1_zero_array(part4_allowed, NUM_PART4_TYPES);
+    for (int i = 0; i < LABELS; ++i) {
+      if (int_score[i] >= thresh) {
+        if ((i >> 0) & 1) part4_allowed[HORZ4] = 1;
+        if ((i >> 1) & 1) part4_allowed[VERT4] = 1;
+      }
+    }
+  } else {
+    // Calculate scores using the NN model.
+    float score[NEW_LABELS] = { 0.0f };
+    float probs[NEW_LABELS] = { 0.0f };
+    av1_nn_predict(features, nn_config, 1, score);
+
+    av1_nn_softmax(score, probs, NEW_LABELS);
+
+    // Make decisions based on the model scores.
+    const float search_thresh = av1_partition4_search_thresh
+        [cpi->sf.part_sf.ml_4_partition_search_level_index][res_idx][bsize_idx];
+    const float not_search_thresh = av1_partition4_not_search_thresh
+        [cpi->sf.part_sf.ml_4_partition_search_level_index][res_idx][bsize_idx];
+
+    for (int i = 1; i < NEW_LABELS; ++i) {
+      if (probs[i] >= search_thresh) {
+        if (i == 1) part4_allowed[HORZ4] = 1;
+        if (i == 2) part4_allowed[VERT4] = 1;
+      }
+      if (probs[i] < not_search_thresh) {
+        if (i == 1) part4_allowed[HORZ4] = 0;
+        if (i == 2) part4_allowed[VERT4] = 0;
+      }
     }
   }
 }
 #undef FEATURES
 #undef LABELS
+#undef NEW_LABELS
 
 #define FEATURES 4
 void av1_ml_predict_breakout(AV1_COMP *const cpi, const MACROBLOCK *const x,
@@ -1466,37 +1534,51 @@ void av1_ml_predict_breakout(AV1_COMP *const cpi, const MACROBLOCK *const x,
   const int mi_row = blk_params->mi_row, mi_col = blk_params->mi_col;
   const BLOCK_SIZE bsize = blk_params->bsize;
 
+  const int bsize_idx = convert_bsize_to_idx(bsize);
+  if (bsize_idx < 0) return;
+  const float *ml_mean = av1_hd_partition_breakout_nn_mean[bsize_idx];
+  const float *ml_std = av1_hd_partition_breakout_nn_std[bsize_idx];
+
   const NN_CONFIG *nn_config = NULL;
-  int thresh = 0;
+  float thresh = 0;
   switch (bsize) {
     case BLOCK_8X8:
-      nn_config = &av1_partition_breakout_nnconfig_8;
-      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[0];
+      nn_config =
+          &av1_partition_breakout_nnconfig_8
+              [cpi->sf.part_sf.ml_partition_search_breakout_model_index];
+      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx];
       break;
     case BLOCK_16X16:
-      nn_config = &av1_partition_breakout_nnconfig_16;
-      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[1];
+      nn_config =
+          &av1_partition_breakout_nnconfig_16
+              [cpi->sf.part_sf.ml_partition_search_breakout_model_index];
+      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx];
       break;
     case BLOCK_32X32:
-      nn_config = &av1_partition_breakout_nnconfig_32;
-      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[2];
+      nn_config =
+          &av1_partition_breakout_nnconfig_32
+              [cpi->sf.part_sf.ml_partition_search_breakout_model_index];
+      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx];
       break;
     case BLOCK_64X64:
-      nn_config = &av1_partition_breakout_nnconfig_64;
-      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[3];
+      nn_config =
+          &av1_partition_breakout_nnconfig_64
+              [cpi->sf.part_sf.ml_partition_search_breakout_model_index];
+      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx];
       break;
     case BLOCK_128X128:
-      nn_config = &av1_partition_breakout_nnconfig_128;
-      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[4];
+      nn_config =
+          &av1_partition_breakout_nnconfig_128
+              [cpi->sf.part_sf.ml_partition_search_breakout_model_index];
+      thresh = cpi->sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx];
       break;
     default: assert(0 && "Unexpected bsize.");
   }
   if (!nn_config || thresh < 0) return;
 
   const float ml_predict_breakout_thresh_scale[3] = { 1.15f, 1.05f, 1.0f };
-  thresh = (int)((float)thresh *
-                 ml_predict_breakout_thresh_scale
-                     [cpi->sf.part_sf.ml_predict_breakout_level - 1]);
+  thresh = thresh * ml_predict_breakout_thresh_scale
+                        [cpi->sf.part_sf.ml_predict_breakout_level - 1];
 
   // Generate feature values.
   float features[FEATURES];
@@ -1506,17 +1588,36 @@ void av1_ml_predict_breakout(AV1_COMP *const cpi, const MACROBLOCK *const x,
   float rate_f = (float)AOMMIN(rd_stats->rate, INT_MAX);
   rate_f = ((float)x->rdmult / 128.0f / 512.0f / (float)(1 << num_pels_log2)) *
            rate_f;
-  features[feature_index++] = rate_f;
+  features[feature_index++] =
+      cpi->sf.part_sf.ml_partition_search_breakout_model_index
+          ? log1pf((float)rate_f)
+          : rate_f;
 
   const float dist_f =
       (float)(AOMMIN(rd_stats->dist, INT_MAX) >> num_pels_log2);
-  features[feature_index++] = dist_f;
+  features[feature_index++] =
+      cpi->sf.part_sf.ml_partition_search_breakout_model_index
+          ? log1pf((float)dist_f)
+          : dist_f;
 
-  features[feature_index++] = (float)pb_source_variance;
+  features[feature_index++] =
+      cpi->sf.part_sf.ml_partition_search_breakout_model_index
+          ? log1pf((float)pb_source_variance)
+          : (float)pb_source_variance;
 
   const int dc_q = (int)x->plane[0].dequant_QTX[0] >> (bit_depth - 8);
-  features[feature_index++] = (float)(dc_q * dc_q) / 256.0f;
+  features[feature_index++] =
+      cpi->sf.part_sf.ml_partition_search_breakout_model_index
+          ? log1pf((float)(dc_q * dc_q) / 256.0f)
+          : (float)(dc_q * dc_q) / 256.0f;
+
   assert(feature_index == FEATURES);
+
+  if (cpi->sf.part_sf.ml_partition_search_breakout_model_index) {
+    for (int idx = 0; idx < FEATURES; idx++) {
+      features[idx] = (features[idx] - ml_mean[idx]) / ml_std[idx];
+    }
+  }
 
   // Write features to file
   write_features_to_file(cpi->oxcf.partition_info_path,
@@ -1534,8 +1635,10 @@ void av1_ml_predict_breakout(AV1_COMP *const cpi, const MACROBLOCK *const x,
   float score = 0.0f;
   av1_nn_predict(features, nn_config, 1, &score);
 
+  float thresh_score = (float)log(thresh / (1 - thresh));
+
   // Make decision.
-  if ((int)(score * 100) >= thresh) {
+  if (score >= thresh_score) {
     part_state->do_square_split = 0;
     part_state->do_rectangular_split = 0;
   }
@@ -1552,6 +1655,7 @@ void av1_prune_partitions_before_search(AV1_COMP *const cpi,
   const PartitionBlkParams *blk_params = &part_state->part_blk_params;
   const BLOCK_SIZE bsize = blk_params->bsize;
 
+#if CONFIG_THREE_PASS
   if (cpi->third_pass_ctx) {
     int mi_row = blk_params->mi_row;
     int mi_col = blk_params->mi_col;
@@ -1621,6 +1725,7 @@ void av1_prune_partitions_before_search(AV1_COMP *const cpi,
       }
     }
   }
+#endif  // CONFIG_THREE_PASS
 
   // Prune rectangular partitions for larger blocks.
   if (bsize > cpi->sf.part_sf.rect_partition_eval_thresh) {
@@ -1679,9 +1784,10 @@ void av1_prune_partitions_before_search(AV1_COMP *const cpi,
       av1_is_whole_blk_in_frame(blk_params, mi_params);
 
   if (try_intra_cnn_based_part_prune) {
-    av1_intra_mode_cnn_partition(
-        &cpi->common, x, x->part_search_info.quad_tree_idx,
-        cpi->sf.part_sf.intra_cnn_based_part_prune_level, part_state);
+    assert(x->e_mbd.error_info->setjmp);
+    intra_mode_cnn_partition(&cpi->common, x, x->part_search_info.quad_tree_idx,
+                             cpi->sf.part_sf.intra_cnn_based_part_prune_level,
+                             part_state);
   }
 
   // Use simple motion search to prune out split or non-split partitions. This
@@ -1694,7 +1800,7 @@ void av1_prune_partitions_before_search(AV1_COMP *const cpi,
       !frame_is_intra_only(cm) && !av1_superres_scaled(cm);
 
   if (try_split_only) {
-    av1_simple_motion_search_based_split(cpi, x, sms_tree, part_state);
+    simple_motion_search_based_split(cpi, x, sms_tree, part_state);
   }
 
   // Use simple motion search to prune out rectangular partition in some
@@ -1718,12 +1824,12 @@ void av1_prune_partitions_before_search(AV1_COMP *const cpi,
                              !av1_superres_scaled(cm);
 
   if (try_prune_rect) {
-    av1_simple_motion_search_prune_rect(cpi, x, sms_tree, part_state);
+    simple_motion_search_prune_rect(cpi, x, sms_tree, part_state);
   }
 }
 
 #ifndef NDEBUG
-static AOM_INLINE int is_bsize_square(BLOCK_SIZE bsize) {
+static inline int is_bsize_square(BLOCK_SIZE bsize) {
   return block_size_wide[bsize] == block_size_high[bsize];
 }
 #endif  // NDEBUG
@@ -1761,7 +1867,7 @@ void av1_prune_partitions_by_max_min_bsize(SuperBlockEnc *sb_enc,
 
 // Decide whether to evaluate the AB partition specified by part_type based on
 // split and HORZ/VERT info
-int evaluate_ab_partition_based_on_split(
+static int evaluate_ab_partition_based_on_split(
     const PC_TREE *pc_tree, PARTITION_TYPE rect_part,
     const RD_RECT_PART_WIN_INFO *rect_part_win_info, int qindex, int split_idx1,
     int split_idx2) {
@@ -1887,14 +1993,15 @@ void av1_prune_ab_partitions(AV1_COMP *cpi, const MACROBLOCK *x,
   // Pruning: pruning out some ab partitions using a DNN taking rd costs of
   // sub-blocks from previous basic partition types.
   if (cpi->sf.part_sf.ml_prune_partition && ext_partition_allowed &&
+      part_cfg->enable_ab_partitions &&
       part_state->partition_rect_allowed[HORZ] &&
       part_state->partition_rect_allowed[VERT]) {
     // TODO(huisu@google.com): x->source_variance may not be the current
     // block's variance. The correct one to use is pb_source_variance. Need to
     // re-train the model to fix it.
-    av1_ml_prune_ab_partition(cpi, pc_tree->partitioning,
-                              get_unsigned_bits(x->source_variance),
-                              best_rdcost, part_state, ab_partitions_allowed);
+    ml_prune_ab_partition(cpi, pc_tree->partitioning,
+                          get_unsigned_bits(x->source_variance), best_rdcost,
+                          part_state, ab_partitions_allowed);
   }
 
   // Pruning: pruning AB partitions based on the number of horz/vert wins
@@ -2362,6 +2469,7 @@ static void write_motion_feature_to_file(
   snprintf(filename, sizeof(filename), "%s/motion_search_feature_sb%d", path,
            sb_counter);
   FILE *pfile = fopen(filename, "w");
+  if (pfile == NULL) return;
   fprintf(pfile, "%d,%d,%d,%d,%d\n", mi_row, mi_col, bsize,
           block_size_wide[fixed_block_size], num_blocks);
   for (int i = 0; i < num_blocks; ++i) {
@@ -2453,6 +2561,7 @@ void av1_collect_motion_search_features_sb(AV1_COMP *const cpi, ThreadData *td,
   aom_free(sms_tree);
 }
 
+#if CONFIG_PARTITION_SEARCH_ORDER
 void av1_prepare_motion_search_features_block(
     AV1_COMP *const cpi, ThreadData *td, TileDataEnc *tile_data,
     const int mi_row, const int mi_col, const BLOCK_SIZE bsize,
@@ -2520,9 +2629,10 @@ void av1_prepare_motion_search_features_block(
 
   aom_free(sms_tree);
 }
+#endif  // CONFIG_PARTITION_SEARCH_ORDER
 #endif  // !CONFIG_REALTIME_ONLY
 
-static INLINE void init_simple_motion_search_mvs(
+static inline void init_simple_motion_search_mvs(
     SIMPLE_MOTION_DATA_TREE *sms_tree, const FULLPEL_MV *start_mvs) {
   memcpy(sms_tree->start_mvs, start_mvs, sizeof(sms_tree->start_mvs));
   av1_zero(sms_tree->sms_none_feat);

@@ -15,6 +15,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -25,6 +26,7 @@
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/service_worker/embedded_worker_test_helper.h"
 #include "content/browser/service_worker/fake_embedded_worker_instance_client.h"
+#include "content/browser/service_worker/service_worker_client.h"
 #include "content/browser/service_worker/service_worker_consts.h"
 #include "content/browser/service_worker/service_worker_container_host.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
@@ -42,7 +44,6 @@
 #include "content/public/test/url_loader_interceptor.h"
 #include "content/test/fake_network.h"
 #include "content/test/storage_partition_test_helpers.h"
-#include "ipc/ipc_test_sink.h"
 #include "net/base/io_buffer.h"
 #include "net/base/net_errors.h"
 #include "net/base/test_completion_callback.h"
@@ -198,7 +199,7 @@ class ServiceWorkerJobTest
   ServiceWorkerJobCoordinator* job_coordinator() const {
     return context()->job_coordinator();
   }
-  ServiceWorkerRegistry* registry() const { return context()->registry(); }
+  ServiceWorkerRegistry& registry() const { return context()->registry(); }
 
   bool UseFirstPartyStorageKey() {
     return GetParam() == StorageKeyTestCase::kFirstParty;
@@ -238,7 +239,7 @@ class ServiceWorkerJobTest
       const blink::StorageKey& key,
       blink::ServiceWorkerStatusCode expected_status =
           blink::ServiceWorkerStatusCode::kOk);
-  ServiceWorkerContainerHost* CreateControllee();
+  ServiceWorkerClient* CreateControllee();
   scoped_refptr<ServiceWorkerRegistration> CreateRegistrationWithControllee(
       const GURL& script_url,
       const GURL& scope_url);
@@ -254,7 +255,7 @@ class ServiceWorkerJobTest
 
   BrowserTaskEnvironment task_environment_;
   std::unique_ptr<EmbeddedWorkerTestHelper> helper_;
-  std::vector<ServiceWorkerRemoteContainerEndpoint> remote_endpoints_;
+  std::vector<ScopedServiceWorkerClient> service_worker_clients_keep_alive_;
 };
 
 scoped_refptr<ServiceWorkerRegistration> ServiceWorkerJobTest::RunRegisterJob(
@@ -284,6 +285,7 @@ void ServiceWorkerJobTest::RunUnregisterJob(
   base::RunLoop run_loop;
   job_coordinator()->Unregister(
       scope, key, /*is_immediate=*/false,
+      ServiceWorkerRegistration::DeleteInitiator::kTest,
       SaveUnregistration(expected_status, run_loop.QuitClosure()));
   run_loop.Run();
 }
@@ -308,7 +310,7 @@ ServiceWorkerJobTest::FindRegistrationForScope(
     blink::ServiceWorkerStatusCode expected_status) {
   scoped_refptr<ServiceWorkerRegistration> registration;
   base::RunLoop run_loop;
-  registry()->FindRegistrationForScope(
+  registry().FindRegistrationForScope(
       scope, key,
       SaveFoundRegistration(expected_status, &registration,
                             run_loop.QuitClosure()));
@@ -316,15 +318,13 @@ ServiceWorkerJobTest::FindRegistrationForScope(
   return registration;
 }
 
-ServiceWorkerContainerHost* ServiceWorkerJobTest::CreateControllee() {
-  remote_endpoints_.emplace_back();
-  base::WeakPtr<ServiceWorkerContainerHost> container_host =
-      CreateContainerHostForWindow(
-          GlobalRenderFrameHostId(/*mock process_id=*/33,
-                                  /*mock frame_routing_id=*/1),
-          /*is_parent_frame_secure=*/true, helper_->context()->AsWeakPtr(),
-          &remote_endpoints_.back());
-  return container_host.get();
+ServiceWorkerClient* ServiceWorkerJobTest::CreateControllee() {
+  ScopedServiceWorkerClient service_worker_client =
+      CreateServiceWorkerClient(helper_->context());
+  ServiceWorkerClient* service_worker_client_ptr = service_worker_client.get();
+  service_worker_clients_keep_alive_.push_back(
+      std::move(service_worker_client));
+  return service_worker_client_ptr;
 }
 
 scoped_refptr<ServiceWorkerRegistration>
@@ -343,11 +343,12 @@ ServiceWorkerJobTest::CreateRegistrationWithControllee(const GURL& script_url,
   TestServiceWorkerObserver observer(helper_->context_wrapper());
   observer.RunUntilActivated(registration->installing_version(), runner);
 
-  ServiceWorkerContainerHost* container_host = CreateControllee();
-  container_host->UpdateUrls(scope_url, url::Origin::Create(scope_url),
-                             storage_key);
-  container_host->SetControllerRegistration(registration,
-                                            /*notify_controllerchange=*/false);
+  ServiceWorkerClient* service_worker_client = CreateControllee();
+  service_worker_client->UpdateUrls(scope_url, url::Origin::Create(scope_url),
+                                    storage_key);
+  service_worker_client->SetControllerRegistration(
+      registration,
+      /*notify_controllerchange=*/false);
   return registration;
 }
 
@@ -378,12 +379,12 @@ TEST_P(ServiceWorkerJobTest, SameDocumentSameRegistration) {
   base::RunLoop run_loop;
   base::RepeatingClosure barrier_closure =
       base::BarrierClosure(2, run_loop.QuitClosure());
-  registry()->FindRegistrationForClientUrl(
+  registry().FindRegistrationForClientUrl(
       ServiceWorkerRegistry::Purpose::kNotForNavigation, url, key,
       SaveFoundRegistration(blink::ServiceWorkerStatusCode::kOk, &registration1,
                             barrier_closure));
   scoped_refptr<ServiceWorkerRegistration> registration2;
-  registry()->FindRegistrationForClientUrl(
+  registry().FindRegistrationForClientUrl(
       ServiceWorkerRegistry::Purpose::kNotForNavigation, url, key,
       SaveFoundRegistration(blink::ServiceWorkerStatusCode::kOk, &registration2,
                             barrier_closure));
@@ -409,14 +410,14 @@ TEST_P(ServiceWorkerJobTest, SameMatchSameRegistration) {
   base::RunLoop run_loop;
   base::RepeatingClosure barrier_closure =
       base::BarrierClosure(2, run_loop.QuitClosure());
-  registry()->FindRegistrationForClientUrl(
+  registry().FindRegistrationForClientUrl(
       ServiceWorkerRegistry::Purpose::kNotForNavigation,
       GURL("https://www.example.com/one"), key,
       SaveFoundRegistration(blink::ServiceWorkerStatusCode::kOk, &registration1,
                             barrier_closure));
 
   scoped_refptr<ServiceWorkerRegistration> registration2;
-  registry()->FindRegistrationForClientUrl(
+  registry().FindRegistrationForClientUrl(
       ServiceWorkerRegistry::Purpose::kNotForNavigation,
       GURL("https://www.example.com/two"), key,
       SaveFoundRegistration(blink::ServiceWorkerStatusCode::kOk, &registration2,
@@ -443,12 +444,12 @@ TEST_P(ServiceWorkerJobTest, DifferentMatchDifferentRegistration) {
   base::RunLoop run_loop;
   base::RepeatingClosure barrier_closure =
       base::BarrierClosure(2, run_loop.QuitClosure());
-  registry()->FindRegistrationForClientUrl(
+  registry().FindRegistrationForClientUrl(
       ServiceWorkerRegistry::Purpose::kNotForNavigation, scope1, key,
       SaveFoundRegistration(blink::ServiceWorkerStatusCode::kOk, &registration1,
                             barrier_closure));
   scoped_refptr<ServiceWorkerRegistration> registration2;
-  registry()->FindRegistrationForClientUrl(
+  registry().FindRegistrationForClientUrl(
       ServiceWorkerRegistry::Purpose::kNotForNavigation, scope2, key,
       SaveFoundRegistration(blink::ServiceWorkerStatusCode::kOk, &registration2,
                             barrier_closure));
@@ -526,15 +527,17 @@ TEST_P(ServiceWorkerJobTest, Unregister) {
   ServiceWorkerContainerHost* container_host = worker_host->container_host();
   // One ServiceWorkerRegistrationObjectHost should have been created for the
   // new registration.
-  EXPECT_EQ(1UL, container_host->registration_object_hosts_.size());
+  EXPECT_EQ(1UL, container_host->registration_object_manager()
+                     .registration_object_hosts_.size());
   // One ServiceWorkerObjectHost should have been created for the new service
   // worker.
-  EXPECT_EQ(1UL, container_host->service_worker_object_hosts_.size());
+  EXPECT_EQ(1UL, container_host->version_object_manager()
+                     .service_worker_object_hosts_.size());
 
   RunUnregisterJob(options.scope, key);
 
   WaitForVersionRunningStatus(version, blink::EmbeddedWorkerStatus::kStopped);
-  registry()->GetRemoteStorageControl().FlushForTesting();
+  registry().GetRemoteStorageControl().FlushForTesting();
   base::RunLoop().RunUntilIdle();
 
   // The service worker registration object host and service worker object host
@@ -571,7 +574,7 @@ TEST_P(ServiceWorkerJobTest, UnregisterImmediate) {
   base::RunLoop run_loop;
   job_coordinator()->Unregister(
       scope, GetTestStorageKey(scope),
-      /*is_immediate=*/true,
+      /*is_immediate=*/true, ServiceWorkerRegistration::DeleteInitiator::kTest,
       SaveUnregistration(blink::ServiceWorkerStatusCode::kOk,
                          run_loop.QuitClosure()));
 
@@ -635,11 +638,14 @@ TEST_P(ServiceWorkerJobTest, RegisterDuplicateScript) {
   ServiceWorkerContainerHost* container_host = worker_host->container_host();
 
   // Clear all service worker object hosts.
-  container_host->service_worker_object_hosts_.clear();
+  container_host->version_object_manager().service_worker_object_hosts_.clear();
   // Ensure that the registration's object host doesn't have the reference.
-  EXPECT_EQ(1UL, container_host->registration_object_hosts_.size());
-  container_host->registration_object_hosts_.clear();
-  EXPECT_EQ(0UL, container_host->registration_object_hosts_.size());
+  EXPECT_EQ(1UL, container_host->registration_object_manager()
+                     .registration_object_hosts_.size());
+  container_host->registration_object_manager()
+      .registration_object_hosts_.clear();
+  EXPECT_EQ(0UL, container_host->registration_object_manager()
+                     .registration_object_hosts_.size());
   ASSERT_TRUE(old_registration->HasOneRef());
 
   scoped_refptr<ServiceWorkerRegistration> old_registration_by_scope =
@@ -837,13 +843,13 @@ TEST_P(ServiceWorkerJobTest, AbortAll_Unregister) {
       base::BarrierClosure(2, run_loop.QuitClosure());
   job_coordinator()->Unregister(
       scope1, GetTestStorageKey(scope1),
-      /*is_immediate=*/false,
+      /*is_immediate=*/false, ServiceWorkerRegistration::DeleteInitiator::kTest,
       SaveUnregistration(blink::ServiceWorkerStatusCode::kErrorAbort,
                          barrier_closure));
 
   job_coordinator()->Unregister(
       scope2, GetTestStorageKey(scope2),
-      /*is_immediate=*/false,
+      /*is_immediate=*/false, ServiceWorkerRegistration::DeleteInitiator::kTest,
       SaveUnregistration(blink::ServiceWorkerStatusCode::kErrorAbort,
                          barrier_closure));
 
@@ -872,6 +878,7 @@ TEST_P(ServiceWorkerJobTest, AbortAll_RegUnreg) {
 
   job_coordinator()->Unregister(
       options.scope, key, /*is_immediate=*/false,
+      ServiceWorkerRegistration::DeleteInitiator::kTest,
       SaveUnregistration(blink::ServiceWorkerStatusCode::kErrorAbort,
                          barrier_closure));
 
@@ -883,6 +890,136 @@ TEST_P(ServiceWorkerJobTest, AbortAll_RegUnreg) {
       options.scope, key, blink::ServiceWorkerStatusCode::kErrorNotFound);
 
   EXPECT_EQ(scoped_refptr<ServiceWorkerRegistration>(), registration);
+}
+
+TEST_P(ServiceWorkerJobTest, AbortAll_ReentrantRegister) {
+  blink::mojom::ServiceWorkerRegistrationOptions options;
+  options.scope = GURL("https://www.example.com/");
+  const blink::StorageKey key = GetTestStorageKey(options.scope);
+
+  const int kNumJobs = 10;
+  std::vector<scoped_refptr<ServiceWorkerRegistration>> registrations(kNumJobs *
+                                                                      2);
+  base::RunLoop run_loop;
+  base::RepeatingClosure barrier_closure =
+      base::BarrierClosure(kNumJobs * 2, run_loop.QuitClosure());
+
+  auto reentrant_callback = base::BindRepeating(
+      [](ServiceWorkerJobCoordinator* coordinator,
+         const blink::mojom::ServiceWorkerRegistrationOptions& options,
+         const blink::StorageKey& key,
+         std::vector<scoped_refptr<ServiceWorkerRegistration>>* out_regs,
+         base::RepeatingClosure barrier, int num_jobs,
+         blink::ServiceWorkerStatusCode status,
+         const std::string& status_message,
+         ServiceWorkerRegistration* registration) {
+        EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorAbort, status);
+        for (int i = 0; i < num_jobs; ++i) {
+          GURL script_url(base::StringPrintf(
+              "https://www.example.com/reentrant_sw%d.js", i));
+          coordinator->Register(
+              script_url, options, key, CreateFetchClientSettingsObject(),
+              /*requesting_frame_id=*/GlobalRenderFrameHostId(),
+              /*ancestor_frame_type=*/
+              blink::mojom::AncestorFrameType::kNormalFrame,
+              SaveRegistration(blink::ServiceWorkerStatusCode::kErrorAbort,
+                               &(*out_regs)[num_jobs + i], barrier),
+              PolicyContainerPolicies());
+        }
+        barrier.Run();
+      },
+      job_coordinator(), options, key, &registrations, barrier_closure,
+      kNumJobs);
+
+  for (int i = 0; i < kNumJobs; ++i) {
+    GURL script_url(
+        base::StringPrintf("https://www.example.com/initial_sw%d.js", i));
+    ServiceWorkerRegisterJob::RegistrationCallback callback;
+    if (i == 0) {
+      callback = reentrant_callback;
+    } else {
+      callback = SaveRegistration(blink::ServiceWorkerStatusCode::kErrorAbort,
+                                  &registrations[i], barrier_closure);
+    }
+    job_coordinator()->Register(
+        script_url, options, key, CreateFetchClientSettingsObject(),
+        /*requesting_frame_id=*/GlobalRenderFrameHostId(),
+        /*ancestor_frame_type=*/blink::mojom::AncestorFrameType::kNormalFrame,
+        std::move(callback), PolicyContainerPolicies());
+  }
+
+  job_coordinator()->AbortAll();
+
+  run_loop.Run();
+
+  for (const auto& reg : registrations) {
+    EXPECT_EQ(scoped_refptr<ServiceWorkerRegistration>(), reg);
+  }
+}
+
+TEST_P(ServiceWorkerJobTest, AbortScope_ReentrantRegister) {
+  blink::mojom::ServiceWorkerRegistrationOptions options;
+  options.scope = GURL("https://www.example.com/");
+  const blink::StorageKey key = GetTestStorageKey(options.scope);
+
+  const int kNumJobs = 10;
+  std::vector<scoped_refptr<ServiceWorkerRegistration>> registrations(kNumJobs *
+                                                                      2);
+  base::RunLoop run_loop;
+  base::RepeatingClosure barrier_closure =
+      base::BarrierClosure(kNumJobs * 2, run_loop.QuitClosure());
+
+  auto reentrant_callback = base::BindRepeating(
+      [](ServiceWorkerJobCoordinator* coordinator,
+         const blink::mojom::ServiceWorkerRegistrationOptions& options,
+         const blink::StorageKey& key,
+         std::vector<scoped_refptr<ServiceWorkerRegistration>>* out_regs,
+         base::RepeatingClosure barrier, int num_jobs,
+         blink::ServiceWorkerStatusCode status,
+         const std::string& status_message,
+         ServiceWorkerRegistration* registration) {
+        EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorAbort, status);
+        for (int i = 0; i < num_jobs; ++i) {
+          GURL script_url(base::StringPrintf(
+              "https://www.example.com/reentrant_sw%d.js", i));
+          coordinator->Register(
+              script_url, options, key, CreateFetchClientSettingsObject(),
+              /*requesting_frame_id=*/GlobalRenderFrameHostId(),
+              /*ancestor_frame_type=*/
+              blink::mojom::AncestorFrameType::kNormalFrame,
+              SaveRegistration(blink::ServiceWorkerStatusCode::kErrorAbort,
+                               &(*out_regs)[num_jobs + i], barrier),
+              PolicyContainerPolicies());
+        }
+        barrier.Run();
+      },
+      job_coordinator(), options, key, &registrations, barrier_closure,
+      kNumJobs);
+
+  for (int i = 0; i < kNumJobs; ++i) {
+    GURL script_url(
+        base::StringPrintf("https://www.example.com/initial_sw%d.js", i));
+    ServiceWorkerRegisterJob::RegistrationCallback callback;
+    if (i == 0) {
+      callback = reentrant_callback;
+    } else {
+      callback = SaveRegistration(blink::ServiceWorkerStatusCode::kErrorAbort,
+                                  &registrations[i], barrier_closure);
+    }
+    job_coordinator()->Register(
+        script_url, options, key, CreateFetchClientSettingsObject(),
+        /*requesting_frame_id=*/GlobalRenderFrameHostId(),
+        /*ancestor_frame_type=*/blink::mojom::AncestorFrameType::kNormalFrame,
+        std::move(callback), PolicyContainerPolicies());
+  }
+
+  job_coordinator()->Abort(options.scope, key);
+
+  run_loop.Run();
+
+  for (const auto& reg : registrations) {
+    EXPECT_EQ(scoped_refptr<ServiceWorkerRegistration>(), reg);
+  }
 }
 
 TEST_P(ServiceWorkerJobTest, AbortScope) {
@@ -947,7 +1084,7 @@ TEST_P(ServiceWorkerJobTest, UnregisterWaitingSetsRedundant) {
       registration.get(), script_url, blink::mojom::ScriptType::kClassic, 1L,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
       helper_->context()->AsWeakPtr());
-  version->set_policy_container_host(
+  version->SetPolicyContainerHost(
       base::MakeRefCounted<PolicyContainerHost>(PolicyContainerPolicies()));
   ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
             StartServiceWorker(version.get()));
@@ -1012,8 +1149,8 @@ TEST_P(ServiceWorkerJobTest,
   observer.RunUntilActivated(registration->installing_version(), runner);
   ASSERT_TRUE(registration.get());
 
-  ServiceWorkerContainerHost* container_host = CreateControllee();
-  registration->active_version()->AddControllee(container_host);
+  ServiceWorkerClient* service_worker_client = CreateControllee();
+  registration->active_version()->AddControllee(service_worker_client);
 
   scoped_refptr<ServiceWorkerVersion> version = registration->active_version();
   EXPECT_EQ(blink::EmbeddedWorkerStatus::kRunning, version->running_status());
@@ -1026,7 +1163,7 @@ TEST_P(ServiceWorkerJobTest,
   EXPECT_EQ(ServiceWorkerVersion::ACTIVATED, version->status());
 
   registration->active_version()->RemoveControllee(
-      container_host->client_uuid());
+      service_worker_client->client_uuid());
   WaitForVersionRunningStatus(version, blink::EmbeddedWorkerStatus::kStopped);
 
   // The version should be stopped since there is no controllee.
@@ -1048,9 +1185,9 @@ TEST_P(ServiceWorkerJobTest, RegisterSameWhileUninstalling) {
   registration->SetTaskRunnerForTest(runner);
 
   // Add a controllee and queue an unregister to force the uninstalling state.
-  ServiceWorkerContainerHost* container_host = CreateControllee();
+  ServiceWorkerClient* service_worker_client = CreateControllee();
   scoped_refptr<ServiceWorkerVersion> version = registration->active_version();
-  version->AddControllee(container_host);
+  version->AddControllee(service_worker_client);
   RunUnregisterJob(options.scope, key);
   // Make sure the registration is deleted and purgable resources
   // set for purging once the version goes dead.
@@ -1090,9 +1227,9 @@ TEST_P(ServiceWorkerJobTest, RegisterSameWhileUninstallingAndUnregister) {
   registration->SetTaskRunnerForTest(runner);
 
   // Add a controllee and queue an unregister to force the uninstalling state.
-  ServiceWorkerContainerHost* container_host = CreateControllee();
+  ServiceWorkerClient* service_worker_client = CreateControllee();
   scoped_refptr<ServiceWorkerVersion> version = registration->active_version();
-  version->AddControllee(container_host);
+  version->AddControllee(service_worker_client);
   RunUnregisterJob(options.scope, key);
   // Make sure the registration is deleted and purgable resources
   // set for purging once the version goes dead.
@@ -1146,10 +1283,10 @@ TEST_P(ServiceWorkerJobTest, RegisterWhileUninstalling) {
   registration->SetTaskRunnerForTest(runner);
 
   // Add a controllee and queue an unregister to force the uninstalling state.
-  ServiceWorkerContainerHost* container_host = CreateControllee();
+  ServiceWorkerClient* service_worker_client = CreateControllee();
   scoped_refptr<ServiceWorkerVersion> old_version =
       registration->active_version();
-  old_version->AddControllee(container_host);
+  old_version->AddControllee(service_worker_client);
   RunUnregisterJob(options.scope, key);
 
   // Register another script.
@@ -1170,7 +1307,7 @@ TEST_P(ServiceWorkerJobTest, RegisterWhileUninstalling) {
   EXPECT_EQ(ServiceWorkerVersion::INSTALLED, new_version->status());
 
   // Make the old version eligible for eviction.
-  old_version->RemoveControllee(container_host->client_uuid());
+  old_version->RemoveControllee(service_worker_client->client_uuid());
   RequestTermination(&initial_client->host());
 
   // Wait for activated.
@@ -1199,10 +1336,10 @@ TEST_P(ServiceWorkerJobTest, RegisterAndUnregisterWhileUninstalling) {
   base::RunLoop().RunUntilIdle();
 
   // Add a controllee and queue an unregister to force the uninstalling state.
-  ServiceWorkerContainerHost* container_host = CreateControllee();
+  ServiceWorkerClient* service_worker_client = CreateControllee();
   scoped_refptr<ServiceWorkerVersion> old_version =
       registration->active_version();
-  old_version->AddControllee(container_host);
+  old_version->AddControllee(service_worker_client);
   RunUnregisterJob(options.scope, key);
 
   EXPECT_EQ(registration, RunRegisterJob(script2, key, options));
@@ -1232,7 +1369,7 @@ TEST_P(ServiceWorkerJobTest, RegisterAndUnregisterWhileUninstalling) {
             new_version->running_status());
   EXPECT_EQ(ServiceWorkerVersion::INSTALLED, new_version->status());
 
-  old_version->RemoveControllee(container_host->client_uuid());
+  old_version->RemoveControllee(service_worker_client->client_uuid());
 
   WaitForVersionRunningStatus(old_version,
                               blink::EmbeddedWorkerStatus::kStopped);
@@ -1268,10 +1405,10 @@ TEST_P(ServiceWorkerJobTest, RegisterSameScriptMultipleTimesWhileUninstalling) {
   registration->SetTaskRunnerForTest(runner);
 
   // Add a controllee and queue an unregister to force the uninstalling state.
-  ServiceWorkerContainerHost* container_host = CreateControllee();
+  ServiceWorkerClient* service_worker_client = CreateControllee();
   scoped_refptr<ServiceWorkerVersion> old_version =
       registration->active_version();
-  old_version->AddControllee(container_host);
+  old_version->AddControllee(service_worker_client);
   RunUnregisterJob(options.scope, key);
 
   EXPECT_EQ(registration, RunRegisterJob(script2, key, options));
@@ -1302,7 +1439,7 @@ TEST_P(ServiceWorkerJobTest, RegisterSameScriptMultipleTimesWhileUninstalling) {
   EXPECT_FALSE(registration->is_uninstalling());
   EXPECT_EQ(new_version, registration->waiting_version());
 
-  old_version->RemoveControllee(container_host->client_uuid());
+  old_version->RemoveControllee(service_worker_client->client_uuid());
   RequestTermination(&initial_client->host());
 
   // Wait for activated.
@@ -1426,21 +1563,18 @@ TEST_P(ServiceWorkerJobTest, AddRegistrationToMatchingerHosts) {
   GURL out_scope("https://www.example.com/page");
 
   // Make an in-scope client.
-  ServiceWorkerContainerHost* client = CreateControllee();
+  ServiceWorkerClient* client = CreateControllee();
   client->UpdateUrls(in_scope, url::Origin::Create(in_scope),
                      GetTestStorageKey(in_scope));
 
   // Make an in-scope reserved client.
-  std::unique_ptr<ServiceWorkerContainerHostAndInfo> host_and_info =
-      CreateContainerHostAndInfoForWindow(helper_->context()->AsWeakPtr(),
-                                          /*are_ancestors_secure=*/true);
-  base::WeakPtr<ServiceWorkerContainerHost> reserved_client =
-      host_and_info->host;
+  ScopedServiceWorkerClient reserved_client =
+      CreateServiceWorkerClient(helper_->context());
   reserved_client->UpdateUrls(in_scope, url::Origin::Create(in_scope),
                               GetTestStorageKey(in_scope));
 
   // Make an out-scope client.
-  ServiceWorkerContainerHost* out_scope_client = CreateControllee();
+  ServiceWorkerClient* out_scope_client = CreateControllee();
   out_scope_client->UpdateUrls(out_scope, url::Origin::Create(out_scope),
                                GetTestStorageKey(out_scope));
 
@@ -1507,7 +1641,7 @@ void WriteResponse(
 void WriteStringResponse(
     mojo::Remote<storage::mojom::ServiceWorkerResourceWriter>& writer,
     const std::string& body) {
-  mojo_base::BigBuffer body_buffer(base::as_bytes(base::make_span(body)));
+  mojo_base::BigBuffer body_buffer(base::as_bytes(base::span(body)));
   const char kHttpHeaders[] = "HTTP/1.0 200 HONKYDORY\0\0";
   std::string headers(kHttpHeaders, std::size(kHttpHeaders));
   WriteResponse(writer, headers, std::move(body_buffer));
@@ -1588,16 +1722,17 @@ class UpdateJobTestHelper : public EmbeddedWorkerTestHelper,
         blink::mojom::ServiceWorkerRegistrationObjectInfoPtr,
         blink::mojom::ServiceWorkerObjectInfoPtr,
         blink::mojom::FetchHandlerExistence,
-        mojo::PendingReceiver<blink::mojom::ReportingObserver>,
         blink::mojom::AncestorFrameType,
         const blink::StorageKey& storage_key) override {
       client_->SimulateFailureOfScriptEvaluation();
+      // Set `client_` to nullptr to prevent it from dangling, since
+      // `SimulateFailureOfScriptEvaluation()` will ensure failure and destroy
+      // Client first then Worker which makes `client_` dangling.
+      client_ = nullptr;
     }
 
    private:
-    raw_ptr<ScriptFailureEmbeddedWorkerInstanceClient,
-            AcrossTasksDanglingUntriaged>
-        client_;
+    raw_ptr<ScriptFailureEmbeddedWorkerInstanceClient> client_;
   };
 
   ServiceWorkerJobCoordinator* job_coordinator() {
@@ -1606,13 +1741,22 @@ class UpdateJobTestHelper : public EmbeddedWorkerTestHelper,
 
   scoped_refptr<ServiceWorkerRegistration> SetupInitialRegistration(
       const GURL& test_origin,
-      const blink::StorageKey& test_storage_key) {
+      const blink::StorageKey& test_storage_key,
+      bool store_worker_instance = false) {
     blink::mojom::ServiceWorkerRegistrationOptions options;
     options.scope = test_origin.Resolve(kScope);
     scoped_refptr<ServiceWorkerRegistration> registration;
 
     auto client = std::make_unique<FakeEmbeddedWorkerInstanceClient>(this);
-    initial_embedded_worker_instance_client_ = client.get();
+    // Only store the worker instance for specific test cases, such as
+    // `Update_NewVersion` Otherwise, it will crash other tests such as
+    // `Update_EvictedIncumbent` since
+    // `initial_embedded_worker_instance_client_` becomes dangling for those
+    // cases.
+    if (store_worker_instance) {
+      initial_embedded_worker_instance_client_ = client.get();
+    }
+
     AddPendingInstanceClient(std::move(client));
     base::RunLoop run_loop;
     job_coordinator()->Register(
@@ -1707,7 +1851,7 @@ class UpdateJobTestHelper : public EmbeddedWorkerTestHelper,
     update_found_ = true;
   }
 
-  raw_ptr<FakeEmbeddedWorkerInstanceClient, AcrossTasksDanglingUntriaged>
+  raw_ptr<FakeEmbeddedWorkerInstanceClient>
       initial_embedded_worker_instance_client_ = nullptr;
   scoped_refptr<ServiceWorkerRegistration> observed_registration_;
   std::vector<AttributeChangeLogEntry> attribute_change_log_;
@@ -1802,10 +1946,13 @@ TEST_P(ServiceWorkerUpdateJobTest, RegisterWithDifferentUpdateViaCache) {
 
   // Remove references to |old_registration| so that |old_registration| is the
   // only reference to the registration.
-  container_host->service_worker_object_hosts_.clear();
-  EXPECT_EQ(1UL, container_host->registration_object_hosts_.size());
-  container_host->registration_object_hosts_.clear();
-  EXPECT_EQ(0UL, container_host->registration_object_hosts_.size());
+  container_host->version_object_manager().service_worker_object_hosts_.clear();
+  EXPECT_EQ(1UL, container_host->registration_object_manager()
+                     .registration_object_hosts_.size());
+  container_host->registration_object_manager()
+      .registration_object_hosts_.clear();
+  EXPECT_EQ(0UL, container_host->registration_object_manager()
+                     .registration_object_hosts_.size());
   EXPECT_TRUE(old_registration->HasOneRef());
 
   EXPECT_TRUE(FindRegistrationForScope(options.scope, key));
@@ -1949,7 +2096,8 @@ TEST_P(ServiceWorkerUpdateJobTest, Update_NewVersion) {
 
   scoped_refptr<ServiceWorkerRegistration> registration =
       update_helper_->SetupInitialRegistration(
-          kNewVersionOrigin, GetTestStorageKey(kNewVersionOrigin));
+          kNewVersionOrigin, GetTestStorageKey(kNewVersionOrigin),
+          /*store_worker_instance=*/true);
   ASSERT_TRUE(registration.get());
   update_helper_->state_change_log_.clear();
   auto runner = base::MakeRefCounted<base::TestSimpleTaskRunner>();
@@ -1977,6 +2125,9 @@ TEST_P(ServiceWorkerUpdateJobTest, Update_NewVersion) {
   EXPECT_EQ(2u, update_helper_->attribute_change_log_.size());
   RequestTermination(
       &(update_helper_->initial_embedded_worker_instance_client_->host()));
+  // Setting `initial_embedded_worker_instance_client_` to null to prevent it
+  // from dangling.
+  update_helper_->initial_embedded_worker_instance_client_ = nullptr;
 
   TestServiceWorkerObserver observer(helper_->context_wrapper());
   observer.RunUntilActivated(new_version.get(), runner);
@@ -2199,7 +2350,7 @@ TEST_P(ServiceWorkerUpdateJobTest, Update_UninstallingRegistration) {
   base::RunLoop run_loop;
   job_coordinator()->Unregister(
       scope, GetTestStorageKey(scope),
-      /*is_immediate=*/false,
+      /*is_immediate=*/false, ServiceWorkerRegistration::DeleteInitiator::kTest,
       SaveUnregistration(blink::ServiceWorkerStatusCode::kOk,
                          run_loop.QuitClosure()));
 
@@ -2236,10 +2387,10 @@ TEST_P(ServiceWorkerUpdateJobTest, RegisterMultipleTimesWhileUninstalling) {
   registration->SetTaskRunnerForTest(runner);
 
   // Add a controllee and queue an unregister to force the uninstalling state.
-  ServiceWorkerContainerHost* container_host = CreateControllee();
+  ServiceWorkerClient* service_worker_client = CreateControllee();
   scoped_refptr<ServiceWorkerVersion> first_version =
       registration->active_version();
-  first_version->AddControllee(container_host);
+  first_version->AddControllee(service_worker_client);
   RunUnregisterJob(options.scope, key);
 
   EXPECT_EQ(registration, RunRegisterJob(script2, key, options));
@@ -2265,7 +2416,7 @@ TEST_P(ServiceWorkerUpdateJobTest, RegisterMultipleTimesWhileUninstalling) {
   EXPECT_FALSE(registration->is_uninstalling());
   EXPECT_EQ(ServiceWorkerVersion::REDUNDANT, second_version->status());
 
-  first_version->RemoveControllee(container_host->client_uuid());
+  first_version->RemoveControllee(service_worker_client->client_uuid());
   RequestTermination(&initial_client->host());
 
   // Wait for activated.
@@ -2299,10 +2450,10 @@ TEST_P(ServiceWorkerUpdateJobTest, ActivateCancelsOnShutdown) {
   registration->SetTaskRunnerForTest(runner);
 
   // Add a controllee.
-  ServiceWorkerContainerHost* container_host = CreateControllee();
+  ServiceWorkerClient* service_worker_client = CreateControllee();
   scoped_refptr<ServiceWorkerVersion> first_version =
       registration->active_version();
-  first_version->AddControllee(container_host);
+  first_version->AddControllee(service_worker_client);
 
   // Update. The new version should be waiting.
   // Change script body.
@@ -2326,7 +2477,7 @@ TEST_P(ServiceWorkerUpdateJobTest, ActivateCancelsOnShutdown) {
 
   // Remove the controllee. The new version should be activating, and delayed
   // until the runner runs again.
-  first_version->RemoveControllee(container_host->client_uuid());
+  first_version->RemoveControllee(service_worker_client->client_uuid());
   base::RunLoop().RunUntilIdle();
 
   // Activating the new version won't happen until

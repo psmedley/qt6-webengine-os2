@@ -20,15 +20,12 @@ SkTransformShader::SkTransformShader(const SkShaderBase& shader, bool allowPersp
 }
 
 bool SkTransformShader::update(const SkMatrix& matrix) {
-    if (SkMatrix inv; matrix.invert(&inv)) {
-        if (!fAllowPerspective && inv.hasPerspective()) {
-            return false;
-        }
-
-        inv.get9(fMatrixStorage);
-        return true;
+    if (!fAllowPerspective && matrix.hasPerspective()) {
+        return false;
     }
-    return false;
+
+    matrix.get9(fMatrixStorage);
+    return true;
 }
 
 bool SkTransformShader::appendStages(const SkStageRec& rec,
@@ -53,6 +50,7 @@ bool SkTransformShader::appendStages(const SkStageRec& rec,
                                   : SkRasterPipelineOp::matrix_2x3;
     rec.fPipeline->append(type, fMatrixStorage);
 
-    fShader.appendStages(rec, *childMRec);
-    return true;
+    // Propagate the wrapped shader's failure: a pipeline that is only partially
+    // appended must never be compiled and executed.
+    return fShader.appendStages(rec, *childMRec);
 }

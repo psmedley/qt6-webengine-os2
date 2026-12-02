@@ -48,11 +48,11 @@ namespace detail {
 
 // SType for implementation details. Kept inside the detail namespace for extensibility.
 template <typename T>
-inline {{namespace}}::SType STypeForImpl;
+constexpr inline {{namespace}}::SType STypeForImpl = {{namespace}}::SType(0u);
 
 // Specialize STypeFor to map from native struct types to their SType.
 {% for value in types["s type"].values %}
-    {% if value.valid and value.name.get() in types %}
+    {% if value.valid and not is_enum_value_proxy(value) and value.name.get() in types %}
         template <>
         constexpr inline {{namespace}}::SType STypeForImpl<{{as_cppEnum(value.name)}}> =
             {{namespace}}::SType::{{as_cppEnum(value.name)}};
@@ -90,6 +90,8 @@ struct UnpackedPtrChain<AdditionalExtensionsList<Additionals...>, Ts...> {
 
 template <typename T>
 constexpr inline wgpu::SType STypeFor = detail::STypeForImpl<T>;
+template <typename T>
+constexpr inline wgpu::SType STypeFor<T*> = detail::STypeForImpl<T>;
 template <typename T>
 constexpr inline wgpu::SType STypeFor<const T*> = detail::STypeForImpl<T>;
 

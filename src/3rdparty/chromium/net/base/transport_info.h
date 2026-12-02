@@ -9,7 +9,6 @@
 #include <string>
 #include <string_view>
 
-#include "build/build_config.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/net_export.h"
 #include "net/socket/next_proto.h"
@@ -29,7 +28,7 @@ enum class TransportType {
 };
 
 // Returns a string representation of the given transport type.
-// The returned StringPiece is static, has no lifetime restrictions.
+// The returned std::string_view is static, has no lifetime restrictions.
 NET_EXPORT std::string_view TransportTypeToString(TransportType type);
 
 // Describes a network transport.
@@ -44,11 +43,8 @@ struct NET_EXPORT TransportInfo {
   ~TransportInfo();
 
   // Instances of this type are comparable for equality.
-#if BUILDFLAG(IS_MAC_13)
-  bool operator==(const TransportInfo& other) const = default;
-#else
   bool operator==(const TransportInfo& other) const;
-#endif
+
   // Returns a string representation of this struct, suitable for debugging.
   std::string ToString() const;
 
@@ -80,7 +76,7 @@ struct NET_EXPORT TransportInfo {
   //
   // Invariant: if `type` is `kCached` or `kCachedFromProxy`, then this is
   // always kProtoUnknown.
-  NextProto negotiated_protocol = kProtoUnknown;
+  NextProto negotiated_protocol = NextProto::kProtoUnknown;
 };
 
 // Instances of these types are streamable for easier debugging.

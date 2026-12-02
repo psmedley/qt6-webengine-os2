@@ -47,6 +47,11 @@ class VideoTiming final : public GarbageCollected<VideoTiming>,
   }
   bool TimingAllowPassed() const override { return timing_allow_passed_; }
 
+  void SetIsCorsSameOrigin(bool is_cors_same_origin) {
+    is_cors_same_origin_ = is_cors_same_origin;
+  }
+  bool IsCorsSameOrigin() const override { return is_cors_same_origin_; }
+
   uint64_t ContentSizeForEntropy() const override {
     // We don't do anything clever here to try to isolate the encoded size of
     // just the first frame; if we're calling this, then at least enough data
@@ -57,11 +62,11 @@ class VideoTiming final : public GarbageCollected<VideoTiming>,
 
   void SetContentSizeForEntropy(size_t length) { content_size_ = length; }
 
-  absl::optional<WebURLRequest::Priority> RequestPriority() const override {
+  std::optional<WebURLRequest::Priority> RequestPriority() const override {
     // No priority data are reported for LCP videos as initially we focus on LCP
     // images (crbug.com/1378698).
     // TODO(crbug.com/1379728): Revisit priority reporting also for videos.
-    return absl::nullopt;
+    return std::nullopt;
   }
 
   bool IsBroken() const override { return false; }
@@ -76,13 +81,10 @@ class VideoTiming final : public GarbageCollected<VideoTiming>,
 
   base::TimeTicks DiscoveryTime() const override { return base::TimeTicks(); }
 
-  bool IsLoadedFromMemoryCache() const override { return false; }
-
-  bool IsPreloadedWithEarlyHints() const override { return false; }
-
  private:
   KURL url_;
   bool is_loaded_ = false;
+  bool is_cors_same_origin_ = false;
   base::TimeTicks first_frame_time_;
   bool timing_allow_passed_ = false;
   size_t content_size_ = 0;

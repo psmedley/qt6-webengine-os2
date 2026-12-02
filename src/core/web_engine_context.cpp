@@ -1,11 +1,10 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "web_engine_context.h"
 
-#include <map>
 #include <math.h>
-#include <QtGui/private/qrhi_p.h>
 
 #include "base/base_switches.h"
 #include "base/functional/bind.h"
@@ -21,8 +20,9 @@
 #include "base/threading/thread_restrictions.h"
 #include "cc/base/switches.h"
 #include "chrome/common/chrome_switches.h"
+#include "content/common/features.h"
 #include "content/common/process_visibility_tracker.h"
-#include "content/gpu/gpu_child_thread.h"
+#include "content/browser/memory_coordinator/browser_memory_consumer_registry.h"
 #include "content/browser/compositor/surface_utils.h"
 #include "content/browser/compositor/viz_process_transport_factory.h"
 #include "components/viz/host/host_frame_sink_manager.h"
@@ -31,7 +31,10 @@
 #endif
 #include "components/discardable_memory/service/discardable_shared_memory_manager.h"
 #include "components/download/public/common/download_task_runner.h"
+#include "components/input/switches.h"
+#include "components/power_monitor/make_power_monitor_device_source.h"
 #include "components/viz/common/features.h"
+#include "components/variations/variations_ids_provider.h"
 #include "components/web_cache/browser/web_cache_manager.h"
 #include "content/app/mojo_ipc_support.h"
 #include "content/browser/devtools/devtools_http_handler.h"
@@ -40,16 +43,14 @@
 #include "content/browser/scheduler/browser_task_executor.h"
 #include "content/browser/startup_data_impl.h"
 #include "content/browser/startup_helper.h"
-#include "content/browser/utility_process_host.h"
+#include "content/browser/service_host/utility_process_host.h"
 #include "content/gpu/in_process_gpu_thread.h"
+#include "content/browser/tracing/memory_instrumentation_util.h"
 #include "content/public/app/content_main.h"
 #include "content/public/app/content_main_runner.h"
 #include "content/public/browser/browser_main_runner.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
-#if QT_CONFIG(webengine_pepper_plugins)
-#include "content/public/browser/plugin_service.h"
-#endif
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/common/content_features.h"
@@ -68,14 +69,16 @@
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/mojom/network_context.mojom.h"
+#include "services/tracing/public/cpp/perfetto/perfetto_traced_process.h"
 #include "services/tracing/public/cpp/trace_startup.h"
 #include "services/tracing/public/cpp/tracing_features.h"
 #include "third_party/blink/public/common/features.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/events/event_switches.h"
-#include "ui/native_theme/native_theme_features.h"
+#include "ui/native_theme/features/native_theme_features.h"
 #include "ui/gl/gl_utils.h"
 #include "ui/gl/gl_switches.h"
+#include "url/url_features.h"
 #if defined(Q_OS_WIN)
 #include "sandbox/win/src/sandbox_types.h"
 #include "content/public/app/sandbox_helper_win.h"
@@ -96,33 +99,29 @@
 #include "media_capture_devices_dispatcher.h"
 #include "net/webui_controller_factory_qt.h"
 #include "profile_adapter.h"
+#include "rhi_gpu_info.h"
 #include "type_conversion.h"
 #include "web_engine_library_info.h"
 
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QMutex>
-#include <QOffscreenSurface>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QStringList>
-#include <QSurfaceFormat>
 #include <QNetworkProxy>
 #include <QtGui/qpa/qplatformintegration.h>
 #include <QtGui/private/qguiapplication_p.h>
-#include <QtQuick/private/qsgrhisupport_p.h>
 #include <QLoggingCategory>
 
-#if QT_CONFIG(opengl) && (defined(USE_OZONE) || defined(Q_OS_WIN))
-#include "ozone/gl_context_qt.h"
+#if QT_CONFIG(opengl) && BUILDFLAG(IS_OZONE)
+#include "ozone/gbm_buffer_factory.h"
+#include "ozone/egl_helper.h"
+#include "ozone/glx_helper.h"
+#include "ozone/ozone_util_qt.h"
 
-#include <QOpenGLContext>
-#include <qopenglcontext_platform.h>
-
-QT_BEGIN_NAMESPACE
-Q_GUI_EXPORT QOpenGLContext *qt_gl_global_share_context();
-QT_END_NAMESPACE
-#endif
+#include "ui/ozone/public/ozone_switches.h"
+#endif // QT_CONFIG(opengl) && BUILDFLAG(IS_OZONE)
 
 #define STRINGIFY_LITERAL(x) #x
 #define STRINGIFY_EXPANDED(x) STRINGIFY_LITERAL(x)
@@ -131,220 +130,23 @@ using namespace Qt::StringLiterals;
 
 namespace QtWebEngineCore {
 
-Q_LOGGING_CATEGORY(webEngineContextLog, "qt.webenginecontext")
+Q_WEBENGINE_LOGGING_CATEGORY(webEngineContextLog, "qt.webenginecontext")
 
-class GPUInfo
+static bool isFeatureEnabled(const std::string &feature, const base::CommandLine &commandLine)
 {
-public:
-    enum Vendor {
-        Unknown = -1,
+    auto isInFeatureList = [&feature, commandLine](const std::string_view featuresSwitch) -> bool {
+        if (!commandLine.HasSwitch(featuresSwitch))
+            return false;
 
-        // PCI-SIG-registered vendors
-        AMD,
-        Apple,
-        ARM,
-        Google,
-        ImgTec,
-        Intel,
-        Microsoft,
-        Nvidia,
-        Qualcomm,
-        Samsung,
-        Broadcom,
-        VMware,
-        VirtIO,
-
-        // Khronos-registered vendors
-        Vivante,
-        VeriSilicon,
-        Kazan,
-        CodePlay,
-        Mesa,
-        PoCL,
+        std::string featuresString = commandLine.GetSwitchValueASCII(featuresSwitch);
+        std::vector<std::string> features = base::SplitString(
+                featuresString, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+        return std::find(features.begin(), features.end(), feature) != features.end();
     };
 
-    static GPUInfo *instance()
-    {
-        static GPUInfo instance;
-        return &instance;
-    }
-
-    static Vendor vendorIdToVendor(quint64 vendorId)
-    {
-        // clang-format off
-        // Based on //third_party/angle/src/gpu_info_util/SystemInfo.h
-        static const std::map<quint64, Vendor> vendorIdMap = {
-            {0x0, Unknown},
-            {0x1002, AMD},
-            {0x106B, Apple},
-            {0x13B5, ARM},
-            {0x1AE0, Google},
-            {0x1010, ImgTec},
-            {0x8086, Intel},
-            {0x1414, Microsoft},
-            {0x10DE, Nvidia},
-            {0x5143, Qualcomm},
-            {0x144D, Samsung},
-            {0x14E4, Broadcom},
-            {0x15AD, VMware},
-            {0x1AF4, VirtIO},
-            {0x10001, Vivante},
-            {0x10002, VeriSilicon},
-            {0x10003, Kazan},
-            {0x10004, CodePlay},
-            {0x10005, Mesa},
-            {0x10006, PoCL},
-        };
-        // clang-format on
-
-        auto it = vendorIdMap.find(vendorId);
-        if (it != vendorIdMap.end())
-            return it->second;
-
-        qWarning("Unknown Vendor ID: 0x%llx", vendorId);
-        return Unknown;
-    }
-
-    static Vendor deviceNameToVendor(QLatin1StringView deviceName)
-    {
-        // TODO: Test and add more vendors to the list.
-        if (deviceName.contains("AMD"_L1, Qt::CaseInsensitive))
-            return AMD;
-        if (deviceName.contains("Intel"_L1, Qt::CaseInsensitive))
-            return Intel;
-        if (deviceName.contains("Nvidia"_L1, Qt::CaseInsensitive))
-            return Nvidia;
-        if (deviceName.contains("VMware"_L1, Qt::CaseInsensitive))
-            return VMware;
-
-#if defined(USE_OZONE)
-        if (deviceName.contains("Mesa llvmpipe"_L1))
-            return Mesa;
-#endif
-
-#if defined(Q_OS_MACOS)
-        if (deviceName.contains("Apple"_L1))
-            return Apple;
-#endif
-
-        return Unknown;
-    }
-
-    static std::string vendorToString(Vendor vendor)
-    {
-        // clang-format off
-        static const std::map<Vendor, std::string> vendorNameMap = {
-            {Unknown, "Unknown"},
-            {AMD, "AMD"},
-            {Apple, "Apple"},
-            {ARM, "ARM"},
-            {Google, "Google"},
-            {ImgTec, "Img Tec"},
-            {Intel, "Intel"},
-            {Microsoft, "Microsoft"},
-            {Nvidia, "Nvidia"},
-            {Qualcomm, "Qualcomm"},
-            {Samsung, "Samsung"},
-            {Broadcom, "Broadcom"},
-            {VMware, "VMware"},
-            {VirtIO, "VirtIO"},
-            {Vivante, "Vivante"},
-            {VeriSilicon, "VeriSilicon"},
-            {Kazan, "Kazan"},
-            {CodePlay, "CodePlay"},
-            {Mesa, "Mesa"},
-            {PoCL, "PoCL"},
-        };
-        // clang-format on
-
-        auto it = vendorNameMap.find(vendor);
-        if (it != vendorNameMap.end())
-            return it->second;
-
-        Q_UNREACHABLE();
-        return "Unknown";
-    }
-
-    Vendor vendor() const { return m_vendor; }
-    QString getAdapterLuid() const { return m_adapterLuid; }
-
-private:
-    GPUInfo()
-    {
-#if defined(Q_OS_WIN)
-        {
-            static const bool preferSoftwareDevice =
-                    qEnvironmentVariableIntValue("QSG_RHI_PREFER_SOFTWARE_RENDERER");
-            QRhiD3D11InitParams params;
-            QRhi::Flags flags;
-            if (preferSoftwareDevice) {
-                flags |= QRhi::PreferSoftwareRenderer;
-            }
-            QScopedPointer<QRhi> d3d11Rhi(QRhi::create(QRhi::D3D11, &params, flags, nullptr));
-            // mimic what QSGRhiSupport and QBackingStoreRhi does
-            if (!d3d11Rhi && !preferSoftwareDevice) {
-                flags |= QRhi::PreferSoftwareRenderer;
-                d3d11Rhi.reset(QRhi::create(QRhi::D3D11, &params, flags, nullptr));
-            }
-            if (d3d11Rhi) {
-                m_vendor = vendorIdToVendor(d3d11Rhi->driverInfo().vendorId);
-
-                const QRhiD3D11NativeHandles *handles =
-                        static_cast<const QRhiD3D11NativeHandles *>(d3d11Rhi->nativeHandles());
-                Q_ASSERT(handles);
-                m_adapterLuid = QString::number(handles->adapterLuidHigh) % QLatin1Char(',')
-                        % QString::number(handles->adapterLuidLow);
-            }
-        }
-#elif defined(Q_OS_MACOS)
-        {
-            QRhiMetalInitParams params;
-            QScopedPointer<QRhi> metalRhi(
-                    QRhi::create(QRhi::Metal, &params, QRhi::Flags(), nullptr));
-            if (metalRhi)
-                m_vendor = deviceNameToVendor(QLatin1StringView(metalRhi->driverInfo().deviceName));
-        }
-#endif
-
-#if QT_CONFIG(opengl)
-        if (m_vendor == Unknown) {
-            QRhiGles2InitParams params;
-            params.fallbackSurface = QRhiGles2InitParams::newFallbackSurface();
-            QScopedPointer<QRhi> glRhi(
-                    QRhi::create(QRhi::OpenGLES2, &params, QRhi::Flags(), nullptr));
-            if (glRhi)
-                m_vendor = deviceNameToVendor(QLatin1StringView(glRhi->driverInfo().deviceName));
-        }
-#endif
-
-#if QT_CONFIG(webengine_vulkan)
-        if (m_vendor == Unknown) {
-            QVulkanInstance vulkanInstance;
-            vulkanInstance.setApiVersion(QVersionNumber(1, 1));
-            if (vulkanInstance.create()) {
-                QRhiVulkanInitParams params;
-                params.inst = &vulkanInstance;
-                QScopedPointer<QRhi> vulkanRhi(
-                        QRhi::create(QRhi::Vulkan, &params, QRhi::Flags(), nullptr));
-                if (vulkanRhi) {
-                    // TODO: The primary GPU is not necessarily the one which is connected to the
-                    // display in case of a Multi-GPU setup on Linux. This can be workarounded by
-                    // installing the Mesa's Device Selection Layer,
-                    // see https://www.phoronix.com/news/Mesa-20.1-Vulkan-Dev-Selection
-                    // Try to detect this case and at least warn about it.
-                    m_vendor = vendorIdToVendor(vulkanRhi->driverInfo().vendorId);
-                }
-            }
-        }
-#endif
-
-        if (m_vendor == Unknown)
-            qWarning("Unable to detect GPU vendor.");
-    }
-
-    Vendor m_vendor = Unknown;
-    QString m_adapterLuid;
-};
+    return !isInFeatureList(switches::kDisableFeatures)
+            && isInFeatureList(switches::kEnableFeatures);
+}
 
 static bool usingSupportedSGBackend()
 {
@@ -374,186 +176,140 @@ static bool usingSupportedSGBackend()
     return device.isEmpty() || device == "rhi"_L1;
 }
 
-#if QT_CONFIG(opengl)
-bool usingSoftwareDynamicGL()
+static std::string getGLType(const base::CommandLine &cmd)
 {
-    const char openGlVar[] = "QT_OPENGL";
-    if (QCoreApplication::testAttribute(Qt::AA_UseSoftwareOpenGL))
+    if (cmd.HasSwitch(switches::kUseGL))
+        return cmd.GetSwitchValueASCII(switches::kUseGL);
+
+    if (!usingSupportedSGBackend() || cmd.HasSwitch(switches::kDisableGpu))
+        return gl::kGLImplementationDisabledName;
+
+    return gl::kGLImplementationANGLEName;
+}
+
+static bool isGLTypeSupported(const std::string &glType, bool usingVulkan = false)
+{
+#if BUILDFLAG(IS_OZONE)
+    if (glType == gl::kGLImplementationEGLName)
         return true;
 
-    if (qEnvironmentVariableIsSet(openGlVar)) {
-        const QByteArray requested = qgetenv(openGlVar);
-        if (requested == "software")
-            return true;
-    }
-#if defined(Q_OS_WIN)
-    HMODULE handle = QNativeInterface::QWGLContext::openGLModuleHandle();
-    wchar_t path[MAX_PATH];
-    DWORD size = GetModuleFileName(handle, path, MAX_PATH);
-    QFileInfo openGLModule(QString::fromWCharArray(path, size));
-    return openGLModule.fileName().contains(QLatin1StringView("opengl32sw"), Qt::CaseInsensitive);
+    if (glType == gl::kGLImplementationStubName)
+        return usingVulkan;
 #else
+    Q_UNUSED(usingVulkan);
+#endif
+
+    if (glType == gl::kGLImplementationANGLEName || glType == gl::kGLImplementationDisabledName)
+        return true;
+
     return false;
-#endif
 }
 
-static std::string getGLType(bool enableGLSoftwareRendering, bool disableGpu)
-{
-    if (disableGpu || !usingSupportedSGBackend())
-        return gl::kGLImplementationDisabledName;
-
-#if defined(Q_OS_MACOS)
-    return gl::kGLImplementationANGLEName;
-#else
-#if defined(Q_OS_WIN)
-    if (QQuickWindow::graphicsApi() == QSGRendererInterface::Direct3D11
-        || QQuickWindow::graphicsApi() == QSGRendererInterface::Vulkan) {
-        return gl::kGLImplementationANGLEName;
-    }
-#endif
-
-    if (usingSoftwareDynamicGL() && !enableGLSoftwareRendering)
-        return gl::kGLImplementationDisabledName;
-
-    if (!qt_gl_global_share_context() || !qt_gl_global_share_context()->isValid()) {
-        qWarning("WebEngineContext is used before QtWebEngineQuick::initialize() or OpenGL context "
-                 "creation failed.");
-        return gl::kGLImplementationDisabledName;
-    }
-
-    const QSurfaceFormat sharedFormat = qt_gl_global_share_context()->format();
-
-    switch (sharedFormat.renderableType()) {
-    case QSurfaceFormat::OpenGL:
-#if !BUILDFLAG(IS_OZONE_X11)
-        if (GLContextHelper::getGlxPlatformInterface()) {
-            qWarning("--use-gl=desktop-gl is not supported because Ozone X11 is not available. "
-                     "Possibly caused by missing libraries for qpa-xcb support. "
-                     "Fallback to software rendering.");
-            return gl::kGLImplementationDisabledName;
-        }
-#endif
-        if (sharedFormat.profile() == QSurfaceFormat::CoreProfile) {
-            qWarning("An OpenGL Core Profile was requested, but it is not supported "
-                     "on the current platform. Falling back to a non-Core profile. "
-                     "Note that this might cause rendering issues.");
-        }
-        return gl::kGLImplementationDesktopName;
-    case QSurfaceFormat::OpenGLES:
-        return gl::kGLImplementationEGLName;
-    case QSurfaceFormat::OpenVG:
-    case QSurfaceFormat::DefaultRenderableType:
-    default:
-        // Shared contex created but no rederable type set.
-        qWarning("Unsupported rendering surface format. Please open bug report at "
-                 "https://bugreports.qt.io");
-    }
-
-    return gl::kGLImplementationDisabledName;
-#endif // defined(Q_OS_MACOS)
-}
-#else
-static std::string getGLType(bool /*enableGLSoftwareRendering*/, bool disableGpu)
-{
-    if (disableGpu || !usingSupportedSGBackend())
-        return gl::kGLImplementationDisabledName;
-
-#if defined(Q_OS_MACOS)
-    return gl::kGLImplementationANGLEName;
-#elif defined(Q_OS_WIN)
-    if (QQuickWindow::graphicsApi() == QSGRendererInterface::Direct3D11
-        || QQuickWindow::graphicsApi() == QSGRendererInterface::Vulkan) {
-        return gl::kGLImplementationANGLEName;
-    }
-#endif
-    return gl::kGLImplementationDisabledName;
-}
-#endif // QT_CONFIG(opengl)
-
-static std::string getVulkanType(base::CommandLine *cmd)
+static std::string getVulkanType(const base::CommandLine &cmd)
 {
 #if QT_CONFIG(webengine_vulkan)
-    if (cmd->HasSwitch(switches::kUseVulkan))
-        return cmd->GetSwitchValueASCII(switches::kUseVulkan);
+    if (isFeatureEnabled(features::kVulkan.name, cmd)) {
+        if (cmd.HasSwitch(switches::kUseVulkan))
+            return cmd.GetSwitchValueASCII(switches::kUseVulkan);
+        return switches::kVulkanImplementationNameNative;
+    }
 #endif
 
     return "disabled";
 }
 
-static std::string getAngleType(const std::string &glType, base::CommandLine *cmd)
+static std::string getANGLEType(const base::CommandLine &cmd)
 {
-    if (glType == gl::kGLImplementationANGLEName) {
-        if (cmd->HasSwitch(switches::kUseANGLE))
-            return cmd->GetSwitchValueASCII(switches::kUseANGLE);
+    if (getGLType(cmd) == gl::kGLImplementationANGLEName) {
+        if (cmd.HasSwitch(switches::kUseANGLE))
+            return cmd.GetSwitchValueASCII(switches::kUseANGLE);
 
-#if defined(Q_OS_WIN)
-        return gl::kANGLEImplementationD3D11Name;
-#elif defined(Q_OS_MACOS)
-        return gl::kANGLEImplementationMetalName;
-#else
         return gl::kANGLEImplementationDefaultName;
-#endif
     }
 
     return "disabled";
 }
 
-#if QT_CONFIG(webengine_pepper_plugins)
-void dummyGetPluginCallback(const std::vector<content::WebPluginInfo>&)
+#if QT_CONFIG(opengl) && BUILDFLAG(IS_OZONE)
+static void syncDrmRenderNode(base::CommandLine *cmd)
 {
-}
-#endif
+    if (cmd->HasSwitch(switches::kDisableGpu) || !RhiGpuInfo::instance()->isGbmSupported())
+        return;
 
-static void logContext(const std::string &glType, base::CommandLine *cmd)
+    GbmBufferFactory *gbm = GbmBufferFactory::instance();
+    if (!gbm)
+        return;
+
+    const std::string qtRenderNodePath = gbm->drmRenderNodePath();
+    if (qtRenderNodePath.empty())
+        return;
+
+    if (cmd->HasSwitch(switches::kRenderNodeOverride)) {
+        const std::string &userRenderNodePath =
+                cmd->GetSwitchValueASCII(switches::kRenderNodeOverride);
+        if (userRenderNodePath != qtRenderNodePath) {
+            qWarning("User-override DRM node (%s) conflicts with Qt's node (%s). "
+                     "Rendering may fail.",
+                     userRenderNodePath.c_str(), qtRenderNodePath.c_str());
+        }
+        return;
+    }
+
+    // Explicitly synchronize Chromium's device selection with Qt for EGL/Wayland. This prevents
+    // mismatches on multi-GPU systems where Chromium's default discovery might pick a different
+    // node than the one used by the Qt application.
+    // GLX/X11 is currently excluded to maintain existing behavior.
+    if (OzoneUtilQt::usingEGL())
+        cmd->AppendSwitchASCII(switches::kRenderNodeOverride, qtRenderNodePath);
+}
+#endif // QT_CONFIG(opengl) && BUILDFLAG(IS_OZONE)
+
+static void logContext(const base::CommandLine &cmd)
 {
     if (Q_UNLIKELY(webEngineContextLog().isDebugEnabled())) {
         QString log;
         log += u'\n';
 
-        log += "Chromium GL Backend: "_L1 + QLatin1StringView(glType) + "\n"_L1;
-        log += "Chromium ANGLE Backend: "_L1 + QLatin1StringView(getAngleType(glType, cmd)) + u'\n';
+        log += "Chromium GL Backend: "_L1 + QLatin1StringView(getGLType(cmd)) + u'\n';
+        log += "Chromium ANGLE Backend: "_L1 + QLatin1StringView(getANGLEType(cmd)) + u'\n';
         log += "Chromium Vulkan Backend: "_L1 + QLatin1StringView(getVulkanType(cmd)) + u'\n';
         log += u'\n';
 
-        log += "QSG RHI Backend: "_L1 + QSGRhiSupport::instance()->rhiBackendName() + u'\n';
+        log += "QSG RHI Backend: "_L1 + RhiGpuInfo::instance()->backendName() + u'\n';
         log += "QSG RHI Backend Supported: "_L1 + (usingSupportedSGBackend() ? "yes"_L1 : "no"_L1)
                 + u'\n';
-        log += "GPU Vendor: "_L1
-                + QLatin1StringView(GPUInfo::vendorToString(GPUInfo::instance()->vendor())) + u'\n';
+        log += "QSG RHI Device: "_L1 + RhiGpuInfo::instance()->deviceName() + u'\n';
+        log += "QSG RHI GPU Vendor: "_L1 + RhiGpuInfo::instance()->vendorName() + u'\n';
         log += u'\n';
 
 #if QT_CONFIG(opengl)
-#if defined(USE_OZONE)
-        log += "Using GLX: "_L1 + (GLContextHelper::getGlxPlatformInterface() ? "yes"_L1 : "no"_L1)
+#if BUILDFLAG(IS_OZONE)
+        log += "Using GLX: "_L1 + (OzoneUtilQt::usingGLX() ? "yes"_L1 : "no"_L1) + u'\n';
+        log += "Using EGL: "_L1 + (OzoneUtilQt::usingEGL() ? "yes"_L1 : "no"_L1) + u'\n';
+        log += "Using GBM: "_L1 + (RhiGpuInfo::instance()->isGbmSupported() ? "yes"_L1 : "no"_L1)
                 + u'\n';
-        log += "Using EGL: "_L1 + (GLContextHelper::getEglPlatformInterface() ? "yes"_L1 : "no"_L1)
+#endif // BUILDFLAG(IS_OZONE)
+        log += "Using Shared GL: "_L1 + (QOpenGLContext::globalShareContext() ? "yes"_L1 : "no"_L1)
                 + u'\n';
-#endif
-#if defined(USE_OZONE) || defined(Q_OS_WIN)
-        log += "Using Shared GL: "_L1 + (qt_gl_global_share_context() ? "yes"_L1 : "no"_L1) + u'\n';
-        if (qt_gl_global_share_context()) {
-            log += "Using Software Dynamic GL: "_L1
-                    + (usingSoftwareDynamicGL() ? "yes"_L1 : "no"_L1) + u'\n';
+        log += u'\n';
 
-            const QSurfaceFormat sharedFormat = qt_gl_global_share_context()
-                    ? qt_gl_global_share_context()->format()
-                    : QSurfaceFormat::defaultFormat();
-            const auto profile =
-                    QMetaEnum::fromType<QSurfaceFormat::OpenGLContextProfile>().valueToKey(
-                            sharedFormat.profile());
-            const auto type = QMetaEnum::fromType<QSurfaceFormat::RenderableType>().valueToKey(
-                    sharedFormat.renderableType());
-            log += "Surface Type: "_L1 + QLatin1StringView(type) + u'\n';
-            log += "Surface Profile: "_L1 + QLatin1StringView(profile) + u'\n';
-            log += "Surface Version: "_L1 + QString::number(sharedFormat.majorVersion()) + u'.'
-                    + QString::number(sharedFormat.minorVersion()) + u'\n';
+#if BUILDFLAG(IS_OZONE)
+        if (RhiGpuInfo::instance()->isGbmSupported()) {
+            GbmBufferFactory *gbm = GbmBufferFactory::instance();
+            const std::string nodePath = gbm ? gbm->drmRenderNodePath() : "";
+            const std::string deviceString = gbm ? gbm->drmDeviceString() : "";
+
+            log += "DRM Device Path: "_L1
+                    + (!nodePath.empty() ? QLatin1StringView(nodePath) : "N/A"_L1) + u'\n';
+            log += "DRM Device Name: "_L1
+                    + (!deviceString.empty() ? QLatin1StringView(deviceString) : "N/A"_L1) + u'\n';
         }
         log += u'\n';
-#endif // defined(USE_OZONE) || defined(Q_OS_WIN)
+#endif // BUILDFLAG(IS_OZONE)
 #endif // QT_CONFIG(opengl)
 
         log += "Init Parameters:\n"_L1;
-        const base::CommandLine::SwitchMap switchMap = cmd->GetSwitches();
+        const base::CommandLine::SwitchMap switchMap = cmd.GetSwitches();
         for (const auto &pair : switchMap)
             log += " *  "_L1 + toQt(pair.first) + u' ' + toQt(pair.second) + u'\n';
 
@@ -563,10 +319,10 @@ static void logContext(const std::string &glType, base::CommandLine *cmd)
 
 extern std::unique_ptr<base::MessagePump> messagePumpFactory();
 
-static void setupProxyPac(base::CommandLine *commandLine)
+static void setupProxyPac(base::CommandLine &commandLine)
 {
-    if (commandLine->HasSwitch(switches::kProxyPacUrl)) {
-        QUrl pac_url(toQt(commandLine->GetSwitchValueASCII(switches::kProxyPacUrl)));
+    if (commandLine.HasSwitch(switches::kProxyPacUrl)) {
+        QUrl pac_url(toQt(commandLine.GetSwitchValueASCII(switches::kProxyPacUrl)));
         if (pac_url.isValid()
             && (pac_url.isLocalFile()
                 || !pac_url.scheme().compare("qrc"_L1, Qt::CaseInsensitive))) {
@@ -577,22 +333,15 @@ static void setupProxyPac(base::CommandLine *commandLine)
                 file.setFileName(pac_url.path().prepend(QLatin1Char(':')));
             if (file.exists() && file.open(QIODevice::ReadOnly | QIODevice::Text)) {
                 const QByteArray ba = file.readAll();
-                commandLine->RemoveSwitch(switches::kProxyPacUrl);
-                commandLine->AppendSwitchASCII(switches::kProxyPacUrl,
-                        ba.toBase64().prepend("data:application/x-javascript-config;base64,").toStdString());
+                commandLine.RemoveSwitch(switches::kProxyPacUrl);
+                commandLine.AppendSwitchASCII(
+                        switches::kProxyPacUrl,
+                        ba.toBase64()
+                                .prepend("data:application/x-javascript-config;base64,")
+                                .toStdString());
             }
         }
     }
-}
-
-static void cleanupVizProcess()
-{
-    auto gpuChildThread = content::GpuChildThread::instance();
-    if (!gpuChildThread)
-        return;
-    content::GetHostFrameSinkManager()->SetConnectionLostCallback(base::DoNothing());
-    auto factory = static_cast<content::VizProcessTransportFactory*>(content::ImageTransportFactory::GetInstance());
-    factory->PrepareForShutDown();
 }
 
 static QStringList parseEnvCommandLine(const QString &cmdLine)
@@ -654,13 +403,22 @@ void WebEngineContext::destroyProfileAdapter()
     }
 }
 
+bool WebEngineContext::profileExistOnPath(const QString &dataPath)
+{
+    for (auto existingProfileAdapter : m_profileAdapters) {
+        if (existingProfileAdapter->dataPath() == dataPath)
+            return true;
+    }
+    return false;
+}
+
 void WebEngineContext::addProfileAdapter(ProfileAdapter *profileAdapter)
 {
     Q_ASSERT(!m_profileAdapters.contains(profileAdapter));
     const QString path = profileAdapter->dataPath();
     if (!profileAdapter->isOffTheRecord() && !profileAdapter->storageName().isEmpty()) {
-        for (auto profileAdapter : m_profileAdapters) {
-            if (profileAdapter->dataPath() == path) {
+        for (auto existingProfileAdapter : m_profileAdapters) {
+            if (existingProfileAdapter->dataPath() == path) {
                 // QTBUG-66068
                 qWarning("Using the same data path for profile, may corrupt the data.");
                 break;
@@ -671,7 +429,7 @@ void WebEngineContext::addProfileAdapter(ProfileAdapter *profileAdapter)
     if (content::RenderProcessHost::run_renderer_in_process()){
         if (!m_profileAdapters.isEmpty())
             qFatal("Single mode supports only single profile.");
-        // there is only one profle therefore make it 'default'
+        // there is only one profile therefore make it 'default'
         m_defaultProfileAdapter.reset(profileAdapter);
     }
     m_profileAdapters.append(profileAdapter);
@@ -698,8 +456,22 @@ void WebEngineContext::destroy()
 
     // Normally the GPU thread is shut down when the GpuProcessHost is destroyed
     // on IO thread (triggered by ~BrowserMainRunner). But by that time the UI
-    // task runner is not working anymore so we need to do this earlier.
-    cleanupVizProcess();
+    // task runner is not working anymore so we need to clean Viz up earlier.
+    if (m_mainDelegate->gpuClient() && m_mainDelegate->gpuClient()->gpuTaskRunner()) {
+        content::GetHostFrameSinkManager()->SetConnectionLostCallback(base::DoNothing());
+        auto factory = static_cast<content::VizProcessTransportFactory *>(
+                content::ImageTransportFactory::GetInstance());
+        factory->PrepareForShutDown();
+
+        // Wait for viz destroy tasks to be completed on the GPU thread.
+        base::WaitableEvent event(base::WaitableEvent::ResetPolicy::MANUAL,
+                                  base::WaitableEvent::InitialState::NOT_SIGNALED);
+        m_mainDelegate->gpuClient()->gpuTaskRunner()->PostTask(
+                FROM_HERE,
+                base::BindOnce([](base::WaitableEvent *event) { event->Signal(); }, &event));
+        event.Wait();
+    }
+
     // Flush the UI message loop before quitting.
     flushMessages();
 
@@ -710,7 +482,7 @@ void WebEngineContext::destroy()
 
     // Delete the global object and thus custom profiles
     // In case of single process ~RenderProcessHostImpl (there is only one instance)
-    // is called expliclty by BrowserMainLoop::ShutdownThreadsAndCleanUp and requires browser context.
+    // is called explicitly by BrowserMainLoop::ShutdownThreadsAndCleanUp and requires browser context.
     // therefore delete browser context on PostMainMessageLoopRun.
     if (!content::RenderProcessHost::run_renderer_in_process()) {
         m_defaultProfileAdapter.reset();
@@ -722,7 +494,7 @@ void WebEngineContext::destroy()
     }
 
     // Handle any events posted by browser-context shutdown.
-    // This should deliver all nessesery calls of DeleteSoon from PostTask
+    // This should deliver all necessary calls of DeleteSoon from PostTask
     flushMessages();
 
     m_devtoolsServer.reset();
@@ -730,11 +502,6 @@ void WebEngineContext::destroy()
 
     // Destroy the main runner, this stops main message loop
     m_browserRunner.reset();
-
-#if QT_CONFIG(opengl) && (defined(USE_OZONE) || defined(Q_OS_WIN))
-    // gpu thread is no longer around, so no more context is used, remove the helper
-    GLContextHelper::destroy();
-#endif
 
     // These would normally be in the content-runner, but we allocated them separately:
     m_mojoIpcSupport.reset();
@@ -822,18 +589,30 @@ ProxyAuthentication WebEngineContext::qProxyNetworkAuthentication(QString host, 
 }
 
 #ifndef CHROMIUM_VERSION
-#error Chromium version should be defined at gyp-time. Something must have gone wrong
+#error Chromium version should be defined at gn-time. Something must have gone wrong
 #define CHROMIUM_VERSION // This is solely to keep Qt Creator happy.
+#endif
+
+#ifndef CHROMIUM_SECURITY_PATCH_VERSION
+#error Chromium security patch version should be defined at gn-time. Something must have gone wrong
+#define CHROMIUM_SECURITY_PATCH_VERSION // This is solely to keep Qt Creator happy.
 #endif
 
 const static char kChromiumFlagsEnv[] = "QTWEBENGINE_CHROMIUM_FLAGS";
 const static char kDisableSandboxEnv[] = "QTWEBENGINE_DISABLE_SANDBOX";
 
-static void initializeFeatureList(base::CommandLine *commandLine, std::vector<std::string> enableFeatures, std::vector<std::string> disableFeatures)
+bool ShouldAllowSystemTracingConsumer() {
+    return false;
+}
+
+static void initializeFeatureList(base::CommandLine &commandLine,
+                                  std::vector<std::string> enableFeatures,
+                                  std::vector<std::string> disableFeatures)
 {
     std::string enableFeaturesString = base::JoinString(enableFeatures, ",");
-    if (commandLine->HasSwitch(switches::kEnableFeatures)) {
-        std::string commandLineEnableFeatures = commandLine->GetSwitchValueASCII(switches::kEnableFeatures);
+    if (commandLine.HasSwitch(switches::kEnableFeatures)) {
+        std::string commandLineEnableFeatures =
+                commandLine.GetSwitchValueASCII(switches::kEnableFeatures);
 
         for (const std::string &enableFeature : base::SplitString(commandLineEnableFeatures, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
             auto it = std::find(disableFeatures.begin(), disableFeatures.end(), enableFeature);
@@ -852,8 +631,9 @@ static void initializeFeatureList(base::CommandLine *commandLine, std::vector<st
     }
 
     std::string disableFeaturesString = base::JoinString(disableFeatures, ",");
-    if (commandLine->HasSwitch(switches::kDisableFeatures)) {
-        std::string commandLineDisableFeatures = commandLine->GetSwitchValueASCII(switches::kDisableFeatures);
+    if (commandLine.HasSwitch(switches::kDisableFeatures)) {
+        std::string commandLineDisableFeatures =
+                commandLine.GetSwitchValueASCII(switches::kDisableFeatures);
 
         for (const std::string &disableFeature : base::SplitString(commandLineDisableFeatures, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
             auto it = std::find(enableFeatures.begin(), enableFeatures.end(), disableFeature);
@@ -867,8 +647,8 @@ static void initializeFeatureList(base::CommandLine *commandLine, std::vector<st
         disableFeaturesString = disableFeaturesString + "," + commandLineDisableFeatures;
     }
 
-    commandLine->AppendSwitchASCII(switches::kEnableFeatures, enableFeaturesString);
-    commandLine->AppendSwitchASCII(switches::kDisableFeatures, disableFeaturesString);
+    commandLine.AppendSwitchASCII(switches::kEnableFeatures, enableFeaturesString);
+    commandLine.AppendSwitchASCII(switches::kDisableFeatures, disableFeaturesString);
     base::FeatureList::InitInstance(enableFeaturesString, disableFeaturesString);
 }
 
@@ -882,10 +662,6 @@ WebEngineContext::WebEngineContext()
     base::apple::SetOverrideAmIBundled(false);
 #endif
 
-    base::ThreadPoolInstance::Create("Browser");
-    m_contentRunner = content::ContentMainRunner::Create();
-    m_browserRunner = content::BrowserMainRunner::Create();
-
 #ifdef Q_OS_LINUX
     // Call qputenv before BrowserMainRunnerImpl::Initialize is called.
     // http://crbug.com/245466
@@ -895,8 +671,8 @@ WebEngineContext::WebEngineContext()
     if (QWebEngineUrlScheme::schemeByName(QByteArrayLiteral("qrc")) == QWebEngineUrlScheme()) {
         // User might have registered "qrc" already with different options.
         QWebEngineUrlScheme qrcScheme(QByteArrayLiteral("qrc"));
-        qrcScheme.setFlags(QWebEngineUrlScheme::SecureScheme
-                           | QWebEngineUrlScheme::ViewSourceAllowed);
+        qrcScheme.setFlags(QWebEngineUrlScheme::LocalScheme
+                         | QWebEngineUrlScheme::ViewSourceAllowed);
         QWebEngineUrlScheme::registerScheme(qrcScheme);
     }
 
@@ -905,29 +681,26 @@ WebEngineContext::WebEngineContext()
     // Allow us to inject javascript like any webview toolkit.
     content::RenderFrameHost::AllowInjectingJavaScript();
 
-    bool useEmbeddedSwitches = false;
-    bool enableGLSoftwareRendering = false;
-    base::CommandLine *parsedCommandLine =
-            initCommandLine(useEmbeddedSwitches, enableGLSoftwareRendering);
+    bool useEmbeddedSwitches;
+    base::CommandLine &parsedCommandLine = *initCommandLine(&useEmbeddedSwitches);
 
     setupProxyPac(parsedCommandLine);
-    parsedCommandLine->AppendSwitchPath(switches::kBrowserSubprocessPath, WebEngineLibraryInfo::getPath(content::CHILD_PROCESS_EXE));
+    parsedCommandLine.AppendSwitchPath(switches::kBrowserSubprocessPath,
+                                       WebEngineLibraryInfo::getPath(content::CHILD_PROCESS_EXE));
 
-    parsedCommandLine->AppendSwitchASCII(switches::kApplicationName, QCoreApplication::applicationName().toUtf8().toPercentEncoding().toStdString());
+    parsedCommandLine.AppendSwitchASCII(
+            switches::kApplicationName,
+            QCoreApplication::applicationName().toUtf8().toPercentEncoding().toStdString());
 
     // Enable sandboxing on OS X and Linux (Desktop / Embedded) by default.
     bool disable_sandbox = qEnvironmentVariableIsSet(kDisableSandboxEnv);
-    if (!disable_sandbox) {
-#if defined(Q_OS_LINUX)
-        parsedCommandLine->AppendSwitch(sandbox::policy::switches::kDisableSetuidSandbox);
-#endif
-    } else {
-        parsedCommandLine->AppendSwitch(sandbox::policy::switches::kNoSandbox);
+    if (disable_sandbox) {
+        parsedCommandLine.AppendSwitch(sandbox::policy::switches::kNoSandbox);
         qInfo("Sandboxing disabled by user.");
     }
 
     // Do not advertise a feature we have removed at compile time
-    parsedCommandLine->AppendSwitch(switches::kDisableSpeechAPI);
+    parsedCommandLine.AppendSwitch(switches::kDisableSpeechAPI);
 
     std::vector<std::string> disableFeatures;
     std::vector<std::string> enableFeatures;
@@ -939,59 +712,100 @@ WebEngineContext::WebEngineContext()
     enableFeatures.push_back("ScreenCaptureKitMacScreen");
 #endif // defined(Q_OS_MACOS)
 
-    // Avoid crashing when websites tries using this feature (since 83)
-    disableFeatures.push_back(features::kInstalledApp.name);
+    // By default the Touch Events API support (presence of 'ontouchstart' in 'window' object)
+    // will be determined based on the availability of touch screen devices.
+    if (!parsedCommandLine.HasSwitch(switches::kTouchEventFeatureDetection))
+        parsedCommandLine.AppendSwitchASCII(switches::kTouchEventFeatureDetection,
+                                            switches::kTouchEventFeatureDetectionAuto);
 
     // Not implemented but it overrides the devtools eyedropper
     // Should be sync with kEyeDropper base::Feature
-    parsedCommandLine->AppendSwitchASCII(switches::kDisableBlinkFeatures, "EyeDropperAPI");
+    parsedCommandLine.AppendSwitchASCII(switches::kDisableBlinkFeatures, "EyeDropperAPI");
     disableFeatures.push_back(features::kEyeDropper.name);
 
     // Explicitly tell Chromium about default-on features we do not support
     disableFeatures.push_back(features::kBackgroundFetch.name);
-    parsedCommandLine->AppendSwitchASCII(switches::kDisableBlinkFeatures, "WebOTP");
+    disableFeatures.push_back(features::kInstalledApp.name);
+    parsedCommandLine.AppendSwitchASCII(switches::kDisableBlinkFeatures, "WebOTP");
+    disableFeatures.push_back(features::kWebGPUService.name);
     disableFeatures.push_back(features::kWebOTP.name);
     disableFeatures.push_back(features::kWebPayments.name);
     disableFeatures.push_back(features::kWebUsb.name);
+    disableFeatures.push_back(features::kSanitizeOriginalUrlDuringNavigation.name);
+    parsedCommandLine.AppendSwitchASCII(switches::kDisableBlinkFeatures, "DocumentPictureInPictureAPI");
+#if defined(Q_OS_MACOS)
+    // Skia Graphite is enabled by default on macOS, but we do not yet support Dawn
+    // (or any) Graphite backend. This currently breaks hardware rendering.
+    // TODO: Re-enable once we support Dawn on macOS.
+    disableFeatures.push_back(features::kSkiaGraphite.name);
+#endif
 
     if (useEmbeddedSwitches) {
         // embedded switches are based on the switches for Android, see content/browser/android/content_startup_flags.cc
         enableFeatures.push_back(features::kOverlayScrollbar.name);
-        parsedCommandLine->AppendSwitch(switches::kEnableViewport);
-        parsedCommandLine->AppendSwitch(cc::switches::kDisableCompositedAntialiasing);
+        parsedCommandLine.AppendSwitch(switches::kEnableViewport);
+        parsedCommandLine.AppendSwitch(input::switches::kValidateInputEventStream);
+        parsedCommandLine.AppendSwitch(switches::kDisableCompositedAntialiasing);
     }
 
-#if defined(USE_OZONE)
-    if (!isGbmSupported()) {
-        disableFeatures.push_back(media::kVaapiVideoDecodeLinux.name);
-        parsedCommandLine->AppendSwitch(switches::kDisableGpuMemoryBufferVideoFrames);
+#if BUILDFLAG(IS_OZONE)
+    if (!RhiGpuInfo::instance()->isGbmSupported()) {
+        disableFeatures.push_back(media::kAcceleratedVideoDecodeLinux.name);
+        parsedCommandLine.AppendSwitch(switches::kDisableGpuMemoryBufferVideoFrames);
+    }
+#endif
+
+    // Init GPU switches.
+    parsedCommandLine.AppendSwitch(switches::kInProcessGPU);
+
+    std::string glType = getGLType(parsedCommandLine);
+    // Always set --use-gl.
+    if (!parsedCommandLine.HasSwitch(switches::kUseGL))
+        parsedCommandLine.AppendSwitchASCII(switches::kUseGL, glType);
+
+    if (glType == gl::kGLImplementationDisabledName) {
+        // Always set --disable-gpu to avoid unexpected GL contexts, see QTBUG-128784.
+        if (!parsedCommandLine.HasSwitch(switches::kDisableGpu))
+            parsedCommandLine.AppendSwitch(switches::kDisableGpu);
+    } else {
+        // Warn on custom --use-gl if hardware rendering is disabled.
+        if (!usingSupportedSGBackend())
+            qWarning("--use-gl=%s is set with unsupported SceneGraph Backend. Expect troubles!",
+                     glType.c_str());
+
+        if (parsedCommandLine.HasSwitch(switches::kDisableGpu))
+            qWarning("--use-gl=%s is set with --disable-gpu. Expect troubles!", glType.c_str());
     }
 
+#if BUILDFLAG(IS_OZONE)
+#if QT_CONFIG(opengl)
+    syncDrmRenderNode(&parsedCommandLine);
+#endif
+
+    if ((QQuickWindow::graphicsApi() == QSGRendererInterface::OpenGL
+         || QQuickWindow::graphicsApi() == QSGRendererInterface::Vulkan)
+        && usingSupportedSGBackend()) {
+        const bool disableGpu = parsedCommandLine.HasSwitch(switches::kDisableGpu);
+        const bool usingVulkan = isFeatureEnabled(features::kVulkan.name, parsedCommandLine);
+        if (!disableGpu && !usingVulkan && !RhiGpuInfo::instance()->isGbmSupported()) {
 #if QT_CONFIG(webengine_vulkan)
-    if (QQuickWindow::graphicsApi() == QSGRendererInterface::OpenGL) {
-        // FIXME: We assume that ANGLE is explicitly enabled on Linux.
-        //        Make sure to reimplement fallback if ANGLE becomes the default.
-        bool usingANGLE = false;
-        if (parsedCommandLine->HasSwitch(switches::kUseGL))
-            usingANGLE = (parsedCommandLine->GetSwitchValueASCII(switches::kUseGL)
-                          == gl::kGLImplementationANGLEName);
-        if (usingANGLE && !isGbmSupported()) {
-            qWarning("Disable ANGLE because GBM is not supported with the current configuration. "
-                     "Fallback to Vulkan rendering in Chromium.");
-            parsedCommandLine->RemoveSwitch(switches::kUseANGLE);
-            parsedCommandLine->RemoveSwitch(switches::kUseGL);
-            parsedCommandLine->AppendSwitchASCII(switches::kUseGL,
-                                                 gl::kGLImplementationDesktopName);
-            parsedCommandLine->AppendSwitchASCII(switches::kUseVulkan,
-                                                 switches::kVulkanImplementationNameNative);
-            enableFeatures.push_back(features::kVulkan.name);
+            if (RhiGpuInfo::isVulkanSupported()) {
+                qWarning("GBM is not supported with the current configuration. "
+                         "Fallback to Vulkan rendering in Chromium.");
+                parsedCommandLine.AppendSwitchASCII(switches::kUseVulkan,
+                                                    switches::kVulkanImplementationNameNative);
+                enableFeatures.push_back(features::kVulkan.name);
+            } else
+#endif
+            {
+                qWarning("GBM is not supported with the current configuration and Vulkan is not "
+                         "available. Fallback to software rendering.");
+                parsedCommandLine.AppendSwitch(switches::kDisableGpu);
+            }
         }
     }
-
+#if QT_CONFIG(webengine_vulkan)
     if (QQuickWindow::graphicsApi() == QSGRendererInterface::Vulkan && usingSupportedSGBackend()) {
-        enableFeatures.push_back(features::kVulkan.name);
-        parsedCommandLine->AppendSwitchASCII(switches::kUseVulkan,
-                                             switches::kVulkanImplementationNameNative);
         const char deviceExtensionsVar[] = "QT_VULKAN_DEVICE_EXTENSIONS";
         QByteArrayList requiredDeviceExtensions = { "VK_KHR_external_memory_fd",
                                                     "VK_EXT_external_memory_dma_buf",
@@ -1014,14 +828,14 @@ WebEngineContext::WebEngineContext()
         }
     }
 #endif // QT_CONFIG(webengine_vulkan)
-#endif // defined(USE_OZONE)
+#endif // BUILDFLAG(IS_OZONE)
 
 #if defined(Q_OS_WIN)
     if (QQuickWindow::graphicsApi() == QSGRendererInterface::Direct3D11
         || QQuickWindow::graphicsApi() == QSGRendererInterface::Vulkan) {
-        const QString luid = GPUInfo::instance()->getAdapterLuid();
+        const QString luid = RhiGpuInfo::instance()->getAdapterLuid();
         if (!luid.isEmpty())
-            parsedCommandLine->AppendSwitchASCII(switches::kUseAdapterLuid, luid.toStdString());
+            parsedCommandLine.AppendSwitchASCII(switches::kUseAdapterLuid, luid.toStdString());
     }
 #endif
     // We need the FieldTrialList to make sure Chromium features are provided to child processes
@@ -1031,57 +845,11 @@ WebEngineContext::WebEngineContext()
 
     initializeFeatureList(parsedCommandLine, enableFeatures, disableFeatures);
 
-#if QT_CONFIG(opengl) && (defined(USE_OZONE) || defined(Q_OS_WIN))
-    GLContextHelper::initialize();
-#endif
+    logContext(parsedCommandLine);
 
-    // If user requested GL support instead of using Skia rendering to
-    // bitmaps, use software rendering via software OpenGL. This might be less
-    // performant, but at least provides WebGL support.
-    // TODO(miklocek), check if this still works with latest chromium
-    const bool disableGpu = parsedCommandLine->HasSwitch(switches::kDisableGpu);
-    std::string glType;
-    if (parsedCommandLine->HasSwitch(switches::kUseGL))
-        glType = parsedCommandLine->GetSwitchValueASCII(switches::kUseGL);
-    else {
-        glType = getGLType(enableGLSoftwareRendering, disableGpu);
-        parsedCommandLine->AppendSwitchASCII(switches::kUseGL, glType);
-    }
-
-    parsedCommandLine->AppendSwitch(switches::kInProcessGPU);
-
-    if (glType != gl::kGLImplementationDisabledName) {
-        if (enableGLSoftwareRendering) {
-            parsedCommandLine->AppendSwitch(switches::kDisableGpuRasterization);
-            parsedCommandLine->AppendSwitch(switches::kIgnoreGpuBlocklist);
-        }
-#if QT_CONFIG(opengl)
-        if (glType != gl::kGLImplementationANGLEName) {
-            QOpenGLContext *shareContext = QOpenGLContext::globalShareContext();
-            Q_ASSERT(shareContext);
-            const QSurfaceFormat sharedFormat = shareContext->format();
-            if (sharedFormat.profile() == QSurfaceFormat::CompatibilityProfile)
-                parsedCommandLine->AppendSwitch(switches::kCreateDefaultGLContext);
-#if defined(Q_OS_WIN)
-            // This switch is used in Chromium's gl_context_wgl.cc file to determine whether to create
-            // an OpenGL Core Profile context. If the switch is not set, it would always try to create a
-            // Core Profile context, even if Qt uses a legacy profile, which causes
-            // "Could not share GL contexts" warnings, because it's not possible to share between Core and
-            // legacy profiles. See GLContextWGL::Initialize().
-            if (sharedFormat.renderableType() == QSurfaceFormat::OpenGL
-                && sharedFormat.profile() != QSurfaceFormat::CoreProfile) {
-                gl::GlWorkarounds workarounds = gl::GetGlWorkarounds();
-                workarounds.disable_es3gl_context = true;
-                gl::SetGlWorkarounds(workarounds);
-            }
-#endif
-        }
-#endif //QT_CONFIG(opengl)
-    } else if (!disableGpu) {
-        parsedCommandLine->AppendSwitch(switches::kDisableGpu);
-    }
-
-    logContext(glType, parsedCommandLine);
+    // Early error on unsupported --use-gl settings.
+    if (!isGLTypeSupported(glType, isFeatureEnabled(features::kVulkan.name, parsedCommandLine)))
+        qFatal("--use-gl=%s is not supported with the current configuration.", glType.c_str());
 
     registerMainThreadFactories();
 
@@ -1095,6 +863,7 @@ WebEngineContext::WebEngineContext()
         contentMainParams.sandbox_info = &sandbox_info;
     }
 #endif
+    m_contentRunner = content::ContentMainRunner::Create();
     m_contentRunner->Initialize(std::move(contentMainParams));
 
     mojo::core::Configuration mojoConfiguration;
@@ -1102,19 +871,29 @@ WebEngineContext::WebEngineContext()
     mojo::core::Init(mojoConfiguration);
 
     // This block mirrors ContentMainRunnerImpl::RunBrowser():
+
+    m_browserMemoryConsumerRegistry =
+            std::make_unique<base::ScopedMemoryConsumerRegistry<content::BrowserMemoryConsumerRegistry>>();
     m_mainDelegate->PreBrowserMain();
     base::MessagePump::OverrideMessagePumpForUIFactory(messagePumpFactory);
     content::BrowserTaskExecutor::Create();
+    auto* provider = m_mainDelegate->CreateVariationsIdsProvider();
+    if (!provider) {
+        variations::VariationsIdsProvider::Create(
+                variations::VariationsIdsProvider::Mode::kUseSignedInState);
+    }
     m_mainDelegate->PostEarlyInitialization({});
     content::StartBrowserThreadPool();
-    content::BrowserTaskExecutor::PostFeatureListSetup();
-    tracing::InitTracingPostThreadPoolStartAndFeatureList(false);
-    base::PowerMonitor::Initialize(std::make_unique<base::PowerMonitorDeviceSource>());
+    tracing::InitTracingPostFeatureList(/*enable_consumer=*/true, /*will_trace_thread_restart=*/false);
+    tracing::PerfettoTracedProcess::Get().SetAllowSystemTracingConsumerCallback(
+            base::BindRepeating(&ShouldAllowSystemTracingConsumer));
+    base::PowerMonitor::GetInstance()->Initialize(MakePowerMonitorDeviceSource());
     content::ProcessVisibilityTracker::GetInstance();
     m_discardableSharedMemoryManager = std::make_unique<discardable_memory::DiscardableSharedMemoryManager>();
 
     m_mojoIpcSupport = std::make_unique<content::MojoIpcSupport>(content::BrowserTaskExecutor::CreateIOThread());
     download::SetIOTaskRunner(m_mojoIpcSupport->io_thread()->task_runner());
+    content::InitializeBrowserMemoryInstrumentationClient();
     std::unique_ptr<content::StartupData> startupData = m_mojoIpcSupport->CreateBrowserStartupData();
 
     // Once the MessageLoop has been created, attach a top-level RunLoop.
@@ -1123,6 +902,7 @@ WebEngineContext::WebEngineContext()
 
     content::MainFunctionParams mainParams(base::CommandLine::ForCurrentProcess());
     mainParams.startup_data = std::move(startupData);
+    m_browserRunner = content::BrowserMainRunner::Create();
     m_browserRunner->Initialize(std::move(mainParams));
 
     m_devtoolsServer.reset(new DevToolsServerQt());
@@ -1137,16 +917,6 @@ WebEngineContext::WebEngineContext()
 
 #if defined(Q_OS_LINUX)
     media::AudioManager::SetGlobalAppName(QCoreApplication::applicationName().toStdString());
-#endif
-
-#if QT_CONFIG(webengine_pepper_plugins)
-    // Creating pepper plugins from the page (which calls PluginService::GetPluginInfoArray)
-    // might fail unless the page queried the list of available plugins at least once
-    // (which ends up calling PluginService::GetPlugins). Since the plugins list can only
-    // be created from the FILE thread, and that GetPluginInfoArray is synchronous, it
-    // can't loads plugins synchronously from the IO thread to serve the render process' request
-    // and we need to make sure that it happened beforehand.
-    content::PluginService::GetInstance()->GetPlugins(base::BindOnce(&dummyGetPluginCallback));
 #endif
 
 #if QT_CONFIG(webengine_printing_and_pdf)
@@ -1167,8 +937,7 @@ printing::PrintJobManager* WebEngineContext::getPrintJobManager()
 }
 #endif
 
-base::CommandLine *WebEngineContext::initCommandLine(bool &useEmbeddedSwitches,
-                                                     bool &enableGLSoftwareRendering)
+base::CommandLine *WebEngineContext::initCommandLine(bool *useEmbeddedSwitches)
 {
     if (!base::CommandLine::CreateEmpty())
         qFatal("base::CommandLine has been initialized unexpectedly.");
@@ -1179,7 +948,7 @@ base::CommandLine *WebEngineContext::initCommandLine(bool &useEmbeddedSwitches,
                "base::CommandLine cannot be properly initialized.");
     }
 
-    base::CommandLine *parsedCommandLine = base::CommandLine::ForCurrentProcess();
+    base::CommandLine *commandLine = base::CommandLine::ForCurrentProcess();
     int index = appArgs.indexOf(QRegularExpression(u"--webEngineArgs"_s,
                                                    QRegularExpression::CaseInsensitiveOption));
     if (qEnvironmentVariableIsSet(kChromiumFlagsEnv)) {
@@ -1195,11 +964,10 @@ base::CommandLine *WebEngineContext::initCommandLine(bool &useEmbeddedSwitches,
         }
     }
 #if defined(QTWEBENGINE_EMBEDDED_SWITCHES)
-    useEmbeddedSwitches = !appArgs.contains("--disable-embedded-switches"_L1);
+    *useEmbeddedSwitches = !appArgs.contains("--disable-embedded-switches"_L1);
 #else
-    useEmbeddedSwitches = appArgs.contains("--enable-embedded-switches"_L1);
+    *useEmbeddedSwitches = appArgs.contains("--enable-embedded-switches"_L1);
 #endif
-    enableGLSoftwareRendering = appArgs.removeAll("--enable-webgl-software-rendering"_L1);
     appArgs.removeAll("--disable-embedded-switches"_L1);
     appArgs.removeAll("--enable-embedded-switches"_L1);
 
@@ -1228,55 +996,15 @@ base::CommandLine *WebEngineContext::initCommandLine(bool &useEmbeddedSwitches,
     for (int i = 0; i < appArgs.size(); ++i)
         argv[i] = appArgs[i].toStdString();
 #endif
-    parsedCommandLine->InitFromArgv(argv);
+    commandLine->InitFromArgv(argv);
 
-    return parsedCommandLine;
+    return commandLine;
 }
 
 bool WebEngineContext::closingDown()
 {
     return m_closingDown;
 }
-
-#if defined(USE_OZONE)
-bool WebEngineContext::isGbmSupported()
-{
-    static bool supported = []() {
-        const static char kForceGbmEnv[] = "QTWEBENGINE_FORCE_USE_GBM";
-        if (Q_UNLIKELY(qEnvironmentVariableIsSet(kForceGbmEnv))) {
-            qWarning("%s environment variable is set and it is for debugging purposes only.",
-                     kForceGbmEnv);
-            bool ok;
-            int forceGbm = qEnvironmentVariableIntValue(kForceGbmEnv, &ok);
-            if (ok) {
-                qWarning("GBM support is force %s.", forceGbm != 0 ? "enabled" : "disabled");
-                return (forceGbm != 0);
-            }
-
-            qWarning("Ignoring invalid value of %s and do not force GBM. "
-                     "Use 0 to force disable or 1 to force enable.",
-                     kForceGbmEnv);
-        }
-
-        if (GPUInfo::instance()->vendor() == GPUInfo::Nvidia) {
-            // FIXME: This disables GBM for Nvidia. Remove this when Nvidia fixes its GBM support.
-            //
-            // "Buffer allocation and submission to DRM KMS using gbm is not currently supported."
-            // See: https://download.nvidia.com/XFree86/Linux-x86_64/570.86.16/README/kms.html"
-            //
-            // Chromium uses GBM to allocate scanout buffers. Scanout requires DRM KMS. If KMS is
-            // enabled, gbm_device and gbm_buffer are created without any issues but rendering to
-            // the buffer will malfunction. It is not known how to detect this problem before
-            // rendering so we just disable GBM for Nvidia.
-            return false;
-        }
-
-        return true;
-    }();
-
-    return supported;
-}
-#endif
 
 void WebEngineContext::registerMainThreadFactories()
 {
@@ -1305,7 +1033,7 @@ const char *qWebEngineChromiumVersion() noexcept
 
 const char *qWebEngineChromiumSecurityPatchVersion() noexcept
 {
-    return "141.0.7390.65"; // FIXME: Remember to update
+    return STRINGIFY_EXPANDED(CHROMIUM_SECURITY_PATCH_VERSION);
 }
 
 QT_END_NAMESPACE

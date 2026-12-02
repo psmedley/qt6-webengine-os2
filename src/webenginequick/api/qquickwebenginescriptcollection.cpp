@@ -1,5 +1,6 @@
 // Copyright (C) 2020 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "qquickwebenginescriptcollection_p.h"
 #include <QtWebEngineCore/qwebenginescriptcollection.h>
@@ -138,8 +139,8 @@ void QQuickWebEngineScriptCollection::clear()
     \qmlproperty list<webEngineScript> WebEngineScriptCollection::collection
     \since QtWebEngine 6.2
 
-    This property holds a JavaScript array of user script objects. The array can
-    take webEngineScript basic type or a JavaScript dictionary as values.
+    This property holds a QML list of user webEngineScript values. The list can
+    take webEngineScript value type or a JavaScript dictionary as values.
 */
 QList<QWebEngineScript> QQuickWebEngineScriptCollection::collection() const
 {

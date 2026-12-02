@@ -4,8 +4,11 @@
 
 #include "third_party/blink/renderer/modules/direct_sockets/udp_socket.h"
 
+#include <algorithm>
+#include <optional>
+
 #include "base/metrics/histogram_functions.h"
-#include "base/ranges/algorithm.h"
+#include "base/notreached.h"
 #include "net/base/net_errors.h"
 #include "third_party/blink/public/mojom/direct_sockets/direct_sockets.mojom-blink.h"
 #include "third_party/blink/public/platform/task_type.h"
@@ -13,9 +16,12 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_socket_dns_query_type.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_udp_socket_open_info.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_udp_socket_options.h"
+#include "third_party/blink/renderer/core/core_probes_inl.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
+#include "third_party/blink/renderer/core/inspector/protocol/network.h"
 #include "third_party/blink/renderer/core/streams/readable_stream.h"
 #include "third_party/blink/renderer/core/streams/writable_stream.h"
+#include "third_party/blink/renderer/modules/direct_sockets/socket.h"
 #include "third_party/blink/renderer/modules/direct_sockets/stream_wrapper.h"
 #include "third_party/blink/renderer/modules/direct_sockets/udp_readable_stream_wrapper.h"
 #include "third_party/blink/renderer/modules/direct_sockets/udp_writable_stream_wrapper.h"
@@ -47,10 +53,10 @@ bool CheckSendReceiveBufferSize(const UDPSocketOptions* options,
   return true;
 }
 
-absl::optional<network::mojom::blink::RestrictedUDPSocketMode>
+std::optional<network::mojom::blink::RestrictedUDPSocketMode>
 InferUDPSocketMode(const UDPSocketOptions* options,
                    ExceptionState& exception_state) {
-  absl::optional<network::mojom::blink::RestrictedUDPSocketMode> mode;
+  std::optional<network::mojom::blink::RestrictedUDPSocketMode> mode;
   if (options->hasRemoteAddress() && options->hasRemotePort()) {
     mode = network::mojom::RestrictedUDPSocketMode::CONNECTED;
   } else if (options->hasRemoteAddress() || options->hasRemotePort()) {
@@ -177,6 +183,37 @@ mojom::blink::DirectBoundUDPSocketOptionsPtr CreateBoundUDPSocketOptions(
   return socket_options;
 }
 
+std::unique_ptr<protocol::Network::DirectUDPSocketOptions> MapProbeUDPOptions(
+    const UDPSocketOptions* options) {
+  auto probe_options_builder =
+      protocol::Network::DirectUDPSocketOptions::create();
+
+  if (options->hasRemoteAddress()) {
+    probe_options_builder.setRemoteAddr(options->remoteAddress());
+  }
+  if (options->hasRemotePort()) {
+    probe_options_builder.setRemotePort(options->remotePort());
+  }
+  if (options->hasLocalAddress()) {
+    probe_options_builder.setLocalAddr(options->localAddress());
+  }
+  if (options->hasLocalPort()) {
+    probe_options_builder.setLocalPort(options->localPort());
+  }
+  if (options->hasDnsQueryType()) {
+    probe_options_builder.setDnsQueryType(
+        Socket::MapProbeDnsQueryType(options->dnsQueryType()));
+  }
+  if (options->hasSendBufferSize()) {
+    probe_options_builder.setSendBufferSize(options->sendBufferSize());
+  }
+  if (options->hasReceiveBufferSize()) {
+    probe_options_builder.setReceiveBufferSize(options->receiveBufferSize());
+  }
+
+  return probe_options_builder.build();
+}
+
 }  // namespace
 
 // static
@@ -198,15 +235,24 @@ UDPSocket::UDPSocket(ScriptState* script_state)
     : Socket(script_state),
       ActiveScriptWrappable<UDPSocket>({}),
       udp_socket_(
-          MakeGarbageCollected<UDPSocketMojoRemote>(GetExecutionContext())) {}
+          MakeGarbageCollected<UDPSocketMojoRemote>(GetExecutionContext())),
+      opened_(MakeGarbageCollected<
+              ScriptPromiseProperty<UDPSocketOpenInfo, DOMException>>(
+          GetExecutionContext())) {}
 
 UDPSocket::~UDPSocket() = default;
 
-ScriptPromise UDPSocket::close(ScriptState*, ExceptionState& exception_state) {
+ScriptPromise<UDPSocketOpenInfo> UDPSocket::opened(
+    ScriptState* script_state) const {
+  return opened_->Promise(script_state->World());
+}
+
+ScriptPromise<IDLUndefined> UDPSocket::close(ScriptState*,
+                                             ExceptionState& exception_state) {
   if (GetState() == State::kOpening) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                       "Socket is not properly initialized.");
-    return ScriptPromise();
+    return EmptyPromise();
   }
 
   auto* script_state = GetScriptState();
@@ -218,20 +264,20 @@ ScriptPromise UDPSocket::close(ScriptState*, ExceptionState& exception_state) {
       writable_stream_wrapper_->Locked()) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                       "Close called on locked streams.");
-    return ScriptPromise();
+    return EmptyPromise();
   }
 
   auto* reason = MakeGarbageCollected<DOMException>(
       DOMExceptionCode::kAbortError, "Stream closed.");
 
   auto readable_cancel = readable_stream_wrapper_->Readable()->cancel(
-      script_state, ScriptValue::From(script_state, reason), exception_state);
-  DCHECK(!exception_state.HadException()) << exception_state.Message();
+      script_state, ScriptValue::From(script_state, reason),
+      ASSERT_NO_EXCEPTION);
   readable_cancel.MarkAsHandled();
 
   auto writable_abort = writable_stream_wrapper_->Writable()->abort(
-      script_state, ScriptValue::From(script_state, reason), exception_state);
-  DCHECK(!exception_state.HadException()) << exception_state.Message();
+      script_state, ScriptValue::From(script_state, reason),
+      ASSERT_NO_EXCEPTION);
   writable_abort.MarkAsHandled();
 
   return closed(script_state);
@@ -260,7 +306,7 @@ bool UDPSocket::Open(const UDPSocketOptions* options,
           std::move(socket_listener_remote),
           WTF::BindOnce(&UDPSocket::OnConnectedUDPSocketOpened,
                         WrapPersistent(this), std::move(socket_listener)));
-      return true;
+      break;
     }
     case network::mojom::blink::RestrictedUDPSocketMode::BOUND: {
       auto bound_options =
@@ -273,9 +319,16 @@ bool UDPSocket::Open(const UDPSocketOptions* options,
           std::move(socket_listener_remote),
           WTF::BindOnce(&UDPSocket::OnBoundUDPSocketOpened,
                         WrapPersistent(this), std::move(socket_listener)));
-      return true;
+
+      break;
     }
   }
+  std::unique_ptr<protocol::Network::DirectUDPSocketOptions> proble_options =
+      MapProbeUDPOptions(options);
+  probe::DirectUDPSocketCreated(GetExecutionContext(), inspector_id_,
+                                *proble_options);
+
+  return true;
 }
 
 void UDPSocket::FinishOpen(
@@ -283,34 +336,45 @@ void UDPSocket::FinishOpen(
     mojo::PendingReceiver<network::mojom::blink::UDPSocketListener>
         socket_listener,
     int32_t result,
-    const absl::optional<net::IPEndPoint>& local_addr,
-    const absl::optional<net::IPEndPoint>& peer_addr) {
+    const std::optional<net::IPEndPoint>& local_addr,
+    const std::optional<net::IPEndPoint>& peer_addr) {
   if (result == net::OK) {
     readable_stream_wrapper_ = MakeGarbageCollected<UDPReadableStreamWrapper>(
         GetScriptState(),
         WTF::BindOnce(&UDPSocket::OnStreamClosed, WrapWeakPersistent(this)),
-        udp_socket_, std::move(socket_listener));
+        udp_socket_, std::move(socket_listener), inspector_id_);
     writable_stream_wrapper_ = MakeGarbageCollected<UDPWritableStreamWrapper>(
         GetScriptState(),
         WTF::BindOnce(&UDPSocket::OnStreamClosed, WrapWeakPersistent(this)),
-        udp_socket_, mode);
+        udp_socket_, mode, inspector_id_);
 
     auto* open_info = UDPSocketOpenInfo::Create();
 
     open_info->setReadable(readable_stream_wrapper_->Readable());
     open_info->setWritable(writable_stream_wrapper_->Writable());
 
+    std::optional<String> opt_remote_address;
+    std::optional<uint16_t> opt_remote_port;
+
     if (peer_addr) {
-      open_info->setRemoteAddress(String{peer_addr->ToStringWithoutPort()});
+      opt_remote_address = String{peer_addr->ToStringWithoutPort()};
+      opt_remote_port = peer_addr->port();
+
+      open_info->setRemoteAddress(*opt_remote_address);
       open_info->setRemotePort(peer_addr->port());
     }
 
-    open_info->setLocalAddress(String{local_addr->ToStringWithoutPort()});
+    auto local_address = String{local_addr->ToStringWithoutPort()};
+    open_info->setLocalAddress(local_address);
     open_info->setLocalPort(local_addr->port());
 
-    GetOpenedPromiseResolver()->Resolve(open_info);
+    opened_->Resolve(open_info);
 
     SetState(State::kOpen);
+
+    probe::DirectUDPSocketOpened(
+        GetExecutionContext(), inspector_id_, local_address, local_addr->port(),
+        std::move(opt_remote_address), std::move(opt_remote_port));
   } else {
     FailOpenWith(result);
     SetState(State::kAborted);
@@ -323,8 +387,8 @@ void UDPSocket::OnConnectedUDPSocketOpened(
     mojo::PendingReceiver<network::mojom::blink::UDPSocketListener>
         socket_listener,
     int32_t result,
-    const absl::optional<net::IPEndPoint>& local_addr,
-    const absl::optional<net::IPEndPoint>& peer_addr) {
+    const std::optional<net::IPEndPoint>& local_addr,
+    const std::optional<net::IPEndPoint>& peer_addr) {
   FinishOpen(network::mojom::RestrictedUDPSocketMode::CONNECTED,
              std::move(socket_listener), result, local_addr, peer_addr);
 }
@@ -333,10 +397,10 @@ void UDPSocket::OnBoundUDPSocketOpened(
     mojo::PendingReceiver<network::mojom::blink::UDPSocketListener>
         socket_listener,
     int32_t result,
-    const absl::optional<net::IPEndPoint>& local_addr) {
+    const std::optional<net::IPEndPoint>& local_addr) {
   FinishOpen(network::mojom::RestrictedUDPSocketMode::BOUND,
              std::move(socket_listener), result, local_addr,
-             /*peer_addr=*/absl::nullopt);
+             /*peer_addr=*/std::nullopt);
 }
 
 void UDPSocket::FailOpenWith(int32_t error) {
@@ -344,9 +408,13 @@ void UDPSocket::FailOpenWith(int32_t error) {
   base::UmaHistogramSparse(kUDPNetworkFailuresHistogramName, -error);
   ReleaseResources();
 
+  ScriptState::Scope scope(GetScriptState());
   auto* exception = CreateDOMExceptionFromNetErrorCode(error);
-  GetOpenedPromiseResolver()->Reject(exception);
-  GetClosedPromiseResolver()->Reject(exception);
+  opened_->Reject(exception);
+  GetClosedProperty().Reject(ScriptValue(GetScriptState()->GetIsolate(),
+                                         exception->ToV8(GetScriptState())));
+
+  abort_net_error_ = error;
 }
 
 mojo::PendingReceiver<network::mojom::blink::RestrictedUDPSocket>
@@ -370,9 +438,25 @@ void UDPSocket::ContextDestroyed() {
   ReleaseResources();
 }
 
+void UDPSocket::SetState(State state) {
+  Socket::SetState(state);
+  switch (state) {
+    case Socket::State::kOpening:
+    case Socket::State::kOpen:
+      break;
+    case Socket::State::kClosed:
+      probe::DirectUDPSocketClosed(GetExecutionContext(), inspector_id_);
+      break;
+    case Socket::State::kAborted:
+      probe::DirectUDPSocketAborted(GetExecutionContext(), inspector_id_,
+                                    abort_net_error_);
+      break;
+  }
+}
+
 void UDPSocket::Trace(Visitor* visitor) const {
   visitor->Trace(udp_socket_);
-
+  visitor->Trace(opened_);
   visitor->Trace(readable_stream_wrapper_);
   visitor->Trace(writable_stream_wrapper_);
   visitor->Trace(stream_error_);
@@ -400,12 +484,13 @@ void UDPSocket::ReleaseResources() {
   udp_socket_->Close();
 }
 
-void UDPSocket::OnStreamClosed(v8::Local<v8::Value> exception) {
+void UDPSocket::OnStreamClosed(v8::Local<v8::Value> exception, int net_error) {
   DCHECK_EQ(GetState(), State::kOpen);
   DCHECK_LE(streams_closed_count_, 1);
 
   if (stream_error_.IsEmpty() && !exception.IsEmpty()) {
     stream_error_.Reset(GetScriptState()->GetIsolate(), exception);
+    abort_net_error_ = net_error;
   }
 
   if (++streams_closed_count_ == 2) {
@@ -419,12 +504,12 @@ void UDPSocket::OnBothStreamsClosed() {
   // If neither stream was errored, resolves |closed|.
   if (!stream_error_.IsEmpty()) {
     auto* isolate = GetScriptState()->GetIsolate();
-    GetClosedPromiseResolver()->Reject(
+    GetClosedProperty().Reject(
         ScriptValue(isolate, stream_error_.Get(isolate)));
     SetState(State::kAborted);
     stream_error_.Reset();
   } else {
-    GetClosedPromiseResolver()->Resolve();
+    GetClosedProperty().ResolveWithUndefined();
     SetState(State::kClosed);
   }
   ReleaseResources();

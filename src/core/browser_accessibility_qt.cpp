@@ -1,5 +1,6 @@
 // Copyright (C) 2022 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 // Copyright (c) 2012 The Chromium Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -11,32 +12,33 @@
 #include "type_conversion.h"
 
 #if QT_CONFIG(accessibility)
-#include "content/browser/accessibility/browser_accessibility.h"
 #include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/accessibility/platform/browser_accessibility.h"
 
 #include <QtGui/qaccessible.h>
+#include <QWebEngineSettings>
 
 namespace QtWebEngineCore {
 class BrowserAccessibilityInterface;
 
-class BrowserAccessibilityQt
-    : public content::BrowserAccessibility
+class BrowserAccessibilityQt : public ui::BrowserAccessibility
 {
 public:
-    BrowserAccessibilityQt(content::BrowserAccessibilityManager *manager, ui::AXNode *node);
+    BrowserAccessibilityQt(ui::BrowserAccessibilityManager *manager, ui::AXNode *node);
     ~BrowserAccessibilityQt();
 
 #if defined(Q_OS_MACOS)
     // Mac-specific overrides to account for extra nodes
     size_t PlatformChildCount() const override;
-    content::BrowserAccessibility *PlatformGetChild(size_t child_index) const override;
-    content::BrowserAccessibility *PlatformGetFirstChild() const override;
-    content::BrowserAccessibility *PlatformGetLastChild() const override;
-    content::BrowserAccessibility *PlatformGetNextSibling() const override;
-    content::BrowserAccessibility *PlatformGetPreviousSibling() const override;
+    ui::BrowserAccessibility *PlatformGetChild(size_t child_index) const override;
+    ui::BrowserAccessibility *PlatformGetFirstChild() const override;
+    ui::BrowserAccessibility *PlatformGetLastChild() const override;
+    ui::BrowserAccessibility *PlatformGetNextSibling() const override;
+    ui::BrowserAccessibility *PlatformGetPreviousSibling() const override;
 #endif
 
     bool isReady() const;
+    bool CanFireEvents() const override;
 
     QtWebEngineCore::BrowserAccessibilityInterface *interface = nullptr;
 };
@@ -137,17 +139,17 @@ public:
     void modelChange(QAccessibleTableModelChangeEvent *event) override;
 
 private:
-    content::BrowserAccessibility *findTable() const;
+    ui::BrowserAccessibility *findTable() const;
 
     QObject *m_object = nullptr;
     QAccessible::Id m_id = 0;
     BrowserAccessibilityQt *q;
+    QWebEngineSettings *m_settings = nullptr;
 };
 
-BrowserAccessibilityQt::BrowserAccessibilityQt(content::BrowserAccessibilityManager *manager,
+BrowserAccessibilityQt::BrowserAccessibilityQt(ui::BrowserAccessibilityManager *manager,
                                                ui::AXNode *node)
-    : content::BrowserAccessibility(manager, node)
-    , interface(new BrowserAccessibilityInterface(this))
+    : ui::BrowserAccessibility(manager, node), interface(new BrowserAccessibilityInterface(this))
 {
 }
 
@@ -162,6 +164,13 @@ bool BrowserAccessibilityQt::isReady() const
     // FIXME: This is just a workaround, remove this when the commented out assert in
     //        BrowserAccessibilityManager::GetFromID(int32_t id) gets fixed.
     return manager()->GetFromID(node()->id()) != nullptr;
+}
+
+bool BrowserAccessibilityQt::CanFireEvents() const
+{
+    if (!node() || !interface || !isReady())
+        return false;
+    return BrowserAccessibility::CanFireEvents();
 }
 
 #if defined(Q_OS_MACOS)
@@ -183,7 +192,7 @@ size_t BrowserAccessibilityQt::PlatformChildCount() const
     return child_count + extra_mac_nodes->size();
 }
 
-content::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetChild(size_t child_index) const
+ui::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetChild(size_t child_index) const
 {
     if (child_index < BrowserAccessibility::PlatformChildCount())
         return BrowserAccessibility::PlatformGetChild(child_index);
@@ -206,12 +215,12 @@ content::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetChild(size_t c
     return nullptr;
 }
 
-content::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetFirstChild() const
+ui::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetFirstChild() const
 {
     return PlatformGetChild(0);
 }
 
-content::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetLastChild() const
+ui::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetLastChild() const
 {
     const std::vector<raw_ptr<ui::AXNode, VectorExperimental>>* extra_mac_nodes =
       node()->GetExtraMacNodes();
@@ -220,7 +229,7 @@ content::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetLastChild() co
     return BrowserAccessibility::PlatformGetLastChild();
 }
 
-content::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetNextSibling() const
+ui::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetNextSibling() const
 {
     BrowserAccessibility* parent = PlatformGetParent();
     if (parent) {
@@ -236,7 +245,7 @@ content::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetNextSibling() 
     return BrowserAccessibility::PlatformGetNextSibling();
 }
 
-content::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetPreviousSibling() const
+ui::BrowserAccessibility* BrowserAccessibilityQt::PlatformGetPreviousSibling() const
 {
     BrowserAccessibility* parent = PlatformGetParent();
     if (parent) {
@@ -264,11 +273,14 @@ BrowserAccessibilityInterface::BrowserAccessibilityInterface(BrowserAccessibilit
             m_object->setObjectName(name);
     }
 
+    m_settings = static_cast<ui::BrowserAccessibilityManagerQt *>(q->manager())->webEngineSettings();
     m_id = QAccessible::registerAccessibleInterface(this);
 }
 
 BrowserAccessibilityInterface::~BrowserAccessibilityInterface()
 {
+    if (m_object)
+        m_object->deleteLater();
     q->interface = nullptr;
 }
 
@@ -282,7 +294,7 @@ bool BrowserAccessibilityInterface::isValid() const
     if (!q->isReady())
         return false;
 
-    auto managerQt = static_cast<content::BrowserAccessibilityManagerQt *>(q->manager());
+    auto managerQt = static_cast<ui::BrowserAccessibilityManagerQt *>(q->manager());
     return managerQt && managerQt->isValid();
 }
 
@@ -345,15 +357,15 @@ void *BrowserAccessibilityInterface::interface_cast(QAccessible::InterfaceType t
 
 QAccessibleInterface *BrowserAccessibilityInterface::parent() const
 {
-    content::BrowserAccessibility *chromiumParent = q->PlatformGetParent();
+    ui::BrowserAccessibility *chromiumParent = q->PlatformGetParent();
     if (chromiumParent)
         return toQAccessibleInterface(chromiumParent);
-    return static_cast<content::BrowserAccessibilityManagerQt*>(q->manager())->rootParentAccessible();
+    return static_cast<ui::BrowserAccessibilityManagerQt *>(q->manager())->rootParentAccessible();
 }
 
 QAccessibleInterface *BrowserAccessibilityInterface::child(int index) const
 {
-    content::BrowserAccessibility *chromiumChild = q->PlatformGetChild(index);
+    ui::BrowserAccessibility *chromiumChild = q->PlatformGetChild(index);
     return chromiumChild ? toQAccessibleInterface(chromiumChild) : nullptr;
 }
 
@@ -397,6 +409,15 @@ QString BrowserAccessibilityInterface::text(QAccessible::Text t) const
         return toQt(q->GetStringAttribute(ax::mojom::StringAttribute::kValue));
     case QAccessible::Accelerator:
         return toQt(q->GetStringAttribute(ax::mojom::StringAttribute::kKeyShortcuts));
+    case QAccessible::Identifier:
+        if (m_settings && m_settings->testAttribute(QWebEngineSettings::TrimAccessibilityIdentifiers)) {
+            // AXPlatformNodeWin::GetPropertyValueImpl(), case UIA_AutomationIdPropertyId
+            return (q->GetRole() == ax::mojom::Role::kRootWebArea)
+                ? QLatin1StringView("RootWebArea")
+                : toQt(q->node()->GetString16Attribute(ax::mojom::StringAttribute::kHtmlId));
+        } else {
+            break;
+        }
     default:
         break;
     }
@@ -458,7 +479,7 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
     case ax::mojom::Role::kCaption:
         return QAccessible::Heading;
     case ax::mojom::Role::kCaret:
-        return QAccessible::NoRole; // FIXME: https://codereview.chromium.org/2781613003
+        return QAccessible::Caret;
     case ax::mojom::Role::kCell:
         return QAccessible::Cell;
     case ax::mojom::Role::kCheckBox:
@@ -475,7 +496,6 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
         return QAccessible::Cell;  // QAccessible::ColumnHeader causes wrong navigations on macOS
     case ax::mojom::Role::kComboBoxGrouping:
     case ax::mojom::Role::kComboBoxMenuButton:
-    case ax::mojom::Role::kTextFieldWithComboBox:
         return QAccessible::ComboBox;
     case ax::mojom::Role::kComboBoxSelect:
         return QAccessible::PopupMenu;
@@ -495,9 +515,9 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
         return QAccessible::Paragraph;
     case ax::mojom::Role::kDescriptionList:
         return QAccessible::List;
-    case ax::mojom::Role::kDescriptionListDetail:
+    case ax::mojom::Role::kDescriptionListDetailDeprecated:
         return QAccessible::Paragraph;
-    case ax::mojom::Role::kDescriptionListTerm:
+    case ax::mojom::Role::kDescriptionListTermDeprecated:
         return QAccessible::ListItem;
     case ax::mojom::Role::kDetails:
         return QAccessible::Grouping;
@@ -505,7 +525,7 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
         return QAccessible::Pane;
     case ax::mojom::Role::kDialog:
         return QAccessible::Dialog;
-    case ax::mojom::Role::kDirectory:
+    case ax::mojom::Role::kDirectoryDeprecated:
         return QAccessible::List;
     case ax::mojom::Role::kDisclosureTriangle:
     case ax::mojom::Role::kDisclosureTriangleGrouped:
@@ -578,8 +598,6 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
     case ax::mojom::Role::kFooter:
         // CORE-AAM recommends LANDMARK instead of FOOTER.
         return QAccessible::Section;
-    case ax::mojom::Role::kFooterAsNonLandmark:
-        return QAccessible::Section;
     case ax::mojom::Role::kForm:
         return QAccessible::Form;
     case ax::mojom::Role::kGraphicsDocument:
@@ -590,10 +608,11 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
         return QAccessible::Graphic;
     case ax::mojom::Role::kGrid:
         return QAccessible::Table;
+    case ax::mojom::Role::kGridCell:
+        return QAccessible::Cell;
     case ax::mojom::Role::kGroup:
         return QAccessible::Grouping;
     case ax::mojom::Role::kHeader:
-    case ax::mojom::Role::kHeaderAsNonLandmark:
         return QAccessible::Section;
     case ax::mojom::Role::kHeading:
         return QAccessible::Heading;
@@ -716,7 +735,7 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
         return QAccessible::Grouping;
     case ax::mojom::Role::kPopUpButton:
         return QAccessible::ComboBox;
-    case ax::mojom::Role::kPortal:
+    case ax::mojom::Role::kPortalDeprecated:
         return QAccessible::Button;
     case ax::mojom::Role::kPreDeprecated:
         return QAccessible::Section;
@@ -747,6 +766,9 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
     case ax::mojom::Role::kSearchBox:
         return QAccessible::EditableText;
     case ax::mojom::Role::kSection:
+    case ax::mojom::Role::kSectionFooter:
+    case ax::mojom::Role::kSectionHeader:
+    case ax::mojom::Role::kSectionWithoutName:
         return QAccessible::Section;
     case ax::mojom::Role::kSlider:
         return QAccessible::Slider;
@@ -784,6 +806,8 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
         return QAccessible::StaticText;
     case ax::mojom::Role::kTextField:
         return QAccessible::EditableText;
+    case ax::mojom::Role::kTextFieldWithComboBox:
+        return QAccessible::ComboBox;
     case ax::mojom::Role::kTime:
     case ax::mojom::Role::kTimer:
         return QAccessible::Clock;
@@ -917,15 +941,68 @@ QAccessible::State BrowserAccessibilityInterface::state() const
 QStringList BrowserAccessibilityInterface::actionNames() const
 {
     QStringList actions;
-    if (q->HasState(ax::mojom::State::kFocusable))
+
+    // Separate check outside the actions list, since this function also checks the ARIA tree
+    if (q->node()->IsFocusable())
         actions << QAccessibleActionInterface::setFocusAction();
+
+    // Actions that map directly to QAccessible actions
+    auto supportedActions = q->GetSupportedActions();
+    for (auto &action : supportedActions) {
+        switch (action) {
+        case ax::mojom::Action::kShowContextMenu:
+            actions << QAccessibleActionInterface::showMenuAction();
+            break;
+        case ax::mojom::Action::kIncrement:
+            actions << QAccessibleActionInterface::increaseAction();
+            break;
+        case ax::mojom::Action::kDecrement:
+            actions << QAccessibleActionInterface::decreaseAction();
+            break;
+        default:
+            break;
+        }
+    }
+
+    // Role-based action matching. These are all activated by ax:mojom::Action::kDoDefault
+    switch (role()) {
+    case QAccessible::Button: // fall through
+    case QAccessible::Link:
+        actions << QAccessibleActionInterface::pressAction();
+        break;
+    case QAccessible::CheckBox: // fall through
+    case QAccessible::RadioButton:
+        actions << QAccessibleActionInterface::toggleAction();
+        break;
+    default:
+        break;
+    }
+
     return actions;
 }
 
 void BrowserAccessibilityInterface::doAction(const QString &actionName)
 {
-    if (actionName == QAccessibleActionInterface::setFocusAction())
+    if (actionName == QAccessibleActionInterface::setFocusAction()) {
         q->manager()->SetFocus(*q);
+    } else if (actionName == QAccessibleActionInterface::pressAction()
+            || actionName == QAccessibleActionInterface::toggleAction()) {
+        q->manager()->DoDefaultAction(*q);
+    } else {
+        ui::AXActionData actionData;
+        if (actionName == QAccessibleActionInterface::showMenuAction()) {
+            actionData.action = ax::mojom::Action::kShowContextMenu;
+        } else if (actionName == QAccessibleActionInterface::increaseAction()) {
+            actionData.action = ax::mojom::Action::kIncrement;
+        } else if (actionName == QAccessibleActionInterface::decreaseAction()) {
+            actionData.action = ax::mojom::Action::kDecrement;
+        }
+
+        if (actionData.action != ax::mojom::Action::kNone) {
+            actionData.target_node_id = q->node()->id();
+            q->AccessibilityPerformAction(actionData);
+        }
+    }
 }
 
 QStringList
@@ -937,7 +1014,8 @@ BrowserAccessibilityInterface::keyBindingsForAction(const QString & /*actionName
 
 void BrowserAccessibilityInterface::addSelection(int startOffset, int endOffset)
 {
-    q->manager()->SetSelection(content::BrowserAccessibility::AXRange(q->CreatePositionAt(startOffset), q->CreatePositionAt(endOffset)));
+    q->manager()->SetSelection(ui::BrowserAccessibility::AXRange(q->CreatePositionAt(startOffset),
+                                                                 q->CreatePositionAt(endOffset)));
 }
 
 QString BrowserAccessibilityInterface::attributes(int offset, int *startOffset, int *endOffset) const
@@ -995,19 +1073,22 @@ QString BrowserAccessibilityInterface::text(int startOffset, int endOffset) cons
 
 void BrowserAccessibilityInterface::removeSelection(int selectionIndex)
 {
-    q->manager()->SetSelection(content::BrowserAccessibility::AXRange(q->CreatePositionAt(0), q->CreatePositionAt(0)));
+    q->manager()->SetSelection(
+            ui::BrowserAccessibility::AXRange(q->CreatePositionAt(0), q->CreatePositionAt(0)));
 }
 
 void BrowserAccessibilityInterface::setCursorPosition(int position)
 {
-    q->manager()->SetSelection(content::BrowserAccessibility::AXRange(q->CreatePositionAt(position), q->CreatePositionAt(position)));
+    q->manager()->SetSelection(ui::BrowserAccessibility::AXRange(q->CreatePositionAt(position),
+                                                                 q->CreatePositionAt(position)));
 }
 
 void BrowserAccessibilityInterface::setSelection(int selectionIndex, int startOffset, int endOffset)
 {
     if (selectionIndex != 0)
         return;
-    q->manager()->SetSelection(content::BrowserAccessibility::AXRange(q->CreatePositionAt(startOffset), q->CreatePositionAt(endOffset)));
+    q->manager()->SetSelection(ui::BrowserAccessibility::AXRange(q->CreatePositionAt(startOffset),
+                                                                 q->CreatePositionAt(endOffset)));
 }
 
 int BrowserAccessibilityInterface::characterCount() const
@@ -1038,8 +1119,15 @@ QVariant BrowserAccessibilityInterface::currentValue() const
 
 void BrowserAccessibilityInterface::setCurrentValue(const QVariant &value)
 {
-    // not yet implemented anywhere in blink
-    QT_NOT_YET_IMPLEMENTED
+    bool isValid = false;
+    float val = value.toFloat(&isValid);
+    if (isValid) {
+        ui::AXActionData actionData;
+        actionData.action = ax::mojom::Action::kSetValue;
+        actionData.target_node_id = q->node()->id();
+        actionData.value = base::NumberToString(val);
+        q->AccessibilityPerformAction(actionData);
+    }
 }
 
 QVariant BrowserAccessibilityInterface::maximumValue() const
@@ -1078,7 +1166,7 @@ QAccessibleInterface *BrowserAccessibilityInterface::cellAt(int row, int column)
         return nullptr;
 
     auto *node = q->node()->GetTableCellFromCoords(row, column);
-    content::BrowserAccessibility *cell = q->manager()->GetFromAXNode(node);
+    ui::BrowserAccessibility *cell = q->manager()->GetFromAXNode(node);
     if (cell) {
         int extent = 1;
 
@@ -1100,7 +1188,7 @@ QAccessibleInterface *BrowserAccessibilityInterface::cellAt(int row, int column)
             }
         }
 
-        return content::toQAccessibleInterface(cell);
+        return ui::toQAccessibleInterface(cell);
     }
 
     return nullptr;
@@ -1109,7 +1197,7 @@ QAccessibleInterface *BrowserAccessibilityInterface::cellAt(int row, int column)
 QAccessibleInterface *BrowserAccessibilityInterface::caption() const
 {
     auto *caption = q->manager()->GetFromAXNode(q->node()->GetTableCaption());
-    return caption ? content::toQAccessibleInterface(caption) : nullptr;
+    return caption ? ui::toQAccessibleInterface(caption) : nullptr;
 }
 
 QAccessibleInterface *BrowserAccessibilityInterface::summary() const
@@ -1248,16 +1336,16 @@ bool BrowserAccessibilityInterface::isSelected() const
     return false;
 }
 
-content::BrowserAccessibility *BrowserAccessibilityInterface::findTable() const
+ui::BrowserAccessibility *BrowserAccessibilityInterface::findTable() const
 {
     return q->manager()->GetFromAXNode(q->node()->GetTableAncestor());
 }
 
 QAccessibleInterface *BrowserAccessibilityInterface::table() const
 {
-    content::BrowserAccessibility *table = findTable();
+    ui::BrowserAccessibility *table = findTable();
     Q_ASSERT(table);
-    return content::toQAccessibleInterface(table);
+    return ui::toQAccessibleInterface(table);
 }
 
 void BrowserAccessibilityInterface::modelChange(QAccessibleTableModelChangeEvent *)
@@ -1267,7 +1355,7 @@ void BrowserAccessibilityInterface::modelChange(QAccessibleTableModelChangeEvent
 } // namespace QtWebEngineCore
 
 #endif // QT_CONFIG(accessibility)
-namespace content {
+namespace ui {
 
 // static
 std::unique_ptr<BrowserAccessibility> BrowserAccessibility::Create(BrowserAccessibilityManager *man, ui::AXNode *node)
@@ -1293,4 +1381,4 @@ const QAccessibleInterface *toQAccessibleInterface(const BrowserAccessibility *o
 }
 #endif // #if QT_CONFIG(accessibility)
 
-} // namespace content
+} // namespace ui

@@ -23,9 +23,9 @@ ConstraintSpace CreateConstraintSpaceForMathChild(
     const ConstraintSpace& parent_space,
     const LayoutInputNode& child,
     LayoutResultCacheSlot cache_slot,
-    const absl::optional<ConstraintSpace::MathTargetStretchBlockSizes>
+    const std::optional<ConstraintSpace::MathTargetStretchBlockSizes>
         target_stretch_block_sizes,
-    const absl::optional<LayoutUnit> target_stretch_inline_size) {
+    const std::optional<LayoutUnit> target_stretch_inline_size) {
   const ComputedStyle& parent_style = parent_node.Style();
   const ComputedStyle& child_style = child.Style();
   DCHECK(child.CreatesNewFormattingContext());
@@ -136,7 +136,6 @@ bool IsValidMathMLScript(const BlockNode& node) {
       return IsValidMultiscript(node);
     default:
       NOTREACHED();
-      return false;
   }
 }
 
@@ -194,14 +193,16 @@ RadicalVerticalParameters GetRadicalVerticalParameters(
 
 MinMaxSizes GetMinMaxSizesForVerticalStretchyOperator(
     const ComputedStyle& style,
-    UChar character) {
+    UChar character,
+    TextDirection direction) {
   // https://w3c.github.io/mathml-core/#dfn-preferred-inline-size-of-a-glyph-stretched-along-the-block-axis
   const SimpleFontData* font_data = style.GetFont()->PrimaryFont();
   MinMaxSizes sizes;
   if (!font_data)
     return sizes;
 
-  if (auto base_glyph = font_data->GlyphForCharacter(character)) {
+  if (auto base_glyph =
+          font_data->GlyphForMathCharacter(character, direction)) {
     sizes.Encompass(LayoutUnit(font_data->WidthForGlyph(base_glyph)));
 
     const HarfBuzzFace* harfbuzz_face =
@@ -247,7 +248,7 @@ bool IsOperatorWithSpecialShaping(const BlockNode& node) {
   // https://w3c.github.io/mathml-core/#layout-of-operators
   if (auto* element = DynamicTo<MathMLOperatorElement>(node.GetDOMNode())) {
     UChar32 base_code_point = element->GetTokenContent().code_point;
-    if (base_code_point == kNonCharacter ||
+    if (base_code_point == uchar::kNonCharacter ||
         !node.Style().GetFont()->PrimaryFont() ||
         !node.Style().GetFont()->PrimaryFont()->GlyphForCharacter(
             base_code_point)) {
@@ -386,11 +387,11 @@ MathMLOperatorElement* GetCoreOperator(const BlockNode& node) {
 
 }  // namespace
 
-absl::optional<MathMLEmbellishedOperatorProperties>
+std::optional<MathMLEmbellishedOperatorProperties>
 GetMathMLEmbellishedOperatorProperties(const BlockNode& node) {
   auto* core_operator = GetCoreOperator(node);
   if (!core_operator)
-    return absl::nullopt;
+    return std::nullopt;
   DCHECK(core_operator->GetLayoutObject());
   const auto& core_operator_style =
       core_operator->GetLayoutObject()->StyleRef();

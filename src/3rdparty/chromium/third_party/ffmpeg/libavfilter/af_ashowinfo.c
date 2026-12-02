@@ -24,14 +24,12 @@
  */
 
 #include <inttypes.h>
-#include <stddef.h>
 
 #include "libavutil/adler32.h"
 #include "libavutil/attributes.h"
 #include "libavutil/channel_layout.h"
-#include "libavutil/common.h"
 #include "libavutil/downmix_info.h"
-#include "libavutil/intreadwrite.h"
+#include "libavutil/iamf.h"
 #include "libavutil/mem.h"
 #include "libavutil/replaygain.h"
 #include "libavutil/timestamp.h"
@@ -41,7 +39,7 @@
 
 #include "audio.h"
 #include "avfilter.h"
-#include "internal.h"
+#include "filters.h"
 
 typedef struct AShowInfoContext {
     /**
@@ -107,6 +105,42 @@ static void dump_downmix(AVFilterContext *ctx, AVFrameSideData *sd)
            di->lfe_mix_level);
 }
 
+static const int downmix_type_map[AV_DOWNMIX_TYPE_NB] = {
+    [AV_DOWNMIX_TYPE_UNKNOWN] = 0,
+    [AV_DOWNMIX_TYPE_LORO]    = 2,
+    [AV_DOWNMIX_TYPE_LTRT]    = 2,
+    [AV_DOWNMIX_TYPE_DPLII]   = 2,
+};
+
+static void dump_downmix_matrix(AVFilterContext *ctx, AVFrameSideData *sd, AVChannelLayout *ch_layout)
+{
+    AVDownmixMatrix *dm = (AVDownmixMatrix *)sd->data;
+    char buf[128];
+
+    av_log(ctx, AV_LOG_INFO, "downmix matrix: ");
+    if (dm->in_ch_count != ch_layout->nb_channels) {
+        av_log(ctx, AV_LOG_INFO, "invalid data");
+        return;
+    }
+
+    av_log(ctx, AV_LOG_INFO, "downmix type - ");
+    switch (dm->downmix_type) {
+    case AV_DOWNMIX_TYPE_LORO:    av_log(ctx, AV_LOG_INFO, "Lo/Ro\n");              break;
+    case AV_DOWNMIX_TYPE_LTRT:    av_log(ctx, AV_LOG_INFO, "Lt/Rt\n");              break;
+    case AV_DOWNMIX_TYPE_DPLII:   av_log(ctx, AV_LOG_INFO, "Dolby Pro Logic II\n"); break;
+    default:                      av_log(ctx, AV_LOG_WARNING, "invalid data");     return;
+    }
+
+    for (int i = 0; i < downmix_type_map[dm->downmix_type]; i++) {
+        av_log(ctx, AV_LOG_INFO, "[%s] = { ", i ? "FR" : "FL");
+        for (int j = 0; j < dm->in_ch_count; j++) {
+            av_channel_name(buf, sizeof(buf), av_channel_layout_channel_from_index(ch_layout, j));
+            av_log(ctx, AV_LOG_INFO, ".%s = %f, ", buf, *av_downmix_matrix_coeff(dm, i, j));
+        }
+        av_log(ctx, AV_LOG_INFO, "}%s", i == downmix_type_map[dm->downmix_type] - 1 ? "" : ",\n");
+    }
+}
+
 static void print_gain(AVFilterContext *ctx, const char *str, int32_t gain)
 {
     av_log(ctx, AV_LOG_INFO, "%s - ", str);
@@ -123,7 +157,7 @@ static void print_peak(AVFilterContext *ctx, const char *str, uint32_t peak)
     if (!peak)
         av_log(ctx, AV_LOG_INFO, "unknown");
     else
-        av_log(ctx, AV_LOG_INFO, "%f", (float)peak / UINT32_MAX);
+        av_log(ctx, AV_LOG_INFO, "%f", peak / 100000.0f);
     av_log(ctx, AV_LOG_INFO, ", ");
 }
 
@@ -168,19 +202,96 @@ static void dump_audio_service_type(AVFilterContext *ctx, AVFrameSideData *sd)
     }
 }
 
+static void dump_iamf_parameter_definition(AVFilterContext *ctx, const AVFrameSideData *sd)
+{
+    const AVIAMFParamDefinition *param = (AVIAMFParamDefinition *)sd->data;
+
+    switch (param->type) {
+        case AV_IAMF_PARAMETER_DEFINITION_MIX_GAIN:
+            av_log(ctx, AV_LOG_INFO, "iamf mix gain parameters: ");
+            break;
+        case AV_IAMF_PARAMETER_DEFINITION_DEMIXING:
+            av_log(ctx, AV_LOG_INFO, "iamf demixing parameters: ");
+            break;
+        case AV_IAMF_PARAMETER_DEFINITION_RECON_GAIN:
+            av_log(ctx, AV_LOG_INFO, "iamf recon gain parameters: ");
+            break;
+        default:
+            av_log(ctx, AV_LOG_ERROR, "unknown iamf parameter definition type: %d",
+                param->type);
+            return;
+    }
+
+    av_log(ctx, AV_LOG_INFO,
+        "nb_subblocks=%d, "
+        "parameter_id=%d, "
+        "parameter_rate=%d, "
+        "duration=%d, "
+        "constant_subblock_duration=%d,",
+        param->nb_subblocks,
+        param->parameter_id,
+        param->parameter_rate,
+        param->duration,
+        param->constant_subblock_duration
+    );
+
+    for (unsigned i = 0; i < param->nb_subblocks; i++) {
+        const void *subblock = av_iamf_param_definition_get_subblock(param, i);
+
+        av_log(ctx, AV_LOG_INFO, " subblock[%d]={ ", i);
+        switch (param->type) {
+            case AV_IAMF_PARAMETER_DEFINITION_MIX_GAIN: {
+                const AVIAMFMixGain *mix = subblock;
+                av_log(ctx, AV_LOG_INFO,
+                    "subblock_duration=%d, "
+                    "animation_type=%d, "
+                    "start_point_value=%d/%d, "
+                    "end_point_value=%d/%d, "
+                    "control_point_value=%d/%d, "
+                    "control_point_relative_time=%d/%d",
+                    mix->subblock_duration,
+                    mix->animation_type,
+                    mix->start_point_value.num, mix->start_point_value.den,
+                    mix->end_point_value.num, mix->end_point_value.den,
+                    mix->control_point_value.num, mix->control_point_value.den,
+                    mix->control_point_relative_time.num, mix->control_point_relative_time.den
+                );
+                break;
+            }
+            case AV_IAMF_PARAMETER_DEFINITION_DEMIXING: {
+                const AVIAMFDemixingInfo *demix = subblock;
+                av_log(ctx, AV_LOG_INFO,
+                    "subblock_duration=%d, "
+                    "dmixp_mode=%d",
+                    demix->subblock_duration,
+                    demix->dmixp_mode
+                );
+                break;
+            }
+            case AV_IAMF_PARAMETER_DEFINITION_RECON_GAIN: {
+                const AVIAMFReconGain *recon = subblock;
+                av_log(ctx, AV_LOG_INFO,
+                    "subblock_duration=%d", recon->subblock_duration
+                );
+                break;
+            }
+        }
+        av_log(ctx, AV_LOG_INFO, (i == param->nb_subblocks - 1) ? " }" : " },");
+    }
+
+}
+
 static void dump_unknown(AVFilterContext *ctx, AVFrameSideData *sd)
 {
     av_log(ctx, AV_LOG_INFO, "unknown side data type: %d, size "
-           "%"SIZE_SPECIFIER" bytes", sd->type, sd->size);
+           "%zu bytes", sd->type, sd->size);
 }
 
 static int filter_frame(AVFilterLink *inlink, AVFrame *buf)
 {
+    FilterLink      *inl = ff_filter_link(inlink);
     AVFilterContext *ctx = inlink->dst;
     AShowInfoContext *s  = ctx->priv;
-#if FF_API_OLD_CHANNEL_LAYOUT
-    AVChannelLayout layout = { 0 };
-#endif
     char chlayout_str[128];
     uint32_t checksum = 0;
     int channels    = inlink->ch_layout.nb_channels;
@@ -203,20 +314,13 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *buf)
                        s->plane_checksums[0];
     }
 
-#if FF_API_OLD_CHANNEL_LAYOUT
-FF_DISABLE_DEPRECATION_WARNINGS
-    if (av_channel_layout_from_mask(&layout, buf->channel_layout)) {
-        av_channel_layout_describe(&layout, chlayout_str, sizeof(chlayout_str));
-FF_ENABLE_DEPRECATION_WARNINGS
-    } else if (buf->ch_layout.nb_channels)
-#endif
     av_channel_layout_describe(&buf->ch_layout, chlayout_str, sizeof(chlayout_str));
 
     av_log(ctx, AV_LOG_INFO,
            "n:%"PRId64" pts:%s pts_time:%s "
            "fmt:%s channels:%d chlayout:%s rate:%d nb_samples:%d "
            "checksum:%08"PRIX32" ",
-           inlink->frame_count_out,
+           inl->frame_count_out,
            av_ts2str(buf->pts), av_ts2timestr(buf->pts, &inlink->time_base),
            av_get_sample_fmt_name(buf->format), buf->ch_layout.nb_channels, chlayout_str,
            buf->sample_rate, buf->nb_samples,
@@ -234,8 +338,14 @@ FF_ENABLE_DEPRECATION_WARNINGS
         switch (sd->type) {
         case AV_FRAME_DATA_MATRIXENCODING: dump_matrixenc (ctx, sd); break;
         case AV_FRAME_DATA_DOWNMIX_INFO:   dump_downmix   (ctx, sd); break;
+        case AV_FRAME_DATA_DOWNMIX_MATRIX: dump_downmix_matrix(ctx, sd, &buf->ch_layout); break;
         case AV_FRAME_DATA_REPLAYGAIN:     dump_replaygain(ctx, sd); break;
         case AV_FRAME_DATA_AUDIO_SERVICE_TYPE: dump_audio_service_type(ctx, sd); break;
+        case AV_FRAME_DATA_IAMF_DEMIXING_INFO_PARAM:
+        case AV_FRAME_DATA_IAMF_MIX_GAIN_PARAM:
+        case AV_FRAME_DATA_IAMF_RECON_GAIN_INFO_PARAM:
+            dump_iamf_parameter_definition(ctx, sd);
+            break;
         default:                           dump_unknown   (ctx, sd); break;
         }
 
@@ -253,12 +363,12 @@ static const AVFilterPad inputs[] = {
     },
 };
 
-const AVFilter ff_af_ashowinfo = {
-    .name        = "ashowinfo",
-    .description = NULL_IF_CONFIG_SMALL("Show textual information for each audio frame."),
+const FFFilter ff_af_ashowinfo = {
+    .p.name        = "ashowinfo",
+    .p.description = NULL_IF_CONFIG_SMALL("Show textual information for each audio frame."),
+    .p.flags       = AVFILTER_FLAG_METADATA_ONLY,
     .priv_size   = sizeof(AShowInfoContext),
     .uninit      = uninit,
-    .flags       = AVFILTER_FLAG_METADATA_ONLY,
     FILTER_INPUTS(inputs),
     FILTER_OUTPUTS(ff_audio_default_filterpad),
 };

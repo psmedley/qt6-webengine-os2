@@ -1636,8 +1636,10 @@ struct _xsltStylesheet {
     xmlHashTablePtr namedTemplates; /* hash table of named templates */
 
     xmlXPathContextPtr xpathCtxt;
-};
 
+    unsigned long opLimit;
+    unsigned long opCount;
+};
 
 struct _xsltRVTList {
   xmlDocPtr RVT;
@@ -1936,6 +1938,9 @@ XSLTPUBFUN int XSLTCALL
 						 int val);
 XSLTPUBFUN void XSLTCALL
 			xsltFreeRVTs		(xsltTransformContextPtr ctxt);
+XSLTPUBFUN void XSLTCALL
+			xsltReleaseRVT          (xsltTransformContextPtr ctxt,
+						 xmlDocPtr RVT);
 XSLTPUBFUN void XSLTCALL
 			xsltReleaseRVTList	(xsltTransformContextPtr ctxt,
 						 xsltRVTListPtr list);

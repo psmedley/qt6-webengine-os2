@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2017, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -47,30 +47,30 @@ static const TX_CLASS tx_type_to_class[TX_TYPES] = {
   TX_CLASS_HORIZ,  // H_FLIPADST
 };
 
-static INLINE int get_txb_bhl(TX_SIZE tx_size) {
+static inline int get_txb_bhl(TX_SIZE tx_size) {
   tx_size = av1_get_adjusted_tx_size(tx_size);
   return tx_size_high_log2[tx_size];
 }
 
-static INLINE int get_txb_wide(TX_SIZE tx_size) {
+static inline int get_txb_wide(TX_SIZE tx_size) {
   tx_size = av1_get_adjusted_tx_size(tx_size);
   return tx_size_wide[tx_size];
 }
 
-static INLINE int get_txb_high(TX_SIZE tx_size) {
+static inline int get_txb_high(TX_SIZE tx_size) {
   tx_size = av1_get_adjusted_tx_size(tx_size);
   return tx_size_high[tx_size];
 }
 
-static INLINE uint8_t *set_levels(uint8_t *const levels_buf, const int height) {
+static inline uint8_t *set_levels(uint8_t *const levels_buf, const int height) {
   return levels_buf + TX_PAD_TOP * (height + TX_PAD_HOR);
 }
 
-static INLINE int get_padded_idx(const int idx, const int bhl) {
+static inline int get_padded_idx(const int idx, const int bhl) {
   return idx + ((idx >> bhl) << TX_PAD_HOR_LOG2);
 }
 
-static INLINE int get_br_ctx_2d(const uint8_t *const levels,
+static inline int get_br_ctx_2d(const uint8_t *const levels,
                                 const int c,  // raster order
                                 const int bhl) {
   assert(c > 0);
@@ -226,14 +226,14 @@ static AOM_FORCE_INLINE int get_nz_map_ctx_from_stats(
 typedef aom_cdf_prob (*base_cdf_arr)[CDF_SIZE(4)];
 typedef aom_cdf_prob (*br_cdf_arr)[CDF_SIZE(BR_CDF_SIZE)];
 
-static INLINE int get_lower_levels_ctx_eob(int bhl, int width, int scan_idx) {
+static inline int get_lower_levels_ctx_eob(int bhl, int width, int scan_idx) {
   if (scan_idx == 0) return 0;
   if (scan_idx <= (width << bhl) / 8) return 1;
   if (scan_idx <= (width << bhl) / 4) return 2;
   return 3;
 }
 
-static INLINE int get_lower_levels_ctx_2d(const uint8_t *levels, int coeff_idx,
+static inline int get_lower_levels_ctx_2d(const uint8_t *levels, int coeff_idx,
                                           int bhl, TX_SIZE tx_size) {
   assert(coeff_idx > 0);
   int mag;
@@ -257,7 +257,7 @@ static AOM_FORCE_INLINE int get_lower_levels_ctx(const uint8_t *levels,
   return get_nz_map_ctx_from_stats(stats, coeff_idx, bhl, tx_size, tx_class);
 }
 
-static INLINE int get_lower_levels_ctx_general(int is_last, int scan_idx,
+static inline int get_lower_levels_ctx_general(int is_last, int scan_idx,
                                                int bhl, int width,
                                                const uint8_t *levels,
                                                int coeff_idx, TX_SIZE tx_size,
@@ -271,25 +271,45 @@ static INLINE int get_lower_levels_ctx_general(int is_last, int scan_idx,
   return get_lower_levels_ctx(levels, coeff_idx, bhl, tx_size, tx_class);
 }
 
-static INLINE void set_dc_sign(int *cul_level, int dc_val) {
+static inline void set_dc_sign(int *cul_level, int dc_val) {
   if (dc_val < 0)
     *cul_level |= 1 << COEFF_CONTEXT_BITS;
   else if (dc_val > 0)
     *cul_level += 2 << COEFF_CONTEXT_BITS;
 }
 
+#define MAX_TX_SIZE_UNIT 16
+static const int8_t kTxbCtxSigns[3] = { 0, -1, 1 };
+static const int8_t kTxbCtxDcSignContexts[4 * MAX_TX_SIZE_UNIT + 1] = {
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+};
+
+// This is the algorithm to generate table kTxbCtxSkipContexts[top][left].
+//    const int max = AOMMIN(top | left, 4);
+//    const int min = AOMMIN(AOMMIN(top, left), 4);
+//    if (!max)
+//      txb_skip_ctx = 1;
+//    else if (!min)
+//      txb_skip_ctx = 2 + (max > 3);
+//    else if (max <= 3)
+//      txb_skip_ctx = 4;
+//    else if (min <= 3)
+//      txb_skip_ctx = 5;
+//    else
+//      txb_skip_ctx = 6;
+static const uint8_t kTxbCtxSkipContexts[5][5] = { { 1, 2, 2, 2, 3 },
+                                                   { 2, 4, 4, 4, 5 },
+                                                   { 2, 4, 4, 4, 5 },
+                                                   { 2, 4, 4, 4, 5 },
+                                                   { 3, 5, 5, 5, 6 } };
+
 static void get_txb_ctx_general(const BLOCK_SIZE plane_bsize,
                                 const TX_SIZE tx_size, const int plane,
                                 const ENTROPY_CONTEXT *const a,
                                 const ENTROPY_CONTEXT *const l,
                                 TXB_CTX *const txb_ctx) {
-#define MAX_TX_SIZE_UNIT 16
-  static const int8_t signs[3] = { 0, -1, 1 };
-  static const int8_t dc_sign_contexts[4 * MAX_TX_SIZE_UNIT + 1] = {
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
-  };
   const int txb_w_unit = tx_size_wide_unit[tx_size];
   const int txb_h_unit = tx_size_high_unit[tx_size];
   int dc_sign = 0;
@@ -298,40 +318,22 @@ static void get_txb_ctx_general(const BLOCK_SIZE plane_bsize,
   do {
     const unsigned int sign = ((uint8_t)a[k]) >> COEFF_CONTEXT_BITS;
     assert(sign <= 2);
-    dc_sign += signs[sign];
+    dc_sign += kTxbCtxSigns[sign];
   } while (++k < txb_w_unit);
 
   k = 0;
   do {
     const unsigned int sign = ((uint8_t)l[k]) >> COEFF_CONTEXT_BITS;
     assert(sign <= 2);
-    dc_sign += signs[sign];
+    dc_sign += kTxbCtxSigns[sign];
   } while (++k < txb_h_unit);
 
-  txb_ctx->dc_sign_ctx = dc_sign_contexts[dc_sign + 2 * MAX_TX_SIZE_UNIT];
+  txb_ctx->dc_sign_ctx = kTxbCtxDcSignContexts[dc_sign + 2 * MAX_TX_SIZE_UNIT];
 
   if (plane == 0) {
     if (plane_bsize == txsize_to_bsize[tx_size]) {
       txb_ctx->txb_skip_ctx = 0;
     } else {
-      // This is the algorithm to generate table skip_contexts[top][left].
-      //    const int max = AOMMIN(top | left, 4);
-      //    const int min = AOMMIN(AOMMIN(top, left), 4);
-      //    if (!max)
-      //      txb_skip_ctx = 1;
-      //    else if (!min)
-      //      txb_skip_ctx = 2 + (max > 3);
-      //    else if (max <= 3)
-      //      txb_skip_ctx = 4;
-      //    else if (min <= 3)
-      //      txb_skip_ctx = 5;
-      //    else
-      //      txb_skip_ctx = 6;
-      static const uint8_t skip_contexts[5][5] = { { 1, 2, 2, 2, 3 },
-                                                   { 2, 4, 4, 4, 5 },
-                                                   { 2, 4, 4, 4, 5 },
-                                                   { 2, 4, 4, 4, 5 },
-                                                   { 3, 5, 5, 5, 6 } };
       // For top and left, we only care about which of the following three
       // categories they belong to: { 0 }, { 1, 2, 3 }, or { 4, 5, ... }. The
       // spec calculates top and left with the Max() function. We can calculate
@@ -354,7 +356,7 @@ static void get_txb_ctx_general(const BLOCK_SIZE plane_bsize,
       left &= COEFF_CONTEXT_MASK;
       left = AOMMIN(left, 4);
 
-      txb_ctx->txb_skip_ctx = skip_contexts[top][left];
+      txb_ctx->txb_skip_ctx = kTxbCtxSkipContexts[top][left];
     }
   } else {
     const int ctx_base = get_entropy_context(tx_size, a, l);
@@ -371,12 +373,6 @@ static void get_txb_ctx_general(const BLOCK_SIZE plane_bsize,
       const BLOCK_SIZE plane_bsize, const int plane,                          \
       const ENTROPY_CONTEXT *const a, const ENTROPY_CONTEXT *const l,         \
       TXB_CTX *const txb_ctx) {                                               \
-    static const int8_t signs[3] = { 0, -1, 1 };                              \
-    static const int8_t dc_sign_contexts[4 * MAX_TX_SIZE_UNIT + 1] = {        \
-      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,       \
-      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,       \
-      2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2           \
-    };                                                                        \
     const TX_SIZE tx_size = TX_##w##X##h;                                     \
     const int txb_w_unit = tx_size_wide_unit[tx_size];                        \
     const int txb_h_unit = tx_size_high_unit[tx_size];                        \
@@ -386,27 +382,23 @@ static void get_txb_ctx_general(const BLOCK_SIZE plane_bsize,
     do {                                                                      \
       const unsigned int sign = ((uint8_t)a[k]) >> COEFF_CONTEXT_BITS;        \
       assert(sign <= 2);                                                      \
-      dc_sign += signs[sign];                                                 \
+      dc_sign += kTxbCtxSigns[sign];                                          \
     } while (++k < txb_w_unit);                                               \
                                                                               \
     k = 0;                                                                    \
     do {                                                                      \
       const unsigned int sign = ((uint8_t)l[k]) >> COEFF_CONTEXT_BITS;        \
       assert(sign <= 2);                                                      \
-      dc_sign += signs[sign];                                                 \
+      dc_sign += kTxbCtxSigns[sign];                                          \
     } while (++k < txb_h_unit);                                               \
                                                                               \
-    txb_ctx->dc_sign_ctx = dc_sign_contexts[dc_sign + 2 * MAX_TX_SIZE_UNIT];  \
+    txb_ctx->dc_sign_ctx =                                                    \
+        kTxbCtxDcSignContexts[dc_sign + 2 * MAX_TX_SIZE_UNIT];                \
                                                                               \
     if (plane == 0) {                                                         \
       if (plane_bsize == txsize_to_bsize[tx_size]) {                          \
         txb_ctx->txb_skip_ctx = 0;                                            \
       } else {                                                                \
-        static const uint8_t skip_contexts[5][5] = { { 1, 2, 2, 2, 3 },       \
-                                                     { 2, 4, 4, 4, 5 },       \
-                                                     { 2, 4, 4, 4, 5 },       \
-                                                     { 2, 4, 4, 4, 5 },       \
-                                                     { 3, 5, 5, 5, 6 } };     \
         int top = 0;                                                          \
         int left = 0;                                                         \
                                                                               \
@@ -424,7 +416,7 @@ static void get_txb_ctx_general(const BLOCK_SIZE plane_bsize,
         left &= COEFF_CONTEXT_MASK;                                           \
         left = AOMMIN(left, 4);                                               \
                                                                               \
-        txb_ctx->txb_skip_ctx = skip_contexts[top][left];                     \
+        txb_ctx->txb_skip_ctx = kTxbCtxSkipContexts[top][left];               \
       }                                                                       \
     } else {                                                                  \
       const int ctx_base = get_entropy_context(tx_size, a, l);                \
@@ -443,7 +435,7 @@ SPECIALIZE_GET_TXB_CTX(32, 32)
 
 // Wrapper for get_txb_ctx that calls the specialized version of get_txb_ctc_*
 // so that the compiler can compile away the while loops.
-static INLINE void get_txb_ctx(const BLOCK_SIZE plane_bsize,
+static inline void get_txb_ctx(const BLOCK_SIZE plane_bsize,
                                const TX_SIZE tx_size, const int plane,
                                const ENTROPY_CONTEXT *const a,
                                const ENTROPY_CONTEXT *const l,

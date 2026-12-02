@@ -10,8 +10,10 @@
 #include "include/core/SkPoint.h"
 #include "include/core/SkSpan.h"
 #include "include/private/base/SkTArray.h"
+#include "include/private/base/SkTFitsIn.h"
 #include "include/private/base/SkTo.h"
 #include "src/base/SkEnumBitMask.h"
+#include "src/base/SkSafeMath.h"
 #include "src/base/SkStringView.h"
 #include "src/base/SkUtils.h"
 #include "src/core/SkTHash.h"
@@ -114,10 +116,17 @@ public:
                           bool isFunctionReturnValue);
 
     /**
-     * Associates previously-created slots with an SkSL variable. (This would result in multiple
-     * variables sharing a slot range.)
+     * Associates previously-created slots with an SkSL variable; this can allow multiple variables
+     * to share overlapping ranges. If the variable was already associated with a slot range,
+     * returns the previously associated range.
      */
-    void mapVariableToSlots(const Variable& v, SlotRange range);
+    std::optional<SlotRange> mapVariableToSlots(const Variable& v, SlotRange range);
+
+    /**
+     * Deletes the existing mapping between a variable and its slots; a future call to
+     * `getVariableSlots` will see this as a brand new variable and associate new slots.
+     */
+    void unmapVariableSlots(const Variable& v);
 
     /** Looks up the slots associated with an SkSL variable; creates the slot if necessary. */
     SlotRange getVariableSlots(const Variable& v);
@@ -132,9 +141,13 @@ public:
     /** Returns the total number of slots consumed. */
     int slotCount() const { return fSlotCount; }
 
+    /** Returns true if the slot count overflowed. */
+    bool overflowed() const { return fOverflowed; }
+
 private:
     THashMap<const IRNode*, SlotRange> fSlotMap;
     int fSlotCount = 0;
+    bool fOverflowed = false;
     std::vector<SlotDebugInfo>* fSlotDebugInfo;
 };
 
@@ -211,10 +224,21 @@ public:
      */
     int getFunctionDebugInfo(const FunctionDeclaration& decl);
 
+    /** Returns true if any slot table overflowed. */
+    bool hasOverflowed() const {
+        return fProgramSlots.overflowed() ||
+               fUniformSlots.overflowed() ||
+               fImmutableSlots.overflowed();
+    }
+
+    /** Returns true for variables with slots in fProgramSlots; immutables or uniforms are false. */
+    bool hasVariableSlots(const Variable& v) {
+        return !IsUniform(v) && !fImmutableVariables.contains(&v);
+    }
+
     /** Looks up the slots associated with an SkSL variable; creates the slots if necessary. */
     SlotRange getVariableSlots(const Variable& v) {
-        SkASSERT(!IsUniform(v));
-        SkASSERT(!fImmutableVariables.contains(&v));
+        SkASSERT(this->hasVariableSlots(v));
         return fProgramSlots.getVariableSlots(v);
     }
 
@@ -1163,26 +1187,40 @@ SlotRange SlotManager::createSlots(std::string name,
     if (nslots == 0) {
         return {};
     }
+    SkSafeMath safe;
+    size_t newSlotCount = safe.add(fSlotCount, nslots);
+    if (!safe || !SkTFitsIn<int>(newSlotCount)) {
+        fOverflowed = true;
+        return {0, SkToInt(std::min<size_t>(nslots, INT_MAX))};
+    }
     if (fSlotDebugInfo) {
         // Our debug slot-info table should have the same length as the actual slot table.
         SkASSERT(fSlotDebugInfo->size() == (size_t)fSlotCount);
 
         // Append slot names and types to our debug slot-info table.
-        fSlotDebugInfo->reserve(fSlotCount + nslots);
+        fSlotDebugInfo->reserve(newSlotCount);
         this->addSlotDebugInfo(name, type, pos, isFunctionReturnValue);
 
         // Confirm that we added the expected number of slots.
-        SkASSERT(fSlotDebugInfo->size() == (size_t)(fSlotCount + nslots));
+        SkASSERT(fSlotDebugInfo->size() == newSlotCount);
     }
 
     SlotRange result = {fSlotCount, (int)nslots};
-    fSlotCount += nslots;
+    fSlotCount = SkToInt(newSlotCount);
     return result;
 }
 
-void SlotManager::mapVariableToSlots(const Variable& v, SlotRange range) {
-    SkASSERT(v.type().slotCount() == SkToSizeT(range.count));
+std::optional<SlotRange> SlotManager::mapVariableToSlots(const Variable& v, SlotRange range) {
+    SkASSERT(fOverflowed || v.type().slotCount() == SkToSizeT(range.count));
+    const SlotRange* existingEntry = fSlotMap.find(&v);
+    std::optional<SlotRange> originalRange = existingEntry ? std::optional(*existingEntry)
+                                                           : std::nullopt;
     fSlotMap.set(&v, range);
+    return originalRange;
+}
+
+void SlotManager::unmapVariableSlots(const Variable& v) {
+    fSlotMap.remove(&v);
 }
 
 SlotRange SlotManager::getVariableSlots(const Variable& v) {
@@ -1371,8 +1409,14 @@ std::optional<SlotRange> Generator::writeFunction(
     }
 
     // Handle parameter lvalues.
+    struct RemappedSlotRange {
+        const Variable* fVariable;
+        std::optional<SlotRange> fSlotRange;
+    };
     SkSpan<Variable* const> parameters = function.declaration().parameters();
     TArray<std::unique_ptr<LValue>> lvalues;
+    TArray<RemappedSlotRange> remappedSlotRanges;
+
     if (function.declaration().isMain()) {
         // For main(), the parameter slots have already been populated by `writeProgram`, but we
         // still need to explicitly emit trace ops for the variables in main(), since they are
@@ -1394,6 +1438,20 @@ std::optional<SlotRange> Generator::writeFunction(
             const Expression& arg = *arguments[index];
             const Variable& param = *parameters[index];
 
+            // If we are passing a child effect to a function, we need to add its mapping to our
+            // child map.
+            if (arg.type().isEffectChild()) {
+                if (int* childIndexPtr =
+                            fChildEffectMap.find(arg.as<VariableReference>().variable())) {
+                    // In earlier C++ versions, the map assignment could cause the map to be
+                    // resized, invalidating the pointer.
+                    int childIndex = *childIndexPtr;
+                    SkASSERT(!fChildEffectMap.find(&param));
+                    fChildEffectMap[&param] = childIndex;
+                }
+                continue;
+            }
+
             // Use LValues for out-parameters and inout-parameters, so we can store back to them
             // later.
             if (IsInoutParameter(param) || IsOutParameter(param)) {
@@ -1409,19 +1467,48 @@ std::optional<SlotRange> Generator::writeFunction(
                     }
                     this->popToSlotRangeUnmasked(this->getVariableSlots(param));
                 }
-            } else {
-                // Copy input arguments into their respective parameter slots.
-                if (!this->pushExpression(arg)) {
-                    return std::nullopt;
-                }
-                this->popToSlotRangeUnmasked(this->getVariableSlots(param));
+                continue;
             }
+
+            // If a parameter is never read by the function, we don't need to populate its slots.
+            ProgramUsage::VariableCounts paramCounts = fProgram.fUsage->get(param);
+            if (paramCounts.fRead == 0) {
+                // Honor the expression's side effects, if any.
+                if (Analysis::HasSideEffects(arg)) {
+                    if (!this->pushExpression(arg, /*usesResult=*/false)) {
+                        return std::nullopt;
+                    }
+                    this->discardExpression(arg.type().slotCount());
+                }
+                continue;
+            }
+
+            // If the expression is a plain variable and the parameter is never written to, we don't
+            // need to copy it; we can just share the slots from the existing variable.
+            if (paramCounts.fWrite == 0 && arg.is<VariableReference>()) {
+                const Variable& var = *arg.as<VariableReference>().variable();
+                if (this->hasVariableSlots(var)) {
+                    std::optional<SlotRange> originalRange =
+                            fProgramSlots.mapVariableToSlots(param, this->getVariableSlots(var));
+                    remappedSlotRanges.push_back({&param, originalRange});
+                    continue;
+                }
+            }
+
+            // Copy input arguments into their respective parameter slots.
+            if (!this->pushExpression(arg)) {
+                return std::nullopt;
+            }
+            this->popToSlotRangeUnmasked(this->getVariableSlots(param));
         }
     }
 
     // Set up a slot range dedicated to this function's return value.
     SlotRange lastFunctionResult = fCurrentFunctionResult;
     fCurrentFunctionResult = this->getFunctionSlots(callSite, function.declaration());
+    if (this->hasOverflowed()) {
+        return std::nullopt;
+    }
 
     // Save off the return mask.
     if (this->needsReturnMask(&function)) {
@@ -1466,6 +1553,23 @@ std::optional<SlotRange> Generator::writeFunction(
                 return std::nullopt;
             }
             this->discardExpression(param.type().slotCount());
+        }
+    }
+
+    // Restore any remapped parameter slot ranges to their original values.
+    for (const RemappedSlotRange& remapped : remappedSlotRanges) {
+        if (remapped.fSlotRange.has_value()) {
+            fProgramSlots.mapVariableToSlots(*remapped.fVariable, *remapped.fSlotRange);
+        } else {
+            fProgramSlots.unmapVariableSlots(*remapped.fVariable);
+        }
+    }
+
+    // Remove any child-effect mappings that were made for this call.
+    for (size_t index = 0; index < arguments.size(); ++index) {
+        const Expression& arg = *arguments[index];
+        if (arg.type().isEffectChild()) {
+            fChildEffectMap.remove(parameters[index]);
         }
     }
 
@@ -1575,10 +1679,17 @@ bool Generator::writeGlobals() {
         }
     }
 
+    if (this->hasOverflowed()) {
+        return unsupported();
+    }
+
     return true;
 }
 
 bool Generator::writeStatement(const Statement& s) {
+    if (this->hasOverflowed()) {
+        return unsupported();
+    }
     switch (s.kind()) {
         case Statement::Kind::kBlock:
             // The debugger will stop on statements inside Blocks; there's no need for an additional
@@ -2730,8 +2841,9 @@ bool Generator::pushConstructorCompound(const AnyConstructor& c) {
 }
 
 bool Generator::pushChildCall(const ChildCall& c) {
-    int* childIdx = fChildEffectMap.find(&c.child());
-    SkASSERT(childIdx != nullptr);
+    int* childIdxPtr = fChildEffectMap.find(&c.child());
+    SkASSERT(childIdxPtr != nullptr);
+    int childIdx = *childIdxPtr;  // Save this in case pushExpression changes fChildEffectMap
     SkASSERT(!c.arguments().empty());
 
     // All child calls have at least one argument.
@@ -2753,7 +2865,7 @@ bool Generator::pushChildCall(const ChildCall& c) {
 
             // Move the argument into src.rgba while also preserving the execution mask.
             fBuilder.exchange_src();
-            fBuilder.invoke_shader(*childIdx);
+            fBuilder.invoke_shader(childIdx);
             break;
         }
         case Type::TypeKind::kColorFilter: {
@@ -2764,7 +2876,7 @@ bool Generator::pushChildCall(const ChildCall& c) {
 
             // Move the argument into src.rgba while also preserving the execution mask.
             fBuilder.exchange_src();
-            fBuilder.invoke_color_filter(*childIdx);
+            fBuilder.invoke_color_filter(childIdx);
             break;
         }
         case Type::TypeKind::kBlender: {
@@ -2782,7 +2894,7 @@ bool Generator::pushChildCall(const ChildCall& c) {
             }
             fBuilder.pop_dst_rgba();
             fBuilder.exchange_src();
-            fBuilder.invoke_blender(*childIdx);
+            fBuilder.invoke_blender(childIdx);
             break;
         }
         default: {
@@ -3880,6 +3992,9 @@ bool Generator::pushVariableReferencePartial(const VariableReference& v, SlotRan
     if (IsUniform(var)) {
         // Push a uniform.
         r = this->getUniformSlots(var);
+        if (this->hasOverflowed()) {
+            return unsupported();
+        }
         SkASSERT(r.count == (int)var.type().slotCount());
         r.index += subset.index;
         r.count = subset.count;
@@ -3897,6 +4012,9 @@ bool Generator::pushVariableReferencePartial(const VariableReference& v, SlotRan
         }
         // Push the immutable slot range.
         r = this->getImmutableSlots(var);
+        if (this->hasOverflowed()) {
+            return unsupported();
+        }
         SkASSERT(r.count == (int)var.type().slotCount());
         r.index += subset.index;
         r.count = subset.count;
@@ -3904,6 +4022,9 @@ bool Generator::pushVariableReferencePartial(const VariableReference& v, SlotRan
     } else {
         // Push the variable.
         r = this->getVariableSlots(var);
+        if (this->hasOverflowed()) {
+            return unsupported();
+        }
         SkASSERT(r.count == (int)var.type().slotCount());
         r.index += subset.index;
         r.count = subset.count;
@@ -3995,10 +4116,17 @@ bool Generator::writeProgram(const FunctionDefinition& function) {
         fTraceMask->exit();
     }
 
+    if (this->hasOverflowed()) {
+        return unsupported();
+    }
+
     return true;
 }
 
 std::unique_ptr<RP::Program> Generator::finish() {
+    if (this->hasOverflowed()) {
+        return nullptr;
+    }
     return fBuilder.finish(fProgramSlots.slotCount(),
                            fUniformSlots.slotCount(),
                            fImmutableSlots.slotCount(),

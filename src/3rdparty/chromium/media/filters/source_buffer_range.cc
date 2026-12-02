@@ -2,6 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#ifdef UNSAFE_BUFFERS_BUILD
+// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
+#pragma allow_unsafe_buffers
+#endif
+
 #include "media/filters/source_buffer_range.h"
 
 #include <algorithm>
@@ -9,6 +14,7 @@
 #include <string>
 
 #include "base/logging.h"
+#include "base/not_fatal_until.h"
 #include "media/base/stream_parser_buffer.h"
 #include "media/base/timestamp_constants.h"
 
@@ -22,13 +28,12 @@ SourceBufferRange::SourceBufferRange(
     : gap_policy_(gap_policy),
       next_buffer_index_(-1),
       interbuffer_distance_cb_(std::move(interbuffer_distance_cb)),
-      size_in_bytes_(0),
       range_start_pts_(range_start_pts),
       keyframe_map_index_base_(0) {
   DVLOG(3) << __func__;
   DCHECK(interbuffer_distance_cb_);
   CHECK(!new_buffers.empty());
-  DCHECK(new_buffers.front()->is_key_frame());
+  CHECK(new_buffers.front()->is_key_frame());
   AppendBuffersToEnd(new_buffers, range_start_pts_);
 }
 
@@ -106,8 +111,12 @@ void SourceBufferRange::AppendBuffersToEnd(
   DVLOG(1) << __func__;
   DVLOG(4) << ToStringForDebugging();
 
-  CHECK(buffers_.empty() ||
-        CanAppendBuffersToEnd(new_buffers, new_buffers_group_start_pts));
+  if (buffers_.empty()) {
+    CHECK(!new_buffers.empty());
+    CHECK(new_buffers.front()->is_key_frame());
+  } else {
+    CHECK(CanAppendBuffersToEnd(new_buffers, new_buffers_group_start_pts));
+  }
 
   DCHECK(new_buffers_group_start_pts == kNoTimestamp ||
          new_buffers.front()->is_key_frame())
@@ -122,7 +131,7 @@ void SourceBufferRange::AppendBuffersToEnd(
 
     buffers_.push_back(*itr);
     UpdateEndTime(*itr);
-    size_in_bytes_ += (*itr)->data_size();
+    memory_usage_in_bytes_ += (*itr)->GetMemoryUsage();
 
     if ((*itr)->is_key_frame()) {
       keyframe_map_.insert(std::make_pair(
@@ -317,7 +326,7 @@ size_t SourceBufferRange::DeleteGOPFromFront(BufferQueue* deleted_buffers) {
   size_t total_bytes_deleted = 0;
 
   KeyframeMap::const_iterator front = keyframe_map_.begin();
-  DCHECK(front != keyframe_map_.end());
+  CHECK(front != keyframe_map_.end());
 
   // Delete the keyframe at the start of |keyframe_map_|.
   keyframe_map_.erase(front);
@@ -331,9 +340,9 @@ size_t SourceBufferRange::DeleteGOPFromFront(BufferQueue* deleted_buffers) {
   // Delete buffers from the beginning of the buffered range up until (but not
   // including) the next keyframe.
   for (int i = 0; i < end_index; i++) {
-    size_t bytes_deleted = buffers_.front()->data_size();
-    DCHECK_GE(size_in_bytes_, bytes_deleted);
-    size_in_bytes_ -= bytes_deleted;
+    size_t bytes_deleted = buffers_.front()->GetMemoryUsage();
+    DCHECK_GE(memory_usage_in_bytes_, bytes_deleted);
+    memory_usage_in_bytes_ -= bytes_deleted;
     total_bytes_deleted += bytes_deleted;
     deleted_buffers->push_back(buffers_.front());
     buffers_.pop_front();
@@ -371,7 +380,7 @@ size_t SourceBufferRange::DeleteGOPFromBack(BufferQueue* deleted_buffers) {
 
   // Remove the last GOP's keyframe from the |keyframe_map_|.
   KeyframeMap::const_iterator back = keyframe_map_.end();
-  DCHECK_GT(keyframe_map_.size(), 0u);
+  CHECK(!keyframe_map_.empty());
   --back;
 
   // The index of the first buffer in the last GOP is equal to the new size of
@@ -381,9 +390,9 @@ size_t SourceBufferRange::DeleteGOPFromBack(BufferQueue* deleted_buffers) {
 
   size_t total_bytes_deleted = 0;
   while (buffers_.size() != goal_size) {
-    size_t bytes_deleted = buffers_.back()->data_size();
-    DCHECK_GE(size_in_bytes_, bytes_deleted);
-    size_in_bytes_ -= bytes_deleted;
+    size_t bytes_deleted = buffers_.back()->GetMemoryUsage();
+    DCHECK_GE(memory_usage_in_bytes_, bytes_deleted);
+    memory_usage_in_bytes_ -= bytes_deleted;
     total_bytes_deleted += bytes_deleted;
     // We're removing buffers from the back, so push each removed buffer to the
     // front of |deleted_buffers| so that |deleted_buffers| are in nondecreasing
@@ -432,7 +441,7 @@ size_t SourceBufferRange::GetRemovalGOP(
     BufferQueue::const_iterator next_gop_start =
         buffers_.begin() + next_gop_index;
     for (; buffer_itr != next_gop_start; ++buffer_itr) {
-      gop_size += (*buffer_itr)->data_size();
+      gop_size += (*buffer_itr)->GetMemoryUsage();
     }
 
     bytes_removed += gop_size;
@@ -450,6 +459,7 @@ bool SourceBufferRange::FirstGOPEarlierThanMediaTime(
   DVLOG(1) << __func__;
   DVLOG(4) << ToStringForDebugging();
 
+  CHECK(!keyframe_map_.empty());
   if (keyframe_map_.size() == 1u)
     return (GetBufferedEndTimestamp() <= media_time);
 
@@ -466,6 +476,7 @@ bool SourceBufferRange::FirstGOPContainsNextBufferPosition() const {
     return false;
 
   // If there is only one GOP, it must contain the next buffer position.
+  CHECK(!keyframe_map_.empty());
   if (keyframe_map_.size() == 1u)
     return true;
 
@@ -482,6 +493,7 @@ bool SourceBufferRange::LastGOPContainsNextBufferPosition() const {
     return false;
 
   // If there is only one GOP, it must contain the next buffer position.
+  CHECK(!keyframe_map_.empty());
   if (keyframe_map_.size() == 1u)
     return true;
 
@@ -522,6 +534,14 @@ base::TimeDelta SourceBufferRange::GetEndTimestamp() const {
 
   DCHECK(!buffers_.empty());
   return highest_frame_->timestamp();
+}
+
+base::TimeDelta SourceBufferRange::GetLastGOPKeyframeTimestamp() const {
+  DVLOG(1) << __func__;
+  DVLOG(4) << ToStringForDebugging();
+
+  CHECK(!keyframe_map_.empty());
+  return keyframe_map_.rbegin()->first;
 }
 
 base::TimeDelta SourceBufferRange::GetBufferedEndTimestamp() const {
@@ -575,7 +595,7 @@ base::TimeDelta SourceBufferRange::FindHighestBufferedTimestampAtOrBefore(
   }
 
   auto key_iter = GetFirstKeyframeAtOrBefore(timestamp);
-  DCHECK(key_iter != keyframe_map_.end())
+  CHECK(key_iter != keyframe_map_.end())
       << "BelongsToRange() semantics failed.";
   DCHECK(key_iter->first <= timestamp);
 
@@ -596,8 +616,6 @@ base::TimeDelta SourceBufferRange::FindHighestBufferedTimestampAtOrBefore(
     if (cur_frame_time > timestamp)
       return result;
   }
-
-  NOTREACHED_NORETURN();
 }
 
 base::TimeDelta SourceBufferRange::NextKeyframeTimestamp(
@@ -705,9 +723,9 @@ void SourceBufferRange::FreeBufferRange(
     const BufferQueue::const_iterator& ending_point) {
   for (BufferQueue::const_iterator itr = starting_point; itr != ending_point;
        ++itr) {
-    size_t itr_data_size = static_cast<size_t>((*itr)->data_size());
-    DCHECK_GE(size_in_bytes_, itr_data_size);
-    size_in_bytes_ -= itr_data_size;
+    size_t itr_data_size = static_cast<size_t>((*itr)->GetMemoryUsage());
+    DCHECK_GE(memory_usage_in_bytes_, itr_data_size);
+    memory_usage_in_bytes_ -= itr_data_size;
   }
   buffers_.erase(starting_point, ending_point);
 }

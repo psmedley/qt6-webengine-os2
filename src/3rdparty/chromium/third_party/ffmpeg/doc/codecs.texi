@@ -3,7 +3,7 @@
 @c man begin CODEC OPTIONS
 
 libavcodec provides some generic global options, which can be set on
-all the encoders and decoders. In addition each codec may support
+all the encoders and decoders. In addition, each codec may support
 so-called private options, which are specific for a given codec.
 
 Sometimes, a global option may only affect a specific kind of codec,
@@ -178,6 +178,9 @@ edge padding bug (autodetected per fourcc/version)
 Workaround various bugs in microsoft broken decoders.
 @item trunc
 trancated frames
+@item h264_dp_nnz
+H.264 nC derivation for partitioned slices, as done by JM rather than by
+9.2.1 (autodetected)
 @end table
 
 @item strict @var{integer} (@emph{decoding/encoding,audio,video})
@@ -646,6 +649,8 @@ Do not skip samples and export skip information as frame side data.
 Do not reset ASS ReadOrder field on flush.
 @item icc_profiles
 Generate/parse embedded ICC profiles from/to colorimetry tags.
+@item fixed_frame_size
+Force audio encoders to use a fixed frame size.
 @end table
 
 @item export_side_data @var{flags} (@emph{decoding/encoding,audio,video,subtitles})
@@ -664,6 +669,8 @@ for codecs that support it. At present, those are H.264 and VP9.
 @item film_grain
 Export film grain parameters through frame side data (see @code{AV_FRAME_DATA_FILM_GRAIN_PARAMS}).
 Supported at present by AV1 decoders.
+@item enhancements
+Export picture enhancement metadata through frame side data, e.g. LCEVC (see @code{AV_FRAME_DATA_LCEVC}).
 @end table
 
 @item threads @var{integer} (@emph{decoding/encoding,video})
@@ -717,13 +724,21 @@ Set max macroblock lagrange factor (VBR).
 
 @item skip_loop_filter @var{integer} (@emph{decoding,video})
 @item skip_idct        @var{integer} (@emph{decoding,video})
+@item skip_pred        @var{integer} (@emph{decoding,video})
 @item skip_frame       @var{integer} (@emph{decoding,video})
 
 Make decoder discard processing depending on the frame type selected
 by the option value.
 
 @option{skip_loop_filter} skips frame loop filtering, @option{skip_idct}
-skips frame IDCT/dequantization, @option{skip_frame} skips decoding.
+skips frame IDCT/dequantization, @option{skip_pred} skips prediction
+(intra prediction and motion compensation), @option{skip_frame} skips
+decoding.
+
+With both @option{skip_pred} and @option{skip_idct} set to @samp{all}
+the decoder may skip all pixel operations and output frames with
+undefined pixels but valid metadata, such as timestamps and frame
+types.
 
 Possible values:
 @table @samp
@@ -767,15 +782,9 @@ Set rate-distortion optimal quantization.
 @item compression_level @var{integer} (@emph{encoding,audio,video})
 @item bits_per_raw_sample @var{integer}
 @item channel_layout @var{integer} (@emph{decoding/encoding,audio})
+See @ref{channel layout syntax,,the Channel Layout section in the ffmpeg-utils(1) manual,ffmpeg-utils}
+for the required syntax.
 
-Possible values:
-@table @samp
-@end table
-@item request_channel_layout @var{integer} (@emph{decoding,audio})
-
-Possible values:
-@table @samp
-@end table
 @item rc_max_vbv_use @var{float} (@emph{encoding,video})
 @item rc_min_vbv_use @var{float} (@emph{encoding,video})
 
@@ -916,6 +925,14 @@ Possible values:
 @item bottom
 
 @end table
+
+@item alpha_mode @var{integer} (@emph{decoding/encoding,video})
+Possible values:
+@table @samp
+@item premultiplied
+@item straight
+@end table
+
 
 @item log_level_offset @var{integer}
 Set the log level offset.

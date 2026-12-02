@@ -10,6 +10,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "base/files/file.h"
 #include "base/memory/ptr_util.h"
 #include "base/numerics/safe_conversions.h"
@@ -39,7 +40,7 @@ bool BlobDataBuilder::FutureData::Populate(base::span<const uint8_t> data,
   if (!target.data())
     return false;
   DCHECK_EQ(target.size(), data.size());
-  std::memcpy(target.data(), data.data(), data.size());
+  UNSAFE_TODO(std::memcpy(target.data(), data.data(), data.size()));
   return true;
 }
 
@@ -171,7 +172,7 @@ void BlobDataBuilder::AppendBlob(const std::string& uuid,
                                  uint64_t length,
                                  const BlobStorageRegistry& blob_registry) {
   DCHECK_GT(length, 0ul);
-  const BlobEntry* ref_entry = blob_registry.GetEntry(uuid);
+  scoped_refptr<const BlobEntry> ref_entry = blob_registry.GetEntry(uuid);
 
   // Self-references or non-existing blob references are invalid.
   if (!ref_entry || uuid == uuid_) {
@@ -239,10 +240,10 @@ void BlobDataBuilder::AppendBlob(const std::string& uuid,
     return;
   }
 
-  SliceBlob(ref_entry, offset, length);
+  SliceBlob(std::move(ref_entry), offset, length);
 }
 
-void BlobDataBuilder::SliceBlob(const BlobEntry* source,
+void BlobDataBuilder::SliceBlob(scoped_refptr<const BlobEntry> source,
                                 uint64_t slice_offset,
                                 uint64_t slice_size) {
   const auto& source_items = source->items();

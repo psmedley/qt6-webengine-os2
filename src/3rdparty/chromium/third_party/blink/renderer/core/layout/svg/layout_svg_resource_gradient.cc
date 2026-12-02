@@ -23,12 +23,13 @@
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_resource_gradient.h"
 
 #include <memory>
+#include <utility>
 
+#include "base/check.h"
 #include "third_party/blink/renderer/core/svg/gradient_attributes.h"
 #include "third_party/blink/renderer/core/svg/svg_length.h"
 #include "third_party/blink/renderer/core/svg/svg_length_context.h"
 #include "third_party/blink/renderer/core/svg/svg_length_functions.h"
-#include "third_party/blink/renderer/platform/graphics/gradient.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/transforms/affine_transform.h"
@@ -40,7 +41,7 @@ namespace {
 gfx::SizeF MakeViewport(const SVGViewportResolver& viewport_resolver,
                         const LengthPoint& point,
                         SVGUnitTypes::SVGUnitType type) {
-  if (!point.X().IsPercentOrCalc() && !point.Y().IsPercentOrCalc()) {
+  if (!point.X().HasPercent() && !point.Y().HasPercent()) {
     return gfx::SizeF(0, 0);
   }
   if (type == SVGUnitTypes::kSvgUnitTypeObjectboundingbox) {
@@ -52,7 +53,7 @@ gfx::SizeF MakeViewport(const SVGViewportResolver& viewport_resolver,
 float MakeViewportDimension(const SVGViewportResolver& viewport_resolver,
                             const Length& radius,
                             SVGUnitTypes::SVGUnitType type) {
-  if (!radius.IsPercentOrCalc()) {
+  if (!radius.HasPercent()) {
     return 0;
   }
   if (type == SVGUnitTypes::kSvgUnitTypeObjectboundingbox) {
@@ -125,12 +126,20 @@ std::unique_ptr<GradientData> LayoutSVGResourceGradient::BuildGradientData(
         object_bounding_box.width(), object_bounding_box.height());
   }
 
+  if (!attributes.GradientTransform().IsInvertible()) {
+    return gradient_data;
+  }
+
   // Create gradient object
   gradient_data->gradient = BuildGradient();
+  gradient_data->gradient->SetColorInterpolationSpace(
+      StyleRef().ColorInterpolation() == EColorInterpolation::kLinearrgb
+          ? Color::ColorSpace::kSRGBLinear
+          : Color::ColorSpace::kNone,
+      Color::HueInterpolationMethod::kShorter);
   gradient_data->gradient->AddColorStops(attributes.Stops());
 
-  AffineTransform gradient_transform = attributes.GradientTransform();
-  gradient_data->userspace_transform *= gradient_transform;
+  gradient_data->userspace_transform *= attributes.GradientTransform();
 
   return gradient_data;
 }
@@ -140,14 +149,20 @@ bool LayoutSVGResourceGradient::ApplyShader(
     const gfx::RectF& reference_box,
     const AffineTransform* additional_transform,
     const AutoDarkMode& auto_dark_mode,
-    cc::PaintFlags& flags) {
+    cc::PaintFlags& flags,
+    PaintFlags /* paint_flags */) {
   NOT_DESTROYED();
   ClearInvalidationMask();
 
-  std::unique_ptr<GradientData>& gradient_data =
-      gradient_map_.insert(&client, nullptr).stored_value->value;
-  if (!gradient_data)
-    gradient_data = BuildGradientData(reference_box);
+  auto iter = gradient_map_.find(&client);
+  GradientData* gradient_data =
+      (iter == gradient_map_.end() ? nullptr : iter->value.get());
+  if (!gradient_data) {
+    auto new_gradient_data = BuildGradientData(reference_box);
+    gradient_data = new_gradient_data.get();
+    CHECK(gradient_data);
+    gradient_map_.Set(&client, std::move(new_gradient_data));
+  }
 
   if (!gradient_data->gradient)
     return false;
@@ -158,8 +173,8 @@ bool LayoutSVGResourceGradient::ApplyShader(
   ImageDrawOptions draw_options;
   draw_options.apply_dark_mode =
       auto_dark_mode.enabled && StyleRef().ForceDark();
-  gradient_data->gradient->ApplyToFlags(
-      flags, AffineTransformToSkMatrix(transform), draw_options);
+  gradient_data->gradient->ApplyToFlags(flags, transform.ToSkMatrix(),
+                                        draw_options);
   return true;
 }
 
@@ -195,20 +210,20 @@ float LayoutSVGResourceGradient::ResolveRadius(SVGUnitTypes::SVGUnitType type,
       radius, MakeViewportDimension(viewport_resolver, radius, type));
 }
 
-GradientSpreadMethod LayoutSVGResourceGradient::PlatformSpreadMethodFromSVGType(
+Gradient::SpreadMethod
+LayoutSVGResourceGradient::PlatformSpreadMethodFromSVGType(
     SVGSpreadMethodType method) {
   switch (method) {
     case kSVGSpreadMethodUnknown:
     case kSVGSpreadMethodPad:
-      return kSpreadMethodPad;
+      return Gradient::SpreadMethod::kPad;
     case kSVGSpreadMethodReflect:
-      return kSpreadMethodReflect;
+      return Gradient::SpreadMethod::kReflect;
     case kSVGSpreadMethodRepeat:
-      return kSpreadMethodRepeat;
+      return Gradient::SpreadMethod::kRepeat;
   }
 
   NOTREACHED();
-  return kSpreadMethodPad;
 }
 
 }  // namespace blink

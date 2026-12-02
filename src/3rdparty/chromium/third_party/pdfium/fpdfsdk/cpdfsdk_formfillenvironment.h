@@ -22,13 +22,13 @@
 #include "core/fxcrt/mask.h"
 #include "core/fxcrt/observed_ptr.h"
 #include "core/fxcrt/retain_ptr.h"
+#include "core/fxcrt/span.h"
 #include "core/fxcrt/unowned_ptr.h"
 #include "fpdfsdk/cpdfsdk_annot.h"
 #include "fpdfsdk/formfiller/cffl_interactiveformfiller.h"
 #include "fpdfsdk/pwl/cpwl_wnd.h"
 #include "fpdfsdk/pwl/ipwl_fillernotify.h"
 #include "public/fpdf_formfill.h"
-#include "third_party/base/containers/span.h"
 
 class CPDF_Action;
 class CPDF_FormField;
@@ -58,7 +58,7 @@ class CPDFSDK_FormFillEnvironment final
     : public CFX_Timer::HandlerIface,
       public CFFL_InteractiveFormFiller::CallbackIface {
  public:
-  CPDFSDK_FormFillEnvironment(CPDF_Document* pDoc, FPDF_FORMFILLINFO* pFFinfo);
+  CPDFSDK_FormFillEnvironment(CPDF_Document* doc, FPDF_FORMFILLINFO* pFFinfo);
 
   ~CPDFSDK_FormFillEnvironment() override;
 
@@ -85,6 +85,8 @@ class CPDFSDK_FormFillEnvironment final
   bool HasPermissions(uint32_t flags) const override;
   void OnChange() override;
 
+  bool InPassiveFFICallback() const { return in_passive_ffi_callback_; }
+
   CPDFSDK_PageView* GetPageViewAtIndex(int nIndex);
   void RemovePageView(IPDF_Page* pUnderlyingPage);
   void UpdateAllViews(CPDFSDK_Annot* pAnnot);
@@ -94,9 +96,9 @@ class CPDFSDK_FormFillEnvironment final
 
   int GetPageCount() const;
 
-  bool GetChangeMark() const { return m_bChangeMask; }
-  void SetChangeMark() { m_bChangeMask = true; }
-  void ClearChangeMark() { m_bChangeMask = false; }
+  bool GetChangeMark() const { return change_mask_; }
+  void SetChangeMark() { change_mask_ = true; }
+  void ClearChangeMark() { change_mask_ = false; }
 
   void ProcJavascriptAction();
   bool ProcOpenAction();
@@ -107,14 +109,14 @@ class CPDFSDK_FormFillEnvironment final
                     int zoomMode,
                     pdfium::span<float> fPosArray);
 
-  CPDF_Document* GetPDFDocument() const { return m_pCPDFDoc; }
+  CPDF_Document* GetPDFDocument() const { return cpdfdoc_; }
   CPDF_Document::Extension* GetDocExtension() const {
-    return m_pCPDFDoc->GetExtension();
+    return cpdfdoc_->GetExtension();
   }
 
-  bool IsJSPlatformPresent() const { return m_pInfo && m_pInfo->m_pJsPlatform; }
+  bool IsJSPlatformPresent() const { return info_ && info_->m_pJsPlatform; }
   IPDF_JSPLATFORM* GetJSPlatform() const {
-    return m_pInfo ? m_pInfo->m_pJsPlatform : nullptr;
+    return info_ ? info_->m_pJsPlatform : nullptr;
   }
 
   // Actions.
@@ -127,7 +129,7 @@ class CPDFSDK_FormFillEnvironment final
                      CPDF_AAction::AActionType type,
                      CPDF_FormField* pFormField,
                      CFFL_FieldAction* data);
-  bool DoActionFieldJavaScript(const CPDF_Action& JsAction,
+  void DoActionFieldJavaScript(const CPDF_Action& JsAction,
                                CPDF_AAction::AActionType type,
                                CPDF_FormField* pFormField,
                                CFFL_FieldAction* data);
@@ -146,7 +148,7 @@ class CPDFSDK_FormFillEnvironment final
 
 #ifdef PDF_ENABLE_V8
   CPDFSDK_PageView* GetCurrentView();
-  IPDF_Page* GetCurrentPage() const;
+  IPDF_Page* GetCurrentPage();
 
   WideString GetLanguage();
   WideString GetPlatform();
@@ -189,11 +191,11 @@ class CPDFSDK_FormFillEnvironment final
                     double top,
                     double right,
                     double bottom);
-  int GetCurrentPageIndex() const;
+  int GetCurrentPageIndex();
   void SetCurrentPage(int iCurPage);
 
   // TODO(dsinclair): This should probably change to PDFium?
-  WideString FFI_GetAppName() const { return WideString(L"Acrobat"); }
+  WideString FFI_GetAppName() const { return WideString::FromASCII("Acrobat"); }
 
   void GotoURL(const WideString& wsURL);
   FS_RECTF GetPageViewRect(IPDF_Page* page);
@@ -220,26 +222,26 @@ class CPDFSDK_FormFillEnvironment final
                           const WideString& wsData,
                           const WideString& wsEncode);
 
-  void PageEvent(int iPageCount, uint32_t dwEventType) const;
+  void PageEvent(int iPageCount, uint32_t dwEventType);
 #endif  // PDF_ENABLE_XFA
 #endif  // PDF_ENABLE_V8
 
   WideString GetFilePath() const;
   ByteString GetAppName() const { return ByteString(); }
-  FPDF_FORMFILLINFO* GetFormFillInfo() const { return m_pInfo; }
+  FPDF_FORMFILLINFO* GetFormFillInfo() const { return info_; }
   void SubmitForm(pdfium::span<const uint8_t> form_data, const WideString& URL);
 
   void SetFocusableAnnotSubtypes(
       const std::vector<CPDF_Annot::Subtype>& focusableAnnotTypes) {
-    m_FocusableAnnotTypes = focusableAnnotTypes;
+    focusable_annot_types_ = focusableAnnotTypes;
   }
   const std::vector<CPDF_Annot::Subtype>& GetFocusableAnnotSubtypes() const {
-    return m_FocusableAnnotTypes;
+    return focusable_annot_types_;
   }
 
   // Never returns null.
   CFFL_InteractiveFormFiller* GetInteractiveFormFiller() {
-    return m_pInteractiveFormFiller.get();
+    return interactive_form_filler_.get();
   }
 
   IJS_Runtime* GetIJSRuntime();                   // Creates if not present.
@@ -248,7 +250,7 @@ class CPDFSDK_FormFillEnvironment final
  private:
   using RunScriptCallback = std::function<void(IJS_EventContext* context)>;
 
-  IPDF_Page* GetPage(int nIndex) const;
+  IPDF_Page* GetPage(int nIndex);
   void OnSetFieldInputFocusInternal(const WideString& text, bool bFocus);
   void SendOnFocusChange(ObservedPtr<CPDFSDK_Annot>& pAnnot);
 
@@ -274,22 +276,24 @@ class CPDFSDK_FormFillEnvironment final
                           const WideString& script);
   bool IsValidField(const CPDF_Dictionary* pFieldDict);
 
-  UnownedPtr<FPDF_FORMFILLINFO> const m_pInfo;
-  std::unique_ptr<IJS_Runtime> m_pIJSRuntime;
+  UnownedPtr<FPDF_FORMFILLINFO> const info_;
+  std::unique_ptr<IJS_Runtime> ijs_runtime_;
 
   // Iterator stability guarantees as provided by std::map<> required.
-  std::map<IPDF_Page*, std::unique_ptr<CPDFSDK_PageView>> m_PageMap;
+  std::map<IPDF_Page*, std::unique_ptr<CPDFSDK_PageView>> page_map_;
 
-  std::unique_ptr<CPDFSDK_InteractiveForm> m_pInteractiveForm;
-  ObservedPtr<CPDFSDK_Annot> m_pFocusAnnot;
-  UnownedPtr<CPDF_Document> const m_pCPDFDoc;
-  std::unique_ptr<CFFL_InteractiveFormFiller> m_pInteractiveFormFiller;
-  bool m_bChangeMask = false;
-  bool m_bBeingDestroyed = false;
+  std::unique_ptr<CPDFSDK_InteractiveForm> interactive_form_;
+  ObservedPtr<CPDFSDK_Annot> focus_annot_;
+  UnownedPtr<CPDF_Document> const cpdfdoc_;
+  std::unique_ptr<CFFL_InteractiveFormFiller> interactive_form_filler_;
+  bool change_mask_ = false;
+  bool being_destroyed_ = false;
+  bool in_active_ffi_callback_ = false;
+  bool in_passive_ffi_callback_ = false;
 
   // Holds the list of focusable annot types.
   // Annotations of type WIDGET are by default focusable.
-  std::vector<CPDF_Annot::Subtype> m_FocusableAnnotTypes = {
+  std::vector<CPDF_Annot::Subtype> focusable_annot_types_ = {
       CPDF_Annot::Subtype::WIDGET};
 };
 

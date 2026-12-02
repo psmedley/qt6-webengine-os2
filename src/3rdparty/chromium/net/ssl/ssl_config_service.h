@@ -5,13 +5,14 @@
 #ifndef NET_SSL_SSL_CONFIG_SERVICE_H_
 #define NET_SSL_SSL_CONFIG_SERVICE_H_
 
+#include <optional>
+#include <string_view>
 #include <vector>
 
-#include "build/build_config.h"
 #include "base/observer_list.h"
 #include "net/base/net_export.h"
 #include "net/ssl/ssl_config.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 namespace net {
 
@@ -23,17 +24,7 @@ struct NET_EXPORT SSLContextConfig {
   SSLContextConfig& operator=(const SSLContextConfig&);
   SSLContextConfig& operator=(SSLContextConfig&&);
 
-#if BUILDFLAG(IS_MAC_13)
-  bool operator==(const SSLContextConfig&) const = default;
-#else
   bool operator==(const SSLContextConfig&) const;
-#endif
-
-  // Returns whether insecure hashes are allowed in TLS handshakes.
-  bool InsecureHashesInTLSHandshakesEnabled() const;
-
-  // Returns whether post-quantum key agreement is enabled in TLS handshakes.
-  bool PostQuantumKeyAgreementEnabled() const;
 
   // The minimum and maximum protocol versions that are enabled.
   // (Use the SSL_PROTOCOL_VERSION_xxx enumerators defined in ssl_config.h.)
@@ -52,28 +43,15 @@ struct NET_EXPORT SSLContextConfig {
   // disable TLS_ECDH_ECDSA_WITH_RC4_128_SHA, specify 0xC002.
   std::vector<uint16_t> disabled_cipher_suites;
 
-  // If specified, controls whether post-quantum key agreement in TLS
-  // connections is allowed. If `absl::nullopt`, this is determined by feature
-  // flags.
-  absl::optional<bool> post_quantum_override;
+  // Controls whether post-quantum key agreement in TLS connections is allowed.
+  bool post_quantum_key_agreement_enabled = true;
 
   // Controls whether ECH is enabled.
   bool ech_enabled = true;
 
-  // If specified, controls whether insecure hashes are allowed in TLS
-  // handshakes. If `absl::nullopt`, this is determined by feature flags.
-  absl::optional<bool> insecure_hash_override;
-
-  // If specified, controls whether the X.509 keyUsage extension is checked in
-  // TLS 1.2 for RSA certificates that chain to a local trust anchor. If
-  // `absl::nullopt`, this is determined by feature flags.
-  //
-  // Independent of the setting of this value, keyUsage is always checked at TLS
-  // 1.3, for ECDSA certificates, and for all certificates that chain to a known
-  // root.
-  //
-  // TODO(crbug.com/795089): Enable this unconditionally.
-  absl::optional<bool> rsa_key_usage_for_local_anchors_override;
+  // TLS Trust Anchor IDs that are configured as trusted, as a list of Trust
+  // Anchor IDs in binary representation.
+  absl::flat_hash_set<std::vector<uint8_t>> trust_anchor_ids;
 };
 
 // The interface for retrieving global SSL configuration.  This interface
@@ -122,7 +100,7 @@ class NET_EXPORT SSLConfigService {
   // removed in a future release. Please leave a comment on
   // https://crbug.com/855690 if you believe this is needed.
   virtual bool CanShareConnectionWithClientCerts(
-      const std::string& hostname) const = 0;
+      std::string_view hostname) const = 0;
 
   // Add an observer of this service.
   void AddObserver(Observer* observer);

@@ -6,6 +6,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_WORKLET_GLOBAL_SCOPE_H_
 
 #include <memory>
+
 #include "base/task/single_thread_task_runner.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/mojom/blob/blob_url_store.mojom-blink-forward.h"
@@ -19,6 +20,7 @@
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/loader/fetch/code_cache_host.h"
+#include "third_party/blink/renderer/platform/mojo/browser_interface_broker_proxy_impl.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 
 namespace blink {
@@ -75,17 +77,18 @@ class CORE_EXPORT WorkletGlobalScope
   void Dispose() override;
   WorkerThread* GetThread() const final;
   const base::UnguessableToken& GetDevToolsToken() const override;
-  bool IsInitialized() const final { return true; }
   CodeCacheHost* GetCodeCacheHost() override;
-  absl::optional<mojo::PendingRemote<network::mojom::blink::URLLoaderFactory>>
+  std::optional<mojo::PendingRemote<network::mojom::blink::URLLoaderFactory>>
   FindRaceNetworkRequestURLLoaderFactory(
       const base::UnguessableToken& token) override {
-    return absl::nullopt;
+    return std::nullopt;
   }
 
   // Returns `blob_url_store_pending_remote_` for use when instantiating the
   // PublicURLManager in threaded worklet contexts. This method should only be
-  // called once. See `blob_url_store_pending_remote_` for more details.
+  // called once. The returned remote may be invalid if blob storage is
+  // disabled for the creating frame (e.g., in PDF processes). See
+  // `blob_url_store_pending_remote_` for more details.
   mojo::PendingRemote<mojom::blink::BlobURLStore>
   TakeBlobUrlStorePendingRemote();
 
@@ -148,7 +151,7 @@ class CORE_EXPORT WorkletGlobalScope
   // Returns the ExecutionContextToken that uniquely identifies the parent
   // context that created this worklet. Note that this will always be a
   // LocalFrameToken.
-  absl::optional<ExecutionContextToken> GetParentExecutionContextToken()
+  std::optional<ExecutionContextToken> GetParentExecutionContextToken()
       const final {
     return frame_token_;
   }
@@ -217,10 +220,16 @@ class CORE_EXPORT WorkletGlobalScope
   // and to store generated code cache to disk.
   std::unique_ptr<CodeCacheHost> code_cache_host_;
 
+  // The interface through which the worklet may request interfaces from the
+  // browser. It's currently only set for SharedStorageWorklet.
+  blink::BrowserInterfaceBrokerProxyImpl browser_interface_broker_proxy_;
+
   // A PendingRemote for use in threaded worklets that gets created from the
   // parent frame's BrowserInterfaceBroker and used when instantiating the
   // worklet's PublicURLManager. This remote is used for Blob URL related
   // functionality such as registering, revoking, and navigating to Blob URLs.
+  // It may be invalid if blob storage is disabled for the creating frame
+  // (e.g., in PDF processes).
   mojo::PendingRemote<mojom::blink::BlobURLStore>
       blob_url_store_pending_remote_;
 };

@@ -19,49 +19,48 @@
 #ifndef AVCODEC_VULKAN_DECODE_H
 #define AVCODEC_VULKAN_DECODE_H
 
+#include "codec_id.h"
 #include "decode.h"
 #include "hwaccel_internal.h"
 #include "internal.h"
 
 #include "vulkan_video.h"
 
-typedef struct FFVulkanDecodeProfileData {
-    VkVideoDecodeH264ProfileInfoKHR h264_profile;
-    VkVideoDecodeH265ProfileInfoKHR h265_profile;
-    VkVideoDecodeAV1ProfileInfoMESA av1_profile;
-    VkVideoDecodeUsageInfoKHR usage;
-    VkVideoProfileInfoKHR profile;
-    VkVideoProfileListInfoKHR profile_list;
-} FFVulkanDecodeProfileData;
+typedef struct FFVulkanDecodeDescriptor {
+    enum AVCodecID                   codec_id;
+    FFVulkanExtensions               decode_extension;
+    VkQueueFlagBits                  queue_flags;
+    VkVideoCodecOperationFlagBitsKHR decode_op;
+
+    VkExtensionProperties ext_props;
+} FFVulkanDecodeDescriptor;
 
 typedef struct FFVulkanDecodeShared {
     FFVulkanContext s;
     FFVkVideoCommon common;
-    FFVkQueueFamilyCtx qf;
+    AVVulkanDeviceQueueFamily *qf;
+    FFVkExecPool exec_pool;
+
+    AVRefStructPool *buf_pool;
 
     VkVideoCapabilitiesKHR caps;
     VkVideoDecodeCapabilitiesKHR dec_caps;
 
-    AVBufferRef *dpb_hwfc_ref;  /* Only used for dedicated_dpb */
-
-    AVFrame *layered_frame;     /* Only used for layered_dpb   */
-    VkImageView layered_view;
-    VkImageAspectFlags layered_aspect;
-
-    VkVideoSessionParametersKHR empty_session_params;
-
-    VkSamplerYcbcrConversion yuv_sampler;
+    /* Software-defined decoder context */
+    void *sd_ctx;
+    void (*sd_ctx_free)(struct FFVulkanDecodeShared *ctx);
 } FFVulkanDecodeShared;
 
 typedef struct FFVulkanDecodeContext {
     FFVulkanDecodeShared *shared_ctx;
-    AVBufferRef *session_params;
-    FFVkExecPool exec_pool;
+    VkVideoSessionParametersKHR *session_params;
 
     int dedicated_dpb; /* Oddity  #1 - separate DPB images */
-    int layered_dpb;   /* Madness #1 - layered  DPB images */
     int external_fg;   /* Oddity  #2 - hardware can't apply film grain */
-    uint32_t frame_id_alloc_mask; /* For AV1 only */
+
+    /* Workaround for NVIDIA drivers tested with CTS version 1.3.8 for AV1.
+     * The tests were incorrect as the OrderHints were offset by 1. */
+    int quirk_av1_offset;
 
     /* Thread-local state below */
     struct HEVCHeaderSet *hevc_headers;
@@ -72,13 +71,15 @@ typedef struct FFVulkanDecodeContext {
 } FFVulkanDecodeContext;
 
 typedef struct FFVulkanDecodePicture {
-    AVFrame                        *dpb_frame;      /* Only used for out-of-place decoding. */
+    AVFrame                        *dpb_frame;      /* Software-defined decoders only. */
+    FFVkVideoDPBImage              *dpb_img;        /* DISTINCT-mode reference image */
 
-    VkImageView                     img_view_ref;   /* Image representation view (reference) */
-    VkImageView                     img_view_out;   /* Image representation view (output-only) */
-    VkImageView                     img_view_dest;  /* Set to img_view_out if no layered refs are used */
-    VkImageAspectFlags              img_aspect;     /* Image plane mask bits */
-    VkImageAspectFlags              img_aspect_ref; /* Only used for out-of-place decoding */
+    struct {
+        VkImageView                     ref;        /* Image representation view (reference) */
+        VkImageView                     out;        /* Image representation view (output-only) */
+        VkImageAspectFlags              aspect;     /* Image plane mask bits */
+        VkImageAspectFlags              aspect_ref; /* Only used for out-of-place decoding */
+    } view;
 
     VkSemaphore                     sem;
     uint64_t                        sem_value;
@@ -94,13 +95,15 @@ typedef struct FFVulkanDecodePicture {
     /* Main decoding struct */
     VkVideoDecodeInfoKHR            decode_info;
 
+    /* Owner of the output image views aliased by view.out/ref */
+    FFVkImageViews                 *out_views;
+
     /* Slice data */
-    AVBufferRef                    *slices_buf;
+    FFVkBuffer                     *slices_buf;
     size_t                          slices_size;
 
     /* Vulkan functions needed for destruction, as no other context is guaranteed to exist */
-    PFN_vkWaitSemaphores            wait_semaphores;
-    PFN_vkDestroyImageView          destroy_image_view;
+    PFN_vkInvalidateMappedMemoryRanges invalidate_memory_ranges;
 } FFVulkanDecodePicture;
 
 /**
@@ -154,21 +157,10 @@ int ff_vk_decode_frame(AVCodecContext *avctx,
 void ff_vk_decode_free_frame(AVHWDeviceContext *dev_ctx, FFVulkanDecodePicture *vp);
 
 /**
- * Get an FFVkBuffer suitable for decoding from.
- */
-int ff_vk_get_decode_buffer(FFVulkanDecodeContext *ctx, AVBufferRef **buf,
-                            void *create_pNext, size_t size);
-
-/**
  * Create VkVideoSessionParametersKHR wrapped in an AVBufferRef.
  */
-int ff_vk_decode_create_params(AVBufferRef **par_ref, void *logctx, FFVulkanDecodeShared *ctx,
+int ff_vk_decode_create_params(VkVideoSessionParametersKHR **par_ref, void *logctx, FFVulkanDecodeShared *ctx,
                                const VkVideoSessionParametersCreateInfoKHR *session_params_create);
-
-/**
- * Flush decoder.
- */
-void ff_vk_decode_flush(AVCodecContext *avctx);
 
 /**
  * Free decoder.

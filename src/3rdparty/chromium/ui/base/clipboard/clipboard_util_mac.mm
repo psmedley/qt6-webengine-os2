@@ -5,8 +5,7 @@
 #include "ui/base/clipboard/clipboard_util_mac.h"
 
 #include <AppKit/AppKit.h>
-#include <CoreServices/CoreServices.h>                      // pre-macOS 11
-#include <UniformTypeIdentifiers/UniformTypeIdentifiers.h>  // macOS 11
+#include <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <string>
 
@@ -52,7 +51,7 @@ namespace {
 // and returns the URLs/titles found within.
 NSArray<URLAndTitle*>* ReadWebURLsWithTitlesPboardType(NSPasteboard* pboard) {
   NSArray* bookmark_pairs = base::apple::ObjCCast<NSArray>(
-      [pboard propertyListForType:kUTTypeWebKitWebURLsWithTitles]);
+      [pboard propertyListForType:kUTTypeWebKitWebUrlsWithTitles]);
   if (!bookmark_pairs) {
     return [NSArray array];
   }
@@ -142,7 +141,7 @@ URLAndTitle* ExtractStandardURLAndTitle(NSPasteboardItem* item) {
     return nil;
   }
 
-  NSString* title = [item stringForType:kUTTypeURLName];
+  NSString* title = [item stringForType:kUTTypeUrlName];
 
   if (!title) {
     // If there is no title on the drag, check to see if it's a URL drag
@@ -156,28 +155,14 @@ URLAndTitle* ExtractStandardURLAndTitle(NSPasteboardItem* item) {
       // there is no official constant for that. However, that type does conform
       // to the generic "internet location" type (aka .inetloc), so check for
       // that.
-      if (@available(macOS 11, *)) {
-        UTType* type;
-        if (![file_url getResourceValue:&type
-                                 forKey:NSURLContentTypeKey
-                                  error:nil]) {
-          return nil;
-        }
-        if (![type conformsToType:UTTypeInternetLocation]) {
-          return nil;
-        }
-      } else {
-        NSString* type;
-        if (![file_url getResourceValue:&type
-                                 forKey:NSURLTypeIdentifierKey
-                                  error:nil]) {
-          return nil;
-        }
-        if (![NSWorkspace.sharedWorkspace type:type
-                                conformsToType:base::apple::CFToNSPtrCast(
-                                                   kUTTypeInternetLocation)]) {
-          return nil;
-        }
+      UTType* type;
+      if (![file_url getResourceValue:&type
+                               forKey:NSURLContentTypeKey
+                                error:nil]) {
+        return nil;
+      }
+      if (![type conformsToType:UTTypeInternetLocation]) {
+        return nil;
       }
 
       title = DeriveTitleFromFilename(file_url, /*strip_extension=*/true);
@@ -201,47 +186,23 @@ URLAndTitle* ExtractURLFromURLFile(NSPasteboardItem* item) {
   }
   NSURL* file_url = [NSURL URLWithString:file].filePathURL;
 
-  if (@available(macOS 11, *)) {
-    NSDictionary* resource_values;
-    resource_values = [file_url
-        resourceValuesForKeys:@[ NSURLFileSizeKey, NSURLContentTypeKey ]
-                        error:nil];
-    if (!resource_values) {
-      return nil;
-    }
+  NSDictionary* resource_values;
+  resource_values =
+      [file_url resourceValuesForKeys:@[ NSURLFileSizeKey, NSURLContentTypeKey ]
+                                error:nil];
+  if (!resource_values) {
+    return nil;
+  }
 
-    NSNumber* file_size = resource_values[NSURLFileSizeKey];
-    if (file_size.unsignedLongValue >
-        clipboard_util::internal::kMaximumParsableFileSize) {
-      return nil;
-    }
+  NSNumber* file_size = resource_values[NSURLFileSizeKey];
+  if (file_size.unsignedLongValue >
+      clipboard_util::internal::kMaximumParsableFileSize) {
+    return nil;
+  }
 
-    UTType* type = resource_values[NSURLContentTypeKey];
-    if (![type conformsToType:UTTypeInternetShortcut]) {
-      return nil;
-    }
-  } else {
-    NSDictionary* resource_values;
-    resource_values = [file_url
-        resourceValuesForKeys:@[ NSURLFileSizeKey, NSURLTypeIdentifierKey ]
-                        error:nil];
-    if (!resource_values) {
-      return nil;
-    }
-
-    NSNumber* file_size = resource_values[NSURLFileSizeKey];
-    if (file_size.unsignedLongValue >
-        clipboard_util::internal::kMaximumParsableFileSize) {
-      return nil;
-    }
-
-    NSString* type = resource_values[NSURLTypeIdentifierKey];
-    NSString* const kUTTypeInternetShortcut =
-        @"com.microsoft.internet-shortcut";
-    if (![NSWorkspace.sharedWorkspace type:type
-                            conformsToType:kUTTypeInternetShortcut]) {
-      return nil;
-    }
+  UTType* type = resource_values[NSURLContentTypeKey];
+  if (![type conformsToType:UTTypeInternetShortcut]) {
+    return nil;
   }
 
   // Windows codepage 1252 (aka WinLatin1) is the best guess.
@@ -302,8 +263,8 @@ URLAndTitle* ExtractURLFromStringValue(NSPasteboardItem* item,
                                    title:base::SysUTF8ToNSString(url.host())];
 }
 
-// If there is a file URL on the pasteboard, returns that file as the URL and
-// returns the file's name as the title.
+// If there is a file URL on the pasteboard, returns that file as the URL. For
+// compatibility with other platforms, return no title.
 URLAndTitle* ExtractFileURL(NSPasteboardItem* item) {
   NSString* file = [item stringForType:NSPasteboardTypeFileURL];
   if (!file) {
@@ -311,11 +272,7 @@ URLAndTitle* ExtractFileURL(NSPasteboardItem* item) {
   }
   NSURL* file_url = [NSURL URLWithString:file].filePathURL;
 
-  NSString* filename =
-      DeriveTitleFromFilename(file_url, /*strip_extension=*/false);
-
-  return [URLAndTitle URLAndTitleWithURL:file_url.absoluteString
-                                   title:filename];
+  return [URLAndTitle URLAndTitleWithURL:file_url.absoluteString title:@""];
 }
 
 // Reads the given pasteboard, and returns URLs/titles found on it. If
@@ -386,14 +343,14 @@ NSArray<NSPasteboardItem*>* PasteboardItemsFromUrls(
     [item setString:url_string forType:NSPasteboardTypeString];
     [item setString:url_string forType:NSPasteboardTypeURL];
     if (title.length) {
-      [item setString:title forType:kUTTypeURLName];
+      [item setString:title forType:kUTTypeUrlName];
     }
 
     // Safari puts the "Web URLs and Titles" pasteboard type onto the first
     // pasteboard item.
     if (i == 0) {
       [item setPropertyList:@[ urls, titles ]
-                    forType:kUTTypeWebKitWebURLsWithTitles];
+                    forType:kUTTypeWebKitWebUrlsWithTitles];
     }
 
     [items addObject:item];
@@ -475,7 +432,6 @@ NSPasteboard* PasteboardFromBuffer(ClipboardBuffer buffer) {
       break;
     case ClipboardBuffer::kSelection:
       NOTREACHED();
-      break;
   }
 
   return [NSPasteboard pasteboardWithName:buffer_type];

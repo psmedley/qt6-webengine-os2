@@ -22,10 +22,10 @@ NativeSkiaOutputDeviceMetal::NativeSkiaOutputDeviceMetal(
     qCDebug(lcWebEngineCompositor, "Native Skia Output Device: Metal");
 
     SkColorType skColorType = kRGBA_8888_SkColorType;
-    capabilities_.sk_color_types[static_cast<int>(gfx::BufferFormat::RGBA_8888)] = skColorType;
-    capabilities_.sk_color_types[static_cast<int>(gfx::BufferFormat::RGBX_8888)] = skColorType;
-    capabilities_.sk_color_types[static_cast<int>(gfx::BufferFormat::BGRA_8888)] = skColorType;
-    capabilities_.sk_color_types[static_cast<int>(gfx::BufferFormat::BGRX_8888)] = skColorType;
+    capabilities_.sk_color_type_map[viz::SinglePlaneFormat::kRGBA_8888] = skColorType;
+    capabilities_.sk_color_type_map[viz::SinglePlaneFormat::kRGBX_8888] = skColorType;
+    capabilities_.sk_color_type_map[viz::SinglePlaneFormat::kBGRA_8888] = skColorType;
+    capabilities_.sk_color_type_map[viz::SinglePlaneFormat::kBGRX_8888] = skColorType;
 }
 
 NativeSkiaOutputDeviceMetal::~NativeSkiaOutputDeviceMetal() { }
@@ -49,7 +49,7 @@ QSGTexture *NativeSkiaOutputDeviceMetal::texture(QQuickWindow *win, uint32_t tex
 
     // This is a workaround to not to release metal texture too early.
     // In RHI, QMetalTexture wraps MTLTexture. QMetalTexture seems to be only destructed after the
-    // next MTLTexture is imported. The "old" MTLTexture can be still pontentially used by RHI
+    // next MTLTexture is imported. The "old" MTLTexture can be still potentially used by RHI
     // while QMetalTexture is not destructed. Metal Validation Layer also warns about it.
     // Delay releasing MTLTexture after the next one is presented.
     if (m_currentMetalTexture) {

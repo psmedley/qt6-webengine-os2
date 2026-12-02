@@ -8,10 +8,10 @@
 #include "include/private/chromium/GrVkSecondaryCBDrawContext.h"
 
 #include "include/core/SkImageInfo.h"
-#include "include/gpu/GrDirectContext.h"
-#include "include/gpu/GrRecordingContext.h"
+#include "include/gpu/ganesh/GrDirectContext.h"
+#include "include/gpu/ganesh/GrRecordingContext.h"
 #include "include/gpu/ganesh/vk/GrVkBackendSurface.h"
-#include "include/gpu/vk/GrVkTypes.h"
+#include "include/gpu/ganesh/vk/GrVkTypes.h"
 #include "include/private/chromium/GrDeferredDisplayList.h"
 #include "include/private/chromium/GrSurfaceCharacterization.h"
 #include "src/core/SkSurfacePriv.h"
@@ -106,13 +106,16 @@ SkCanvas* GrVkSecondaryCBDrawContext::getCanvas() {
     return fCachedCanvas.get();
 }
 
-void GrVkSecondaryCBDrawContext::flush() {
+GrDirectContext::FlushResult GrVkSecondaryCBDrawContext::flush() {
     auto dContext = GrAsDirectContext(fDevice->recordingContext());
 
     if (dContext) {
-        dContext->priv().flushSurface(fDevice->targetProxy());
-        dContext->submit();
+        GrDirectContext::FlushResult result = dContext->priv().flushSurface(fDevice->targetProxy());
+        result.fSuccess &= dContext->submit();
+        return result;
     }
+
+    return {/* fSuccess= */ false, GrSemaphoresSubmitted::kNo };
 }
 
 bool GrVkSecondaryCBDrawContext::wait(int numSemaphores,

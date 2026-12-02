@@ -51,6 +51,12 @@ class TextureStorage : public angle::Subject
     virtual bool isManaged() const                    = 0;
     virtual bool supportsNativeMipmapFunction() const = 0;
     virtual int getLevelCount() const                 = 0;
+    virtual int getLevelWidth(int mipLevel) const     = 0;
+    virtual int getLevelHeight(int mipLevel) const    = 0;
+    virtual int getLevelDepth(int mipLevel) const     = 0;
+    virtual GLenum getFormat() const                  = 0;
+
+    virtual bool isMultiplanar(const gl::Context *context) = 0;
 
     virtual angle::Result findRenderTarget(const gl::Context *context,
                                            const gl::ImageIndex &index,
@@ -85,6 +91,9 @@ class TextureStorage : public angle::Subject
     virtual angle::Result releaseMultisampledTexStorageForLevel(size_t level);
     virtual angle::Result resolveTexture(const gl::Context *context);
     virtual GLsizei getRenderToTextureSamples() const;
+
+    virtual void markLevelDirty(int mipLevel) {}
+    virtual void markDirty() {}
 
     // Called by outer object when label has changed via KHR_debug extension
     void setLabel(const std::string &newLabel);

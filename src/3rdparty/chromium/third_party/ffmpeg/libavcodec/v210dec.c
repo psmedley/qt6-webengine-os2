@@ -29,6 +29,7 @@
 #include "libavutil/imgutils.h"
 #include "libavutil/internal.h"
 #include "libavutil/intreadwrite.h"
+#include "libavutil/mem.h"
 #include "thread.h"
 
 typedef struct ThreadData {
@@ -40,6 +41,11 @@ typedef struct ThreadData {
 static av_cold int decode_init(AVCodecContext *avctx)
 {
     V210DecContext *s = avctx->priv_data;
+
+    if (s->custom_stride > 0 && s->custom_stride & 3) {
+        av_log(avctx, AV_LOG_ERROR, "custom_stride must be a multiple of 4\n");
+        return AVERROR(EINVAL);
+    }
 
     avctx->pix_fmt             = AV_PIX_FMT_YUV422P10;
     avctx->bits_per_raw_sample = 10;
@@ -161,6 +167,11 @@ static int decode_frame(AVCodecContext *avctx, AVFrame *pic,
         }
     }
 
+    if (stride > 0 && stride < v210_stride(avctx->width, 6)) {
+        av_log(avctx, AV_LOG_ERROR, "custom_stride %d is smaller than one row\n", stride);
+        return AVERROR_INVALIDDATA;
+    }
+
     if (stride == 0 && ((avctx->width & 1) || (int64_t)avctx->width * avctx->height > INT_MAX / 6)) {
         av_log(avctx, AV_LOG_ERROR, "Strideless v210 is not supported for size %dx%d\n", avctx->width, avctx->height);
         return AVERROR_INVALIDDATA;
@@ -185,9 +196,6 @@ static int decode_frame(AVCodecContext *avctx, AVFrame *pic,
 
     if ((ret = ff_thread_get_buffer(avctx, pic, 0)) < 0)
         return ret;
-
-    pic->pict_type = AV_PICTURE_TYPE_I;
-    pic->flags |= AV_FRAME_FLAG_KEY;
 
     if (stride) {
         td.stride = stride;

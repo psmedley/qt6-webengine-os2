@@ -13,11 +13,12 @@
 #include "devtools_frontend_qt.h"
 #include "base/functional/bind.h"
 #include "build/build_config.h"
-#include "chrome/browser/accessibility/accessibility_ui.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/webui/accessibility/accessibility_ui.h"
 #include "chrome/browser/ui/webui/device_log/device_log_ui.h"
 #include "chrome/browser/ui/webui/devtools/devtools_ui.h"
 #include "chrome/browser/ui/webui/net_internals/net_internals_ui.h"
+#include "chrome/browser/ui/webui/usb_internals/usb_internals_ui.h"
 #include "chrome/browser/ui/webui/user_actions/user_actions_ui.h"
 #include "chrome/common/url_constants.h"
 #include "content/public/browser/web_ui.h"
@@ -49,17 +50,9 @@
 // #include "chrome/browser/ui/webui/certificate_viewer_ui.h"
 // #endif
 
-// #if BUILDFLAG(ENABLE_EXTENSIONS)
-// #include "chrome/browser/extensions/extension_web_ui.h"
-// #include "chrome/browser/ui/webui/extensions/extensions_ui.h"
-// #include "chrome/common/extensions/extension_constants.h"
-// #include "extensions/browser/extension_registry.h"
-// #include "extensions/browser/extension_system.h"
-// #include "extensions/common/constants.h"
-// #include "extensions/common/extension.h"
-// #include "extensions/common/feature_switch.h"
-// #include "extensions/common/manifest.h"
-// #endif
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "extensions/webui/extensions_ui_qt.h"
+#endif
 
 using content::WebUI;
 using content::WebUIController;
@@ -83,7 +76,6 @@ std::unique_ptr<WebUIController> NewWebUI(WebUI *web_ui, const GURL & /*url*/)
 WebUIFactoryFunction GetWebUIFactoryFunction(WebUI *web_ui, Profile *profile, const GURL &url)
 {
     Q_UNUSED(web_ui);
-    Q_UNUSED(profile);
     // This will get called a lot to check all URLs, so do a quick check of other
     // schemes to filter out most URLs.
     if (!content::HasWebUIScheme(url))
@@ -108,6 +100,9 @@ WebUIFactoryFunction GetWebUIFactoryFunction(WebUI *web_ui, Profile *profile, co
     if (url.host_piece() == chrome::kChromeUIDeviceLogHost)
         return &NewWebUI<chromeos::DeviceLogUI>;
 
+    if (url.host_piece() == chrome::kChromeUIUsbInternalsHost)
+        return &NewWebUI<UsbInternalsUI>;
+
     if (url.host_piece() == chrome::kChromeUIVersionQtHost)
         return &NewWebUI<VersionUIQt>;
 
@@ -118,10 +113,11 @@ WebUIFactoryFunction GetWebUIFactoryFunction(WebUI *web_ui, Profile *profile, co
 //    if (url.host_piece() == chrome::kChromeUICertificateViewerHost)
 //        return &NewWebUI<CertificateViewerUI>;
 //#endif  // USE_NSS_CERTS && USE_AURA
-//#if BUILDFLAG(ENABLE_EXTENSIONS)
-//    if (url.host_piece() == chrome::kChromeUIExtensionsFrameHost)
-//        return &NewWebUI<extensions::ExtensionsUI>;
-//#endif
+#if QT_CONFIG(webengine_extensions)
+    if (url.host_piece() == chrome::kChromeUIExtensionsHost) {
+        return &NewWebUI<ExtensionsUIQt>;
+    }
+#endif
 //#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
 //    if (url.host_piece() == chrome::kChromeUIPrintHost &&
 //        !profile->GetPrefs()->GetBoolean(prefs::kPrintPreviewDisabled)) {

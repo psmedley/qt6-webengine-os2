@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/modules/mediastream/media_stream_video_track.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -12,7 +13,6 @@
 #include "base/location.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/ranges/algorithm.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
@@ -56,8 +56,8 @@ using EncodedVideoFrameInternalCallback =
 
 base::TimeDelta ComputeRefreshIntervalFromBounds(
     const base::TimeDelta required_min_refresh_interval,
-    const absl::optional<double>& min_frame_rate,
-    const absl::optional<double>& max_frame_rate) {
+    const std::optional<double>& min_frame_rate,
+    const std::optional<double>& max_frame_rate) {
   // Start with the default required refresh interval, and refine based on
   // constraints. If a minimum frameRate is provided, use that. Otherwise, use
   // the maximum frameRate if it happens to be less than the default.
@@ -131,7 +131,7 @@ void LogVideoFrameDropUMA(media::VideoCaptureFrameDropReason reason,
 // black frame is instead forwarded to the sinks at the same frame rate. A
 // disabled track does not forward data to encoded sinks.
 class MediaStreamVideoTrack::FrameDeliverer
-    : public WTF::ThreadSafeRefCounted<FrameDeliverer> {
+    : public ThreadSafeRefCounted<FrameDeliverer> {
  public:
   using VideoSinkId = WebMediaStreamSink*;
 
@@ -223,7 +223,7 @@ class MediaStreamVideoTrack::FrameDeliverer
       base::RepeatingCallback<void(const std::string&)> emit_log_message);
 
  private:
-  friend class WTF::ThreadSafeRefCounted<FrameDeliverer>;
+  friend class ThreadSafeRefCounted<FrameDeliverer>;
 
   // Struct containing sink id, frame delivery and frame dropped callbacks.
   struct VideoIdCallbacks {
@@ -447,21 +447,20 @@ void MediaStreamVideoTrack::FrameDeliverer::RemoveCallbackOnVideoTaskRunner(
     VideoSinkId id,
     const scoped_refptr<base::SingleThreadTaskRunner>& task_runner) {
   DCHECK(video_task_runner_->RunsTasksInCurrentSequence());
-  auto* it = callbacks_.begin();
-  for (; it != callbacks_.end(); ++it) {
-    if (it->id == id) {
+  auto to_remove = std::ranges::remove_if(callbacks_, [&](auto& t) {
+    if (t.id == id) {
       // Callback destruction needs to happen on the specified task runner.
       PostCrossThreadTask(
           *task_runner, FROM_HERE,
           CrossThreadBindOnce(
               [](VideoCaptureDeliverFrameInternalCallback frame,
                  VideoCaptureNotifyFrameDroppedInternalCallback dropped) {},
-              std::move(it->deliver_frame),
-              std::move(it->notify_frame_dropped)));
-      callbacks_.erase(it);
-      return;
+              std::move(t.deliver_frame), std::move(t.notify_frame_dropped)));
+      return true;
     }
-  }
+    return false;
+  });
+  callbacks_.erase(to_remove.begin(), to_remove.end());
 }
 
 void MediaStreamVideoTrack::FrameDeliverer::RemoveEncodedCallback(
@@ -749,10 +748,13 @@ scoped_refptr<media::VideoFrame>
 MediaStreamVideoTrack::FrameDeliverer::GetBlackFrame(
     const media::VideoFrame& reference_frame) {
   DCHECK(video_task_runner_->RunsTasksInCurrentSequence());
-  if (!black_frame_.get() ||
+  if (!black_frame_ ||
       black_frame_->natural_size() != reference_frame.natural_size()) {
     black_frame_ =
         media::VideoFrame::CreateBlackFrame(reference_frame.natural_size());
+    if (!black_frame_) {
+      return nullptr;
+    }
   }
 
   // Wrap |black_frame_| so we get a fresh timestamp we can modify. Frames
@@ -786,9 +788,9 @@ WebMediaStreamTrack MediaStreamVideoTrack::CreateVideoTrack(
 WebMediaStreamTrack MediaStreamVideoTrack::CreateVideoTrack(
     MediaStreamVideoSource* source,
     const VideoTrackAdapterSettings& adapter_settings,
-    const absl::optional<bool>& noise_reduction,
+    const std::optional<bool>& noise_reduction,
     bool is_screencast,
-    const absl::optional<double>& min_frame_rate,
+    const std::optional<double>& min_frame_rate,
     const ImageCaptureDeviceSettings* image_capture_device_settings,
     bool pan_tilt_zoom_allowed,
     MediaStreamVideoSource::ConstraintsOnceCallback callback,
@@ -826,38 +828,40 @@ MediaStreamVideoTrack::MediaStreamVideoTrack(
           source->GetTaskRunner(), source->video_task_runner(),
           weak_factory_.GetWeakPtr(), source->GetWeakPtr(), enabled,
           source->GetSubCaptureTargetVersion());
-  source->AddTrack(
-      this, VideoTrackAdapterSettings(),
+
+  // Create the callbacks struct.
+  MediaStreamVideoSourceCallbacks media_stream_callbacks;
+  media_stream_callbacks.deliver_frame_cb =
       ConvertToBaseRepeatingCallback(CrossThreadBindRepeating(
-          &MediaStreamVideoTrack::FrameDeliverer::DeliverFrameOnVideoTaskRunner,
-          frame_deliverer_)),
-      ConvertToBaseRepeatingCallback(
-          CrossThreadBindRepeating(&MediaStreamVideoTrack::FrameDeliverer::
-                                       OnFrameDroppedOnVideoTaskRunner,
-                                   frame_deliverer_)),
+          &FrameDeliverer::DeliverFrameOnVideoTaskRunner, frame_deliverer_));
+  media_stream_callbacks.frame_dropped_cb =
       ConvertToBaseRepeatingCallback(CrossThreadBindRepeating(
-          &MediaStreamVideoTrack::FrameDeliverer::
-              DeliverEncodedVideoFrameOnVideoTaskRunner,
-          frame_deliverer_)),
+          &FrameDeliverer::OnFrameDroppedOnVideoTaskRunner, frame_deliverer_));
+  media_stream_callbacks.encoded_frame_cb = ConvertToBaseRepeatingCallback(
+      CrossThreadBindRepeating(&MediaStreamVideoTrack::FrameDeliverer::
+                                   DeliverEncodedVideoFrameOnVideoTaskRunner,
+                               frame_deliverer_));
+  media_stream_callbacks.sub_capture_target_version_cb =
       ConvertToBaseRepeatingCallback(CrossThreadBindRepeating(
-          &MediaStreamVideoTrack::FrameDeliverer::
-              NewSubCaptureTargetVersionOnVideoTaskRunner,
-          frame_deliverer_)),
-      base::BindPostTaskToCurrentDefault(WTF::BindRepeating(
-          &MediaStreamVideoTrack::SetSizeAndComputedFrameRate,
-          weak_factory_.GetWeakPtr())),
-      base::BindPostTaskToCurrentDefault(
-          WTF::BindRepeating(&MediaStreamVideoTrack::set_computed_source_format,
-                             weak_factory_.GetWeakPtr())),
-      std::move(callback));
+          &FrameDeliverer::NewSubCaptureTargetVersionOnVideoTaskRunner,
+          frame_deliverer_));
+  media_stream_callbacks.settings_cb = base::BindPostTaskToCurrentDefault(
+      WTF::BindRepeating(&MediaStreamVideoTrack::SetVideoFrameSettings,
+                         weak_factory_.GetWeakPtr()));
+  media_stream_callbacks.format_cb = base::BindPostTaskToCurrentDefault(
+      WTF::BindRepeating(&MediaStreamVideoTrack::set_computed_source_format,
+                         weak_factory_.GetWeakPtr()));
+
+  source->AddTrack(this, VideoTrackAdapterSettings(),
+                   std::move(media_stream_callbacks), std::move(callback));
 }
 
 MediaStreamVideoTrack::MediaStreamVideoTrack(
     MediaStreamVideoSource* source,
     const VideoTrackAdapterSettings& adapter_settings,
-    const absl::optional<bool>& noise_reduction,
+    const std::optional<bool>& noise_reduction,
     bool is_screen_cast,
-    const absl::optional<double>& min_frame_rate,
+    const std::optional<double>& min_frame_rate,
     const ImageCaptureDeviceSettings* image_capture_device_settings,
     bool pan_tilt_zoom_allowed,
     MediaStreamVideoSource::ConstraintsOnceCallback callback,
@@ -869,8 +873,8 @@ MediaStreamVideoTrack::MediaStreamVideoTrack(
       min_frame_rate_(min_frame_rate),
       image_capture_device_settings_(
           image_capture_device_settings
-              ? absl::make_optional(*image_capture_device_settings)
-              : absl::nullopt),
+              ? std::make_optional(*image_capture_device_settings)
+              : std::nullopt),
       pan_tilt_zoom_allowed_(pan_tilt_zoom_allowed),
       source_(source->GetWeakPtr()) {
   frame_deliverer_ =
@@ -878,30 +882,33 @@ MediaStreamVideoTrack::MediaStreamVideoTrack(
           source->GetTaskRunner(), source->video_task_runner(),
           weak_factory_.GetWeakPtr(), source->GetWeakPtr(), enabled,
           source->GetSubCaptureTargetVersion());
-  source->AddTrack(
-      this, adapter_settings,
+
+  // Create the callbacks struct
+  MediaStreamVideoSourceCallbacks media_stream_callbacks;
+
+  media_stream_callbacks.deliver_frame_cb =
       ConvertToBaseRepeatingCallback(CrossThreadBindRepeating(
-          &MediaStreamVideoTrack::FrameDeliverer::DeliverFrameOnVideoTaskRunner,
-          frame_deliverer_)),
-      ConvertToBaseRepeatingCallback(
-          CrossThreadBindRepeating(&MediaStreamVideoTrack::FrameDeliverer::
-                                       OnFrameDroppedOnVideoTaskRunner,
-                                   frame_deliverer_)),
+          &FrameDeliverer::DeliverFrameOnVideoTaskRunner, frame_deliverer_));
+  media_stream_callbacks.frame_dropped_cb =
       ConvertToBaseRepeatingCallback(CrossThreadBindRepeating(
-          &MediaStreamVideoTrack::FrameDeliverer::
-              DeliverEncodedVideoFrameOnVideoTaskRunner,
-          frame_deliverer_)),
+          &FrameDeliverer::OnFrameDroppedOnVideoTaskRunner, frame_deliverer_));
+  media_stream_callbacks.encoded_frame_cb = ConvertToBaseRepeatingCallback(
+      CrossThreadBindRepeating(&MediaStreamVideoTrack::FrameDeliverer::
+                                   DeliverEncodedVideoFrameOnVideoTaskRunner,
+                               frame_deliverer_));
+  media_stream_callbacks.sub_capture_target_version_cb =
       ConvertToBaseRepeatingCallback(CrossThreadBindRepeating(
-          &MediaStreamVideoTrack::FrameDeliverer::
-              NewSubCaptureTargetVersionOnVideoTaskRunner,
-          frame_deliverer_)),
-      base::BindPostTaskToCurrentDefault(WTF::BindRepeating(
-          &MediaStreamVideoTrack::SetSizeAndComputedFrameRate,
-          weak_factory_.GetWeakPtr())),
-      base::BindPostTaskToCurrentDefault(
-          WTF::BindRepeating(&MediaStreamVideoTrack::set_computed_source_format,
-                             weak_factory_.GetWeakPtr())),
-      std::move(callback));
+          &FrameDeliverer::NewSubCaptureTargetVersionOnVideoTaskRunner,
+          frame_deliverer_));
+  media_stream_callbacks.settings_cb = base::BindPostTaskToCurrentDefault(
+      WTF::BindRepeating(&MediaStreamVideoTrack::SetVideoFrameSettings,
+                         weak_factory_.GetWeakPtr()));
+  media_stream_callbacks.format_cb = base::BindPostTaskToCurrentDefault(
+      WTF::BindRepeating(&MediaStreamVideoTrack::set_computed_source_format,
+                         weak_factory_.GetWeakPtr()));
+
+  source->AddTrack(this, adapter_settings_, std::move(media_stream_callbacks),
+                   std::move(callback));
 }
 
 MediaStreamVideoTrack::~MediaStreamVideoTrack() {
@@ -943,8 +950,8 @@ static void AddSinkInternal(Vector<WebMediaStreamSink*>* sinks,
 
 static void RemoveSinkInternal(Vector<WebMediaStreamSink*>* sinks,
                                WebMediaStreamSink* sink) {
-  auto** it = base::ranges::find(*sinks, sink);
-  DCHECK(it != sinks->end());
+  auto it = std::ranges::find(*sinks, sink);
+  CHECK(it != sinks->end());
   sinks->erase(it);
 }
 
@@ -1089,8 +1096,25 @@ void MediaStreamVideoTrack::SetContentHint(
 void MediaStreamVideoTrack::StopAndNotify(base::OnceClosure callback) {
   DCHECK_CALLED_ON_VALID_THREAD(main_render_thread_checker_);
   if (source_) {
-    source_->RemoveTrack(this, std::move(callback));
-    source_ = nullptr;
+    // MediaStreamVideoSource::RemoveTrack() stops the source if this was its
+    // last track. That synchronously fires 'ended' on other
+    // MediaStreamTrackImpls sharing the source, which runs script, which can
+    // trigger a GC. If nothing else references the MediaStreamComponentImpl
+    // owning |this|, its pre-finalizer deletes |this| while this frame is still
+    // on the stack. See https://crbug.com/576215540.
+    //
+    // Clear |source_| before calling RemoveTrack() so that the re-entrant
+    // Stop() call from ~MediaStreamVideoTrack() does not try to remove |this|
+    // from the source a second time. The destructor's Stop() call takes care
+    // of ending the sinks and stopping |refresh_timer_|, and |callback| is
+    // owned by the source once RemoveTrack() has been called, so there is
+    // nothing left to do here if |this| is gone.
+    base::WeakPtr<MediaStreamVideoTrack> weak_this = weak_factory_.GetWeakPtr();
+    MediaStreamVideoSource* source = std::exchange(source_, nullptr).get();
+    source->RemoveTrack(this, std::move(callback));
+    if (!weak_this) {
+      return;
+    }
   } else if (callback) {
     std::move(callback).Run();
   }
@@ -1110,7 +1134,7 @@ void MediaStreamVideoTrack::GetSettings(
     settings.aspect_ratio = static_cast<double>(width_) / height_;
   }
 
-  if (absl::optional<media::VideoCaptureFormat> format =
+  if (std::optional<media::VideoCaptureFormat> format =
           source_->GetCurrentFormat()) {
     // For local capture-based tracks, the frame rate returned by
     // MediaStreamTrack.getSettings() must be the configured frame rate. In case
@@ -1119,7 +1143,7 @@ void MediaStreamVideoTrack::GetSettings(
     // configured frame rate is the frame rate reported by the device.
     // Decimation occurs only when the adapter frame rate is lower than the
     // device frame rate.
-    absl::optional<double> adapter_frame_rate =
+    std::optional<double> adapter_frame_rate =
         adapter_settings_.max_frame_rate();
     settings.frame_rate =
         (!adapter_frame_rate || *adapter_frame_rate > format->frame_rate)
@@ -1127,7 +1151,7 @@ void MediaStreamVideoTrack::GetSettings(
             : *adapter_frame_rate;
   } else {
     // For other tracks, use the computed frame rate reported via
-    // SetSizeAndComputedFrameRate().
+    // SetVideoFrameSettings().
     if (computed_frame_rate_)
       settings.frame_rate = *computed_frame_rate_;
   }
@@ -1143,6 +1167,9 @@ void MediaStreamVideoTrack::GetSettings(
     settings.logical_surface = info->logical_surface;
     settings.cursor = info->cursor;
   }
+
+  settings.physical_frame_size = captured_frame_physical_size_;
+  settings.device_scale_factor = device_scale_factor_;
 }
 
 MediaStreamTrackPlatform::VideoFrameStats
@@ -1219,6 +1246,27 @@ void MediaStreamVideoTrack::OnReadyStateChanged(
   Vector<WebMediaStreamSink*> encoded_sinks_copy(encoded_sinks_);
   for (auto* encoded_sink : encoded_sinks_copy)
     encoded_sink->OnReadyStateChanged(state);
+}
+
+void MediaStreamVideoTrack::SetVideoFrameSettings(
+    gfx::Size frame_size,
+    double frame_rate,
+    std::optional<gfx::Size> metadata_source_size,
+    std::optional<float> device_scale_factor) {
+  width_ = frame_size.width();
+  height_ = frame_size.height();
+  computed_frame_rate_ = frame_rate;
+
+  bool resolution_changed =
+      (captured_frame_physical_size_ != metadata_source_size) ||
+      (device_scale_factor_ != device_scale_factor);
+
+  captured_frame_physical_size_ = metadata_source_size;
+  device_scale_factor_ = device_scale_factor;
+
+  if (resolution_changed && captured_surface_resolution_callback_) {
+    captured_surface_resolution_callback_.Run(/*has_changed=*/true);
+  }
 }
 
 void MediaStreamVideoTrack::SetMinimumFrameRate(double min_frame_rate) {

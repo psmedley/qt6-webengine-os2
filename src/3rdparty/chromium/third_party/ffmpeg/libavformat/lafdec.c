@@ -19,9 +19,12 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "libavutil/intfloat.h"
 #include "libavutil/intreadwrite.h"
+#include "libavutil/mem.h"
 #include "avformat.h"
 #include "avio_internal.h"
+#include "demux.h"
 #include "internal.h"
 
 #define MAX_STREAMS 4096
@@ -147,8 +150,8 @@ static int laf_read_header(AVFormatContext *ctx)
     if (!s->data)
         return AVERROR(ENOMEM);
 
-    for (int st = 0; st < st_count; st++) {
-        StreamParams *stp = &s->p[st];
+    for (unsigned i = 0; i < st_count; i++) {
+        StreamParams *stp = &s->p[i];
         AVCodecParameters *par;
         AVStream *st = avformat_new_stream(ctx, NULL);
         if (!st)
@@ -196,13 +199,8 @@ again:
             uint8_t val = s->header[i];
 
             for (int j = 0; j < 8 && cur_st < ctx->nb_streams; j++, cur_st++) {
-                StreamParams *stp = &s->p[st_index];
-
-                stp->stored = 0;
-                if (val & 1) {
-                    stp->stored = 1;
-                    st_count++;
-                }
+                s->p[st_index].stored = val & 1;
+                st_count             += val & 1;
                 val >>= 1;
                 st_index++;
             }
@@ -277,16 +275,16 @@ static int laf_read_seek(AVFormatContext *ctx, int stream_index,
     return -1;
 }
 
-const AVInputFormat ff_laf_demuxer = {
-    .name           = "laf",
-    .long_name      = NULL_IF_CONFIG_SMALL("LAF (Limitless Audio Format)"),
+const FFInputFormat ff_laf_demuxer = {
+    .p.name         = "laf",
+    .p.long_name    = NULL_IF_CONFIG_SMALL("LAF (Limitless Audio Format)"),
+    .p.extensions   = "laf",
+    .p.flags        = AVFMT_GENERIC_INDEX,
     .priv_data_size = sizeof(LAFContext),
     .read_probe     = laf_probe,
     .read_header    = laf_read_header,
     .read_packet    = laf_read_packet,
     .read_close     = laf_read_close,
     .read_seek      = laf_read_seek,
-    .extensions     = "laf",
-    .flags          = AVFMT_GENERIC_INDEX,
-    .flags_internal = FF_FMT_INIT_CLEANUP,
+    .flags_internal = FF_INFMT_FLAG_INIT_CLEANUP,
 };

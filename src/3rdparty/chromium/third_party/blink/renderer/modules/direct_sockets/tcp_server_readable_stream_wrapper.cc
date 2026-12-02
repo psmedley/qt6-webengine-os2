@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/modules/direct_sockets/tcp_server_readable_stream_wrapper.h"
 
+#include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
 #include "third_party/blink/renderer/core/streams/readable_stream.h"
@@ -59,7 +60,8 @@ void TCPServerReadableStreamWrapper::CloseStream() {
 
   tcp_server_socket_.reset();
 
-  std::move(on_close_).Run(/*exception=*/v8::Local<v8::Value>());
+  std::move(on_close_).Run(/*exception=*/v8::Local<v8::Value>(),
+                           /*net_error=*/net::OK);
 }
 
 void TCPServerReadableStreamWrapper::ErrorStream(int32_t error_code) {
@@ -67,6 +69,10 @@ void TCPServerReadableStreamWrapper::ErrorStream(int32_t error_code) {
     return;
   }
   SetState(State::kAborted);
+
+  // Error codes are negative.
+  base::UmaHistogramSparse("DirectSockets.TCPServerReadableStreamError",
+                           -error_code);
 
   tcp_server_socket_.reset();
 
@@ -79,7 +85,7 @@ void TCPServerReadableStreamWrapper::ErrorStream(int32_t error_code) {
       script_state->GetIsolate(), DOMExceptionCode::kNetworkError,
       String{"Server socket closed: " + net::ErrorToString(error_code)});
   Controller()->Error(exception);
-  std::move(on_close_).Run(exception);
+  std::move(on_close_).Run(exception, error_code);
 }
 
 void TCPServerReadableStreamWrapper::Trace(Visitor* visitor) const {
@@ -91,7 +97,7 @@ void TCPServerReadableStreamWrapper::OnAccept(
     mojo::PendingReceiver<network::mojom::blink::SocketObserver>
         socket_observer,
     int result,
-    const absl::optional<net::IPEndPoint>& remote_addr,
+    const std::optional<net::IPEndPoint>& remote_addr,
     mojo::PendingRemote<network::mojom::blink::TCPConnectedSocket>
         tcp_socket_remote,
     mojo::ScopedDataPipeConsumerHandle receive_stream,

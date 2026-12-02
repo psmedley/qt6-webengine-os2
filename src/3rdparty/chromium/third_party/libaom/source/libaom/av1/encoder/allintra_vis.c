@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2021, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -13,6 +13,8 @@
 
 #include "config/aom_config.h"
 
+#include "aom_util/aom_pthread.h"
+
 #if CONFIG_TFLITE
 #include "tensorflow/lite/c/c_api.h"
 #include "av1/encoder/deltaq4_model.c"
@@ -23,6 +25,7 @@
 #include "av1/common/idct.h"
 #include "av1/common/reconinter.h"
 #include "av1/encoder/allintra_vis.h"
+#include "av1/encoder/aq_variance.h"
 #include "av1/encoder/encoder.h"
 #include "av1/encoder/ethread.h"
 #include "av1/encoder/hybrid_fwd_txfm.h"
@@ -31,6 +34,11 @@
 
 #define MB_WIENER_PRED_BLOCK_SIZE BLOCK_128X128
 #define MB_WIENER_PRED_BUF_STRIDE 128
+
+// Maximum delta-q range allowed for Variance Boost after scaling
+#define VAR_BOOST_MAX_DELTAQ_RANGE 80
+// Maximum quantization step boost allowed for Variance Boost
+#define VAR_BOOST_MAX_BOOST 8.0
 
 void av1_alloc_mb_wiener_var_pred_buf(AV1_COMMON *cm, ThreadData *td) {
   const int is_high_bitdepth = is_cur_buf_hbd(&td->mb.e_mbd);
@@ -51,34 +59,41 @@ void av1_dealloc_mb_wiener_var_pred_buf(ThreadData *td) {
 
 void av1_init_mb_wiener_var_buffer(AV1_COMP *cpi) {
   AV1_COMMON *cm = &cpi->common;
+  const int current_size = cpi->frame_info.mi_rows * cpi->frame_info.mi_cols;
 
   // This block size is also used to determine number of workers in
   // multi-threading. If it is changed, one needs to change it accordingly in
   // "compute_num_ai_workers()".
   cpi->weber_bsize = BLOCK_8X8;
 
-  if (cpi->oxcf.enable_rate_guide_deltaq) {
-    if (cpi->mb_weber_stats && cpi->prep_rate_estimates &&
-        cpi->ext_rate_distribution)
-      return;
-  } else {
-    if (cpi->mb_weber_stats) return;
+  if (cpi->mb_weber_stats && cpi->mb_weber_stats_alloc_size < current_size) {
+    aom_free(cpi->mb_weber_stats);
+    cpi->mb_weber_stats = NULL;
+    aom_free(cpi->prep_rate_estimates);
+    cpi->prep_rate_estimates = NULL;
+    aom_free(cpi->ext_rate_distribution);
+    cpi->ext_rate_distribution = NULL;
+    cpi->mb_weber_stats_alloc_size = 0;
   }
 
-  CHECK_MEM_ERROR(cm, cpi->mb_weber_stats,
-                  aom_calloc(cpi->frame_info.mi_rows * cpi->frame_info.mi_cols,
-                             sizeof(*cpi->mb_weber_stats)));
+  if (!cpi->mb_weber_stats) {
+    CHECK_MEM_ERROR(cm, cpi->mb_weber_stats,
+                    aom_calloc(current_size, sizeof(*cpi->mb_weber_stats)));
+    cpi->mb_weber_stats_alloc_size = current_size;
+  }
 
   if (cpi->oxcf.enable_rate_guide_deltaq) {
-    CHECK_MEM_ERROR(
-        cm, cpi->prep_rate_estimates,
-        aom_calloc(cpi->frame_info.mi_rows * cpi->frame_info.mi_cols,
-                   sizeof(*cpi->prep_rate_estimates)));
+    if (!cpi->prep_rate_estimates) {
+      CHECK_MEM_ERROR(cm, cpi->prep_rate_estimates,
+                      aom_calloc(cpi->mb_weber_stats_alloc_size,
+                                 sizeof(*cpi->prep_rate_estimates)));
+    }
 
-    CHECK_MEM_ERROR(
-        cm, cpi->ext_rate_distribution,
-        aom_calloc(cpi->frame_info.mi_rows * cpi->frame_info.mi_cols,
-                   sizeof(*cpi->ext_rate_distribution)));
+    if (!cpi->ext_rate_distribution) {
+      CHECK_MEM_ERROR(cm, cpi->ext_rate_distribution,
+                      aom_calloc(cpi->mb_weber_stats_alloc_size,
+                                 sizeof(*cpi->ext_rate_distribution)));
+    }
   }
 }
 
@@ -95,7 +110,8 @@ static int64_t get_satd(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
 
   for (int row = mi_row; row < mi_row + mi_high; row += mi_step) {
     for (int col = mi_col; col < mi_col + mi_wide; col += mi_step) {
-      if (row >= cm->mi_params.mi_rows || col >= cm->mi_params.mi_cols)
+      if (row < 0 || col < 0 || row >= cm->mi_params.mi_rows ||
+          col >= cm->mi_params.mi_cols)
         continue;
 
       satd += cpi->mb_weber_stats[(row / mi_step) * mb_stride + (col / mi_step)]
@@ -104,10 +120,10 @@ static int64_t get_satd(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
     }
   }
 
-  if (mb_count) satd = (int)(satd / mb_count);
+  if (mb_count) satd = satd / mb_count;
   satd = AOMMAX(1, satd);
 
-  return (int)satd;
+  return satd;
 }
 
 static int64_t get_sse(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
@@ -123,7 +139,8 @@ static int64_t get_sse(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
 
   for (int row = mi_row; row < mi_row + mi_high; row += mi_step) {
     for (int col = mi_col; col < mi_col + mi_wide; col += mi_step) {
-      if (row >= cm->mi_params.mi_rows || col >= cm->mi_params.mi_cols)
+      if (row < 0 || col < 0 || row >= cm->mi_params.mi_rows ||
+          col >= cm->mi_params.mi_cols)
         continue;
 
       distortion +=
@@ -133,15 +150,15 @@ static int64_t get_sse(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
     }
   }
 
-  if (mb_count) distortion = (int)(distortion / mb_count);
+  if (mb_count) distortion = distortion / mb_count;
   distortion = AOMMAX(1, distortion);
 
-  return (int)distortion;
+  return distortion;
 }
 
-static double get_max_scale(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
-                            int mi_col) {
-  AV1_COMMON *const cm = &cpi->common;
+static double get_max_scale(const AV1_COMP *const cpi, BLOCK_SIZE bsize,
+                            int mi_row, int mi_col) {
+  const AV1_COMMON *const cm = &cpi->common;
   const int mi_wide = mi_size_wide[bsize];
   const int mi_high = mi_size_high[bsize];
   const int mi_step = mi_size_wide[cpi->weber_bsize];
@@ -150,9 +167,10 @@ static double get_max_scale(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
 
   for (int row = mi_row; row < mi_row + mi_high; row += mi_step) {
     for (int col = mi_col; col < mi_col + mi_wide; col += mi_step) {
-      if (row >= cm->mi_params.mi_rows || col >= cm->mi_params.mi_cols)
+      if (row < 0 || col < 0 || row >= cm->mi_params.mi_rows ||
+          col >= cm->mi_params.mi_cols)
         continue;
-      WeberStats *weber_stats =
+      const WeberStats *weber_stats =
           &cpi->mb_weber_stats[(row / mi_step) * mb_stride + (col / mi_step)];
       if (weber_stats->max_scale < 1.0) continue;
       if (weber_stats->max_scale < min_max_scale)
@@ -162,9 +180,9 @@ static double get_max_scale(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
   return min_max_scale;
 }
 
-static int get_window_wiener_var(AV1_COMP *const cpi, BLOCK_SIZE bsize,
+static int get_window_wiener_var(const AV1_COMP *const cpi, BLOCK_SIZE bsize,
                                  int mi_row, int mi_col) {
-  AV1_COMMON *const cm = &cpi->common;
+  const AV1_COMMON *const cm = &cpi->common;
   const int mi_wide = mi_size_wide[bsize];
   const int mi_high = mi_size_high[bsize];
 
@@ -178,10 +196,11 @@ static int get_window_wiener_var(AV1_COMP *const cpi, BLOCK_SIZE bsize,
 
   for (int row = mi_row; row < mi_row + mi_high; row += mi_step) {
     for (int col = mi_col; col < mi_col + mi_wide; col += mi_step) {
-      if (row >= cm->mi_params.mi_rows || col >= cm->mi_params.mi_cols)
+      if (row < 0 || col < 0 || row >= cm->mi_params.mi_rows ||
+          col >= cm->mi_params.mi_cols)
         continue;
 
-      WeberStats *weber_stats =
+      const WeberStats *weber_stats =
           &cpi->mb_weber_stats[(row / mi_step) * mb_stride + (col / mi_step)];
 
       base_num += ((double)weber_stats->distortion) *
@@ -198,6 +217,7 @@ static int get_window_wiener_var(AV1_COMP *const cpi, BLOCK_SIZE bsize,
     }
   }
 
+  if (mb_count == 0) return 1;
   sb_wiener_var =
       (int)(((base_num + base_reg) / (base_den + base_reg)) / mb_count);
   sb_wiener_var = AOMMAX(1, sb_wiener_var);
@@ -205,9 +225,9 @@ static int get_window_wiener_var(AV1_COMP *const cpi, BLOCK_SIZE bsize,
   return (int)sb_wiener_var;
 }
 
-static int get_var_perceptual_ai(AV1_COMP *const cpi, BLOCK_SIZE bsize,
+static int get_var_perceptual_ai(const AV1_COMP *const cpi, BLOCK_SIZE bsize,
                                  int mi_row, int mi_col) {
-  AV1_COMMON *const cm = &cpi->common;
+  const AV1_COMMON *const cm = &cpi->common;
   const int mi_wide = mi_size_wide[bsize];
   const int mi_high = mi_size_high[bsize];
 
@@ -341,8 +361,10 @@ void av1_calc_mb_wiener_var_row(AV1_COMP *const cpi, MACROBLOCK *x,
           xd, cm->seq_params->sb_size, cm->seq_params->enable_intra_edge_filter,
           block_size, block_size, tx_size, mode, 0, 0, FILTER_INTRA_MODES,
           mb_buffer, buf_stride, dst_buffer, dst_buffer_stride, 0, 0, 0);
-      av1_subtract_block(bd_info, block_size, block_size, src_diff, block_size,
-                         mb_buffer, buf_stride, dst_buffer, dst_buffer_stride);
+      av1_subtract_block(x, block_size, block_size, src_diff, block_size,
+                         mb_buffer, buf_stride, dst_buffer, dst_buffer_stride,
+                         PLANE_TYPE_Y, bsize, 0, 0, DCT_DCT,
+                         cpi->do_border_pad);
       av1_quick_txfm(0, tx_size, bd_info, src_diff, block_size, coeff);
       int intra_cost = aom_satd(coeff, coeff_count);
       if (intra_cost < best_intra_cost) {
@@ -355,8 +377,9 @@ void av1_calc_mb_wiener_var_row(AV1_COMP *const cpi, MACROBLOCK *x,
         xd, cm->seq_params->sb_size, cm->seq_params->enable_intra_edge_filter,
         block_size, block_size, tx_size, best_mode, 0, 0, FILTER_INTRA_MODES,
         mb_buffer, buf_stride, dst_buffer, dst_buffer_stride, 0, 0, 0);
-    av1_subtract_block(bd_info, block_size, block_size, src_diff, block_size,
-                       mb_buffer, buf_stride, dst_buffer, dst_buffer_stride);
+    av1_subtract_block(x, block_size, block_size, src_diff, block_size,
+                       mb_buffer, buf_stride, dst_buffer, dst_buffer_stride,
+                       PLANE_TYPE_Y, bsize, 0, 0, DCT_DCT, cpi->do_border_pad);
     av1_quick_txfm(0, tx_size, bd_info, src_diff, block_size, coeff);
 
     const struct macroblock_plane *const p = &x->plane[0];
@@ -588,7 +611,7 @@ void av1_set_mb_wiener_variance(AV1_COMP *cpi) {
           &cm->cur_frame->buf, cm->width, cm->height, seq_params->subsampling_x,
           seq_params->subsampling_y, seq_params->use_highbitdepth,
           cpi->oxcf.border_in_pixels, cm->features.byte_alignment, NULL, NULL,
-          NULL, cpi->image_pyramid_levels, 0))
+          NULL, cpi->alloc_pyramid, 0))
     aom_internal_error(cm->error, AOM_CODEC_MEM_ERROR,
                        "Failed to allocate frame buffer");
   av1_alloc_mb_wiener_var_pred_buf(&cpi->common, &cpi->td);
@@ -677,18 +700,22 @@ void av1_set_mb_wiener_variance(AV1_COMP *cpi) {
   av1_dealloc_mb_wiener_var_pred_buf(&cpi->td);
 }
 
-static int get_rate_guided_quantizer(AV1_COMP *const cpi, BLOCK_SIZE bsize,
-                                     int mi_row, int mi_col) {
+static int get_rate_guided_quantizer(const AV1_COMP *const cpi,
+                                     BLOCK_SIZE bsize, int mi_row, int mi_col) {
+  const AV1_COMMON *const cm = &cpi->common;
   // Calculation uses 8x8.
   const int mb_step = mi_size_wide[cpi->weber_bsize];
   // Accumulate to 16x16
   const int block_step = mi_size_wide[BLOCK_16X16];
   double sb_rate_hific = 0.0;
   double sb_rate_uniform = 0.0;
-  for (int row = mi_row; row < mi_row + mi_size_wide[bsize];
+  for (int row = mi_row; row < mi_row + mi_size_high[bsize];
        row += block_step) {
-    for (int col = mi_col; col < mi_col + mi_size_high[bsize];
+    for (int col = mi_col; col < mi_col + mi_size_wide[bsize];
          col += block_step) {
+      if (row < 0 || col < 0 || row >= cm->mi_params.mi_rows ||
+          col >= cm->mi_params.mi_cols)
+        continue;
       sb_rate_hific +=
           cpi->ext_rate_distribution[(row / mb_step) * cpi->frame_info.mi_cols +
                                      (col / mb_step)];
@@ -697,6 +724,10 @@ static int get_rate_guided_quantizer(AV1_COMP *const cpi, BLOCK_SIZE bsize,
         for (int c = 0; c < block_step; c += mb_step) {
           const int this_row = row + r;
           const int this_col = col + c;
+          if (this_row < 0 || this_col < 0 ||
+              this_row >= cm->mi_params.mi_rows ||
+              this_col >= cm->mi_params.mi_cols)
+            continue;
           sb_rate_uniform +=
               cpi->prep_rate_estimates[(this_row / mb_step) *
                                            cpi->frame_info.mi_cols +
@@ -716,7 +747,6 @@ static int get_rate_guided_quantizer(AV1_COMP *const cpi, BLOCK_SIZE bsize,
   double min_max_scale = AOMMAX(1.0, get_max_scale(cpi, bsize, mi_row, mi_col));
   scale = 1.0 / AOMMIN(1.0 / scale, min_max_scale);
 
-  AV1_COMMON *const cm = &cpi->common;
   const int base_qindex = cm->quant_params.base_qindex;
   int offset =
       av1_get_deltaq_offset(cm->seq_params->bit_depth, base_qindex, scale);
@@ -732,13 +762,13 @@ static int get_rate_guided_quantizer(AV1_COMP *const cpi, BLOCK_SIZE bsize,
   return qindex;
 }
 
-int av1_get_sbq_perceptual_ai(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
-                              int mi_col) {
+int av1_get_sbq_perceptual_ai(const AV1_COMP *const cpi, BLOCK_SIZE bsize,
+                              int mi_row, int mi_col) {
   if (cpi->oxcf.enable_rate_guide_deltaq) {
     return get_rate_guided_quantizer(cpi, bsize, mi_row, mi_col);
   }
 
-  AV1_COMMON *const cm = &cpi->common;
+  const AV1_COMMON *const cm = &cpi->common;
   const int base_qindex = cm->quant_params.base_qindex;
   int sb_wiener_var = get_var_perceptual_ai(cpi, bsize, mi_row, mi_col);
   int offset = 0;
@@ -763,12 +793,19 @@ int av1_get_sbq_perceptual_ai(AV1_COMP *const cpi, BLOCK_SIZE bsize, int mi_row,
 
 void av1_init_mb_ur_var_buffer(AV1_COMP *cpi) {
   AV1_COMMON *cm = &cpi->common;
+  const int current_size = cpi->frame_info.mb_rows * cpi->frame_info.mb_cols;
 
-  if (cpi->mb_delta_q) return;
+  if (cpi->mb_delta_q && cpi->mb_delta_q_alloc_size < current_size) {
+    aom_free(cpi->mb_delta_q);
+    cpi->mb_delta_q = NULL;
+    cpi->mb_delta_q_alloc_size = 0;
+  }
 
-  CHECK_MEM_ERROR(cm, cpi->mb_delta_q,
-                  aom_calloc(cpi->frame_info.mb_rows * cpi->frame_info.mb_cols,
-                             sizeof(*cpi->mb_delta_q)));
+  if (!cpi->mb_delta_q) {
+    CHECK_MEM_ERROR(cm, cpi->mb_delta_q,
+                    aom_calloc(current_size, sizeof(*cpi->mb_delta_q)));
+    cpi->mb_delta_q_alloc_size = current_size;
+  }
 }
 
 #if CONFIG_TFLITE
@@ -1034,10 +1071,11 @@ void av1_set_mb_ur_variance(AV1_COMP *cpi) {
 }
 #endif
 
-int av1_get_sbq_user_rating_based(AV1_COMP *const cpi, int mi_row, int mi_col) {
+int av1_get_sbq_user_rating_based(const AV1_COMP *const cpi, int mi_row,
+                                  int mi_col) {
   const BLOCK_SIZE bsize = cpi->common.seq_params->sb_size;
   const CommonModeInfoParams *const mi_params = &cpi->common.mi_params;
-  AV1_COMMON *const cm = &cpi->common;
+  const AV1_COMMON *const cm = &cpi->common;
   const int base_qindex = cm->quant_params.base_qindex;
   if (base_qindex == MINQ || base_qindex == MAXQ) return base_qindex;
 
@@ -1053,3 +1091,62 @@ int av1_get_sbq_user_rating_based(AV1_COMP *const cpi, int mi_row, int mi_col) {
 
   return qindex;
 }
+
+#if !CONFIG_REALTIME_ONLY
+
+// Variance Boost: a variance adaptive quantization implementation
+// SVT-AV1 appendix with an overview and a graphical, step-by-step explanation
+// of the implementation
+// https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/master/Docs/Appendix-Variance-Boost.md
+int av1_get_sbq_variance_boost(const AV1_COMP *cpi, const MACROBLOCK *x) {
+  const AV1_COMMON *cm = &cpi->common;
+  const int base_qindex = cm->quant_params.base_qindex;
+  const aom_bit_depth_t bit_depth = cm->seq_params->bit_depth;
+
+  // Variance Boost only supports 64x64 SBs.
+  assert(cm->seq_params->sb_size == BLOCK_64X64);
+
+  unsigned int variance = av1_get_variance_boost_block_variance(cpi, x);
+  // Compute Variance Boost strength from the deltaq_strength value.
+  double strength = (cpi->oxcf.q_cfg.deltaq_strength / 100.0) * 3.0;
+
+  // Clamp strength to a reasonable range.
+  // deltaq_strength can go up to 1000%, which is too strong for the Variance
+  // Boost scaling. Testing revealed strengths as high as 6 (200%) are still
+  // reasonable for some specific scenarios.
+  strength = fclamp(strength, 0.0, 6.0);
+
+  // Variance = 0 areas are either completely flat patches or have very fine
+  // gradients. Boost these blocks as if they have a variance of 1.
+  if (variance == 0) {
+    variance = 1;
+  }
+
+  // Compute a boost based on a fast-growing formula.
+  // High and medium variance SBs essentially get no boost, while lower variance
+  // SBs get increasingly stronger boosts.
+  // Still picture curve, with variance crossover point at 1024.
+  double qstep_ratio = 0.15 * strength * (-log2((double)variance) + 10.0) + 1.0;
+  qstep_ratio = fclamp(qstep_ratio, 1.0, VAR_BOOST_MAX_BOOST);
+
+  double base_q = av1_convert_qindex_to_q(base_qindex, bit_depth);
+  double target_q = base_q / qstep_ratio;
+  int target_qindex = av1_convert_q_to_qindex(target_q, bit_depth);
+
+  // Determine the SB's delta_q boost by computing an (unscaled) delta_q from
+  // the base and target q values, then scale that delta_q according to the
+  // frame's base qindex.
+  // The scaling coefficients were chosen empirically to maximize SSIMULACRA 2
+  // scores, 10th percentile scores, and subjective quality. Boosts become
+  // smaller (for a given variance) the lower the base qindex.
+  int boost = (int)round((base_qindex + 544.0) * (base_qindex - target_qindex) /
+                         1279.0);
+  boost = AOMMIN(VAR_BOOST_MAX_DELTAQ_RANGE, boost);
+
+  // Variance Boost was designed to always operate in the lossy domain, so MINQ
+  // is excluded.
+  int sb_qindex = AOMMAX(base_qindex - boost, MINQ + 1);
+
+  return sb_qindex;
+}
+#endif

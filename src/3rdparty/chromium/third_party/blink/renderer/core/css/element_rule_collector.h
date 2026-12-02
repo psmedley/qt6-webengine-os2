@@ -23,28 +23,28 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_CSS_ELEMENT_RULE_COLLECTOR_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_CSS_ELEMENT_RULE_COLLECTOR_H_
 
-#include "base/auto_reset.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/stack_allocated.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/css/container_selector.h"
 #include "third_party/blink/renderer/core/css/css_rule_list.h"
-#include "third_party/blink/renderer/core/css/resolver/element_resolve_context.h"
+#include "third_party/blink/renderer/core/css/part_names.h"
 #include "third_party/blink/renderer/core/css/resolver/match_request.h"
 #include "third_party/blink/renderer/core/css/resolver/match_result.h"
 #include "third_party/blink/renderer/core/css/selector_checker.h"
 #include "third_party/blink/renderer/core/css/style_recalc_context.h"
 #include "third_party/blink/renderer/core/css/style_request.h"
 #include "third_party/blink/renderer/core/style/computed_style_base_constants.h"
+#include "third_party/blink/renderer/platform/wtf/gc_plugin.h"
 #include "third_party/blink/renderer/platform/wtf/ref_counted.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
 
 class Element;
+class ElementResolveContext;
 class ElementRuleCollector;
-class HTMLSlotElement;
-class PartNames;
 class RuleData;
 class SelectorFilter;
 class StyleRuleUsageTracker;
@@ -68,7 +68,7 @@ class MatchedRule {
   // RuleData itself never escapes SortAndTransferMatchedRules() -- only
   // the other elements that it points to.
   MatchedRule(const RuleData* rule_data,
-              unsigned layer_order,
+              uint16_t layer_order,
               unsigned proximity,
               unsigned style_sheet_index)
       : sort_key_((static_cast<uint64_t>(layer_order) << 48) |
@@ -108,6 +108,7 @@ class MatchedRule {
   uint64_t position_;
 
   Member<StyleRule> rule_;
+
   // NOTE: If we need some more spare bits, we can probably move some bits
   // in position_ upwards and use some of the bottom. Right now, though,
   // packing these better wouldn't make the struct any smaller, due to
@@ -129,7 +130,7 @@ WTF_ALLOW_MOVE_AND_INIT_WITH_MEM_FUNCTIONS(blink::MatchedRule)
 
 namespace blink {
 
-using StyleRuleList = HeapVector<Member<StyleRule>>;
+using StyleRuleList = GCedHeapVector<Member<StyleRule>>;
 
 // Manages the process of finding what rules in a RuleSet apply to a given
 // Element. These tend to be used several times in different contexts and should
@@ -177,12 +178,10 @@ class CORE_EXPORT ElementRuleCollector {
   StyleRuleList* MatchedStyleRuleList();
   RuleIndexList* MatchedCSSRuleList();
 
-  void CollectMatchingRules(const MatchRequest&);
+  void CollectMatchingRules(const MatchRequest&, PartNames* part_names);
   void CollectMatchingShadowHostRules(const MatchRequest&);
   void CollectMatchingSlottedRules(const MatchRequest&);
-  void CollectMatchingPartPseudoRules(const MatchRequest&,
-                                      PartNames&,
-                                      bool for_shadow_pseudo);
+  void CollectMatchingPartPseudoRules(const MatchRequest&, PartNames*);
   void SortAndTransferMatchedRules(CascadeOrigin origin,
                                    bool is_vtt_embedded_style,
                                    StyleRuleUsageTracker* tracker);
@@ -201,23 +200,21 @@ class CORE_EXPORT ElementRuleCollector {
   // Return 'false' when we don't know if a StyleScope is in scope or not.
   //
   // [1] https://drafts.csswg.org/css-cascade-6/#in-scope
-  bool CanRejectScope(const StyleScope&);
+  bool CanRejectScope(const StyleScope&) const;
 
   void AddElementStyleProperties(const CSSPropertyValueSet*,
                                  CascadeOrigin,
                                  bool is_cacheable = true,
                                  bool is_inline_style = false);
-  void AddTryStyleProperties(const CSSPropertyValueSet*);
+  void AddTryStyleProperties();
+  void AddTryTacticsStyleProperties();
   void BeginAddingAuthorRulesForTreeScope(const TreeScope& tree_scope) {
     current_matching_tree_scope_ = &tree_scope;
     result_.BeginAddingAuthorRulesForTreeScope(tree_scope);
   }
-  void FinishAddingAuthorRulesForTreeScope() {
-    current_matching_tree_scope_ = nullptr;
-  }
 
   // Return the pseudo id if the style request is for rules associated with a
-  // pseudo element, or kPseudoNone if not.
+  // pseudo-element, or kPseudoNone if not.
   PseudoId GetPseudoId() const { return pseudo_style_request_.pseudo_id; }
   const AtomicString& GetPseudoArgument() const {
     return pseudo_style_request_.pseudo_argument;
@@ -235,42 +232,7 @@ class CORE_EXPORT ElementRuleCollector {
     return matched_rules_;
   }
 
-  // Temporarily swap the StyleRecalcContext with one which points to the
-  // closest query container for matching ::slotted rules for a given slot.
-  class SlottedRulesScope {
-    STACK_ALLOCATED();
-
-   public:
-    SlottedRulesScope(ElementRuleCollector& collector, HTMLSlotElement& slot)
-        : context_(&collector.style_recalc_context_,
-                   collector.style_recalc_context_.ForSlottedRules(slot)) {}
-
-   private:
-    base::AutoReset<StyleRecalcContext> context_;
-  };
-
-  // Temporarily swap the StyleRecalcContext with one which points to the
-  // closest query container for matching ::part rules for a given host.
-  class PartRulesScope {
-    STACK_ALLOCATED();
-
-   public:
-    PartRulesScope(ElementRuleCollector& collector, Element& host)
-        : context_(&collector.style_recalc_context_,
-                   collector.style_recalc_context_.ForPartRules(host)) {}
-
-   private:
-    base::AutoReset<StyleRecalcContext> context_;
-  };
-
  private:
-  struct PartRequest {
-    PartNames& part_names;
-    // If this is true, we're matching for a pseudo-element of the part, such as
-    // ::placeholder.
-    bool for_shadow_pseudo = false;
-  };
-
   // If stop_at_first_match = true, CollectMatchingRules*() will stop
   // whenever any rule matches, return true, and not store the result
   // anywhere nor update the match counters. Otherwise, these functions
@@ -284,15 +246,16 @@ class CORE_EXPORT ElementRuleCollector {
   // invalidate style on the element anyway.
 
   template <bool stop_at_first_match>
-  bool CollectMatchingRulesInternal(const MatchRequest&);
+  bool CollectMatchingRulesInternal(const MatchRequest&, PartNames* part_names);
 
   template <bool stop_at_first_match, bool perf_trace_enabled>
-  bool CollectMatchingRulesForListInternal(base::span<const RuleData>,
-                                           const MatchRequest&,
-                                           const RuleSet*,
-                                           int,
-                                           const SelectorChecker&,
-                                           PartRequest* = nullptr);
+  bool CollectMatchingRulesForListInternal(
+      base::span<const RuleData>,
+      const MatchRequest&,
+      const RuleSet*,
+      int,
+      const SelectorChecker&,
+      SelectorChecker::SelectorCheckingContext&);
 
   template <bool stop_at_first_match>
   bool CollectMatchingRulesForList(base::span<const RuleData>,
@@ -300,13 +263,13 @@ class CORE_EXPORT ElementRuleCollector {
                                    const RuleSet*,
                                    int,
                                    const SelectorChecker&,
-                                   PartRequest* = nullptr);
+                                   SelectorChecker::SelectorCheckingContext&);
 
   bool Match(SelectorChecker&,
              const SelectorChecker::SelectorCheckingContext&,
              MatchResult&);
   void DidMatchRule(const RuleData*,
-                    unsigned layer_order,
+                    uint16_t layer_order,
                     const ContainerQuery*,
                     unsigned proximity,
                     const SelectorChecker::MatchResult&,
@@ -342,8 +305,8 @@ class CORE_EXPORT ElementRuleCollector {
   ContainerSelectorCache container_selector_cache_;
 
   // Output.
-  Member<RuleIndexList> css_rule_list_;
-  Member<StyleRuleList> style_rule_list_;
+  RuleIndexList* css_rule_list_ = nullptr;
+  StyleRuleList* style_rule_list_ = nullptr;
   MatchResult& result_;
 };
 

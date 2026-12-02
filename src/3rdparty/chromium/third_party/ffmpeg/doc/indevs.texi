@@ -58,8 +58,10 @@ For more information see:
 @item sample_rate
 Set the sample rate in Hz. Default is 48000.
 
-@item channels
-Set the number of channels. Default is 2.
+@item ch_layout
+Set the channel layout. When unset, the layout defaults to stereo, or to the
+minimum channel count supported by the device, and is filled in from the ALSA
+channel map on a best-effort basis.
 
 @end table
 
@@ -148,14 +150,26 @@ AVFoundation supports the following options:
 @table @option
 
 @item -list_devices <TRUE|FALSE>
-If set to true, a list of all available input devices is given showing all
-device names and indices.
+If set to true, a list of all available input devices is given showing their
+index, name, unique ID, and USB serial number (when available).
 
 @item -video_device_index <INDEX>
 Specify the video device by its index. Overrides anything given in the input filename.
 
 @item -audio_device_index <INDEX>
 Specify the audio device by its index. Overrides anything given in the input filename.
+
+@item -video_device_id <ID>
+Specify the video device by a prefixed identifier, as shown by
+@option{-list_devices}: @code{uid:<UID>} selects by AVFoundation unique ID,
+@code{serial:<SERIAL>} by USB serial number. The unique ID of a UVC device
+may not be stable across reboots. Only UVC devices expose a serial number.
+Overrides anything given in the input filename.
+
+@item -audio_device_id <ID>
+Specify the audio device by a prefixed identifier. See
+@option{-video_device_id}; for audio, the serial is only available for
+class-compliant USB devices.
 
 @item -pixel_format <FORMAT>
 Request the video device to use a specific pixel format.
@@ -219,40 +233,6 @@ $ ffmpeg -f avfoundation -capture_raw_data true -i "zr100:none" out.dv
 
 
 @end itemize
-
-@section bktr
-
-BSD video input device.
-
-@subsection Options
-
-@table @option
-
-@item framerate
-Set the frame rate.
-
-@item video_size
-Set the video frame size. Default is @code{vga}.
-
-@item standard
-
-Available values are:
-@table @samp
-@item pal
-
-@item ntsc
-
-@item secam
-
-@item paln
-
-@item palm
-
-@item ntscj
-
-@end table
-
-@end table
 
 @section decklink
 
@@ -395,6 +375,22 @@ Defaults to @samp{audio}.
 @item draw_bars
 If set to @samp{true}, color bars are drawn in the event of a signal loss.
 Defaults to @samp{true}.
+This option is deprecated, please use the @code{signal_loss_action} option.
+
+@item signal_loss_action
+Sets the action to take in the event of a signal loss. Accepts one of the
+following values:
+
+@table @option
+@item 1, none
+Do nothing on signal loss. This usually results in black frames.
+@item 2, bars
+Draw color bars on signal loss. Only supported for 8-bit input signals.
+@item 3, repeat
+Repeat the last video frame on signal loss.
+@end table
+
+Defaults to @samp{bars}.
 
 @item queue_size
 Sets maximum input buffer size in bytes. If the buffering reaches this value,
@@ -722,7 +718,7 @@ Win32 GDI-based screen capture device.
 
 This device allows you to capture a region of the display on Windows.
 
-There are two options for the input filename:
+Amongst options for the input filenames are such elements as:
 @example
 desktop
 @end example
@@ -730,9 +726,13 @@ or
 @example
 title=@var{window_title}
 @end example
+or
+@example
+hwnd=@var{window_hwnd}
+@end example
 
 The first option will capture the entire desktop, or a fixed region of the
-desktop. The second option will instead capture the contents of a single
+desktop. The second and third options will instead capture the contents of a single
 window, regardless of its position on the screen.
 
 For example, to grab the entire desktop using @command{ffmpeg}:
@@ -1064,9 +1064,9 @@ ffplay -f lavfi "movie=test.avi[out0];amovie=test.wav[out1]"
 @end example
 
 @item
-Dump decoded frames to images and closed captions to a file (experimental):
+Dump decoded frames to images and Closed Captions to an RCWT backup:
 @example
-ffmpeg -f lavfi -i "movie=test.ts[out0+subcc]" -map v frame%08d.png -map s -c copy -f rawvideo subcc.bin
+ffmpeg -f lavfi -i "movie=test.ts[out0+subcc]" -map v frame%08d.png -map s -c copy -f rcwt subcc.bin
 @end example
 
 @end itemize

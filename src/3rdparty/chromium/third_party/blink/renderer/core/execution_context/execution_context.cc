@@ -27,13 +27,14 @@
 
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 
+#include "base/auto_reset.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/tracing/protos/chrome_track_event.pbzero.h"
 #include "build/build_config.h"
+#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
 #include "third_party/blink/public/common/permissions_policy/document_policy_features.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
-#include "third_party/blink/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
 #include "third_party/blink/public/mojom/permissions_policy/policy_disposition.mojom-blink.h"
 #include "third_party/blink/public/mojom/permissions_policy/policy_value.mojom-blink.h"
 #include "third_party/blink/public/mojom/v8_cache_options.mojom-blink.h"
@@ -44,7 +45,9 @@
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_state_observer.h"
 #include "third_party/blink/renderer/core/fileapi/public_url_manager.h"
+#include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 #include "third_party/blink/renderer/core/frame/csp/execution_context_csp_delegate.h"
+#include "third_party/blink/renderer/core/frame/integrity_policy.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
@@ -123,6 +126,13 @@ CodeCacheHost* ExecutionContext::GetCodeCacheHostFromContext(
   }
 
   DCHECK(execution_context->IsWorkletGlobalScope());
+
+  if (execution_context->IsSharedStorageWorkletGlobalScope()) {
+    auto* global_scope =
+        DynamicTo<WorkerOrWorkletGlobalScope>(execution_context);
+    return global_scope->GetCodeCacheHost();
+  }
+
   return nullptr;
 }
 
@@ -173,7 +183,7 @@ void ExecutionContext::CountDeprecation(WebFeature feature) {
   Deprecation::CountDeprecation(this, feature);
 }
 
-HeapObserverSet<ContextLifecycleObserver>&
+HeapObserverList<ContextLifecycleObserver>&
 ExecutionContext::ContextLifecycleObserverSet() {
   return ContextLifecycleNotifier::observers();
 }
@@ -219,16 +229,12 @@ bool ExecutionContext::SharedArrayBufferTransferAllowed() const {
 
   CHECK(origin);
 
-  if (SecurityPolicy::IsSharedArrayBufferAlwaysAllowedForOrigin(origin))
-    return true;
-
 #if BUILDFLAG(IS_ANDROID)
   return false;
 #else
-  // On desktop, enable transfer for the reverse Origin Trial, or if the
-  // Finch "kill switch" is on, or if enabled by Enterprise Policy.
+  // On desktop, enable transfer for the reverse Origin Trial, or if enabled by
+  // Enterprise Policy.
   return RuntimeEnabledFeatures::UnrestrictedSharedArrayBufferEnabled(this) ||
-         RuntimeEnabledFeatures::SharedArrayBufferOnDesktopEnabled() ||
          RuntimeEnabledFeatures::
              SharedArrayBufferUnrestrictedAccessAllowedEnabled();
 #endif
@@ -267,7 +273,7 @@ void ExecutionContext::AddConsoleMessageImpl(
     mojom::blink::ConsoleMessageLevel level,
     const String& message,
     bool discard_duplicates,
-    absl::optional<mojom::ConsoleMessageCategory> category) {
+    std::optional<mojom::ConsoleMessageCategory> category) {
   auto* console_message =
       MakeGarbageCollected<ConsoleMessage>(source, level, message);
   if (category)
@@ -278,20 +284,31 @@ void ExecutionContext::AddConsoleMessageImpl(
 void ExecutionContext::DispatchErrorEvent(
     ErrorEvent* error_event,
     SanitizeScriptErrors sanitize_script_errors) {
+  if (is_draining_pending_exceptions_) {
+    // Disregard errors reported while draining pending exceptions. This would
+    // help to avoid potential infinite recursion and, given this only
+    // happens with with inspector Runtime domain enabled, somewhat reduces
+    // devtools side effects.
+    return;
+  }
   if (in_dispatch_error_event_) {
     pending_exceptions_.push_back(error_event);
     return;
   }
 
   // First report the original exception and only then all the nested ones.
-  if (!DispatchErrorEventInternal(error_event, sanitize_script_errors))
+  if (!DispatchErrorEventInternal(error_event, sanitize_script_errors)) {
+    base::AutoReset auto_reset(&is_draining_pending_exceptions_, true);
     ExceptionThrown(error_event);
+  }
 
-  if (pending_exceptions_.empty())
-    return;
-  for (ErrorEvent* e : pending_exceptions_)
+  base::AutoReset auto_reset(&is_draining_pending_exceptions_, true);
+  auto pending_exceptions = std::move(pending_exceptions_);
+  for (const auto& e : pending_exceptions) {
     ExceptionThrown(e);
-  pending_exceptions_.clear();
+  }
+  // Assure handling pending exceptions doesn't add more pending exceptions.
+  CHECK(pending_exceptions_.empty());
 }
 
 bool ExecutionContext::DispatchErrorEventInternal(
@@ -317,6 +334,10 @@ bool ExecutionContext::DispatchErrorEventInternal(
 // IsContextFrozenOrPaused() makes sense.
 bool ExecutionContext::IsContextPaused() const {
   return lifecycle_state_ == mojom::blink::FrameLifecycleState::kPaused;
+}
+
+bool ExecutionContext::IsContextFrozen() const {
+  return lifecycle_state_ == mojom::blink::FrameLifecycleState::kFrozen;
 }
 
 LoaderFreezeMode ExecutionContext::GetLoaderFreezeMode() const {
@@ -354,7 +375,7 @@ ExecutionContext::GetContentSecurityPolicyDelegate() {
   return *csp_delegate_;
 }
 
-scoped_refptr<const DOMWrapperWorld> ExecutionContext::GetCurrentWorld() const {
+const DOMWrapperWorld* ExecutionContext::GetCurrentWorld() const {
   v8::Isolate* isolate = GetIsolate();
   v8::HandleScope handle_scope(isolate);
   v8::Local<v8::Context> v8_context = isolate->GetCurrentContext();
@@ -368,7 +389,7 @@ scoped_refptr<const DOMWrapperWorld> ExecutionContext::GetCurrentWorld() const {
 
 ContentSecurityPolicy*
 ExecutionContext::GetContentSecurityPolicyForCurrentWorld() {
-  return GetContentSecurityPolicyForWorld(GetCurrentWorld().get());
+  return GetContentSecurityPolicyForWorld(GetCurrentWorld());
 }
 
 ContentSecurityPolicy* ExecutionContext::GetContentSecurityPolicyForWorld(
@@ -397,13 +418,13 @@ void ExecutionContext::SetContentSecurityPolicy(
 }
 
 void ExecutionContext::SetRequireTrustedTypes() {
-  DCHECK(require_safe_types_ ||
-         content_security_policy_->IsRequireTrustedTypes());
-  require_safe_types_ = true;
+  DCHECK(require_trusted_types_ ||
+         content_security_policy_->TrustedTypesRequired());
+  require_trusted_types_ = true;
 }
 
 void ExecutionContext::SetRequireTrustedTypesForTesting() {
-  require_safe_types_ = true;
+  require_trusted_types_ = true;
 }
 
 network::mojom::blink::WebSandboxFlags ExecutionContext::GetSandboxFlags()
@@ -465,7 +486,6 @@ void ExecutionContext::ParseAndSetReferrerPolicy(
         policy, kSupportReferrerPolicyLegacyKeywords, &referrer_policy));
   } else {
     NOTREACHED();
-    return;
   }
 
   if (policy_is_valid) {
@@ -514,8 +534,13 @@ void ExecutionContext::SetReferrerPolicy(
 void ExecutionContext::SetPolicyContainer(
     std::unique_ptr<PolicyContainer> container) {
   policy_container_ = std::move(container);
-  security_context_.SetSandboxFlags(
-      policy_container_->GetPolicies().sandbox_flags);
+  const mojom::blink::PolicyContainerPolicies& policies =
+      policy_container_->GetPolicies();
+  security_context_.SetSandboxFlags(policies.sandbox_flags);
+
+  IntegrityPolicy::LogParsingErrorsIfAny(this, policies.integrity_policy);
+  IntegrityPolicy::LogParsingErrorsIfAny(this,
+                                         policies.integrity_policy_report_only);
 }
 
 std::unique_ptr<PolicyContainer> ExecutionContext::TakePolicyContainer() {
@@ -566,7 +591,7 @@ bool ExecutionContext::FeatureEnabled(
 }
 
 bool ExecutionContext::IsFeatureEnabled(
-    mojom::blink::PermissionsPolicyFeature feature,
+    network::mojom::PermissionsPolicyFeature feature,
     ReportOptions report_option,
     const String& message) {
   SecurityContext::FeatureStatus status =
@@ -585,7 +610,7 @@ bool ExecutionContext::IsFeatureEnabled(
 }
 
 bool ExecutionContext::IsFeatureEnabled(
-    mojom::blink::PermissionsPolicyFeature feature) const {
+    network::mojom::PermissionsPolicyFeature feature) const {
   return security_context_.IsFeatureEnabled(feature).enabled;
 }
 
@@ -636,7 +661,7 @@ bool ExecutionContext::IsFeatureEnabled(
 }
 
 bool ExecutionContext::RequireTrustedTypes() const {
-  return require_safe_types_;
+  return require_trusted_types_;
 }
 
 namespace {
@@ -658,7 +683,7 @@ ContextType GetContextType(const ExecutionContext& execution_context) {
 
 using WorldType = ExecutionContext::Proto::WorldType;
 WorldType GetWorldType(const ExecutionContext& execution_context) {
-  auto current_world = execution_context.GetCurrentWorld();
+  auto* current_world = execution_context.GetCurrentWorld();
   if (current_world == nullptr) {
     return WorldType::WORLD_UNKNOWN;
   }
@@ -670,11 +695,11 @@ WorldType GetWorldType(const ExecutionContext& execution_context) {
       return WorldType::WORLD_ISOLATED;
     case DOMWrapperWorld::WorldType::kInspectorIsolated:
       return WorldType::WORLD_INSPECTOR_ISOLATED;
-    case DOMWrapperWorld::WorldType::kBlinkInternalNonJSExposed:
-      return WorldType::WORLD_BLINK_INTERNAL_NON_JS_EXPOSED;
+    case DOMWrapperWorld::WorldType::kRegExp:
+      return WorldType::WORLD_REG_EXP;
     case DOMWrapperWorld::WorldType::kForV8ContextSnapshotNonMain:
       return WorldType::WORLD_FOR_V8_CONTEXT_SNAPSHOT_NON_MAIN;
-    case DOMWrapperWorld::WorldType::kWorker:
+    case DOMWrapperWorld::WorldType::kWorkerOrWorklet:
       return WorldType::WORLD_WORKER;
     case DOMWrapperWorld::WorldType::kShadowRealm:
       return WorldType::WORLD_SHADOW_REALM;
@@ -695,6 +720,22 @@ void ExecutionContext::WriteIntoTrace(
 bool ExecutionContext::CrossOriginIsolatedCapabilityOrDisabledWebSecurity()
     const {
   return Agent::IsWebSecurityDisabled() || CrossOriginIsolatedCapability();
+}
+
+bool ExecutionContext::IsInjectionMitigatedContext() const {
+  // Isolated Contexts have multiple layers of defense against injection, which
+  // allows them to have a CSP that doesn't exactly match the way we need to
+  // defend against injection on the broader web. We'll consider those contexts
+  // to sufficiently mitigate injection attacks, and check the page's policy for
+  // all other cases.
+  if (IsIsolatedContext())
+    return true;
+
+  if (!GetContentSecurityPolicy()) {
+    return false;
+  }
+  return GetContentSecurityPolicy()->IsStrictPolicyEnforced() &&
+         GetContentSecurityPolicy()->TrustedTypesRequired();
 }
 
 }  // namespace blink

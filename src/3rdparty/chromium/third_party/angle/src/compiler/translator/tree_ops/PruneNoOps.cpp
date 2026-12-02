@@ -15,78 +15,11 @@ namespace sh
 
 namespace
 {
-uint32_t GetSwitchConstantAsUInt(const TConstantUnion *value)
-{
-    TConstantUnion asUInt;
-    if (value->getType() == EbtYuvCscStandardEXT)
-    {
-        asUInt.setUConst(value->getYuvCscStandardEXTConst());
-    }
-    else
-    {
-        bool valid = asUInt.cast(EbtUInt, *value);
-        ASSERT(valid);
-    }
-    return asUInt.getUConst();
-}
-
-bool IsNoOpSwitch(TIntermSwitch *node)
-{
-    if (node == nullptr)
-    {
-        return false;
-    }
-
-    TIntermConstantUnion *expr = node->getInit()->getAsConstantUnion();
-    if (expr == nullptr)
-    {
-        return false;
-    }
-
-    const uint32_t exprValue = GetSwitchConstantAsUInt(expr->getConstantValue());
-
-    // See if any block matches the constant value
-    const TIntermSequence &statements = *node->getStatementList()->getSequence();
-
-    for (TIntermNode *statement : statements)
-    {
-        TIntermCase *caseLabel = statement->getAsCaseNode();
-        if (caseLabel == nullptr)
-        {
-            continue;
-        }
-
-        // Default matches everything, consider it not a no-op.
-        if (!caseLabel->hasCondition())
-        {
-            return false;
-        }
-
-        TIntermConstantUnion *condition = caseLabel->getCondition()->getAsConstantUnion();
-        ASSERT(condition != nullptr);
-
-        // If any case matches the value, it's not a no-op.
-        const uint32_t caseValue = GetSwitchConstantAsUInt(condition->getConstantValue());
-        if (caseValue == exprValue)
-        {
-            return false;
-        }
-    }
-
-    // No case matched the constant value the switch was used on, so the entire switch is a no-op.
-    return true;
-}
-
 bool IsNoOp(TIntermNode *node)
 {
     bool isEmptyDeclaration = node->getAsDeclarationNode() != nullptr &&
                               node->getAsDeclarationNode()->getSequence()->empty();
     if (isEmptyDeclaration)
-    {
-        return true;
-    }
-
-    if (IsNoOpSwitch(node->getAsSwitchNode()))
     {
         return true;
     }
@@ -109,17 +42,22 @@ class PruneNoOpsTraverser : private TIntermTraverser
   private:
     PruneNoOpsTraverser(TSymbolTable *symbolTable);
     bool visitDeclaration(Visit, TIntermDeclaration *node) override;
+    bool visitSwitch(Visit visit, TIntermSwitch *node) override;
     bool visitBlock(Visit visit, TIntermBlock *node) override;
     bool visitLoop(Visit visit, TIntermLoop *loop) override;
     bool visitBranch(Visit visit, TIntermBranch *node) override;
+    TIntermTyped *pruneNoOpCommaExpressions(TIntermTyped *statement);
 
     bool mIsBranchVisited = false;
+
+    TVector<TVector<const TVariable *>> mSwitchPrunedDeclarationsStack;
 };
 
 bool PruneNoOpsTraverser::apply(TCompiler *compiler, TIntermBlock *root, TSymbolTable *symbolTable)
 {
     PruneNoOpsTraverser prune(symbolTable);
     root->traverse(&prune);
+    ASSERT(prune.mSwitchPrunedDeclarationsStack.empty());
     return prune.updateTree(compiler, root);
 }
 
@@ -195,6 +133,35 @@ bool PruneNoOpsTraverser::visitDeclaration(Visit visit, TIntermDeclaration *node
     return false;
 }
 
+bool PruneNoOpsTraverser::visitSwitch(Visit visit, TIntermSwitch *node)
+{
+    node->getInit()->traverse(this);
+
+    // Before visiting the block, push a list of variable declarations that were pruned because they
+    // were declared directly in the body of the switch but after a branch.  The variable
+    // declarations are instead prepended to the switch, in case they are used in a later case which
+    // references them in live code.
+    mSwitchPrunedDeclarationsStack.push_back({});
+
+    node->getStatementList()->traverse(this);
+    if (!mSwitchPrunedDeclarationsStack.back().empty())
+    {
+        TIntermSequence replacement;
+        for (const TVariable *toDeclare : mSwitchPrunedDeclarationsStack.back())
+        {
+            TIntermDeclaration *decl = new TIntermDeclaration();
+            decl->appendDeclarator(new TIntermSymbol(toDeclare));
+            replacement.push_back(decl);
+        }
+        replacement.push_back(node);
+        mMultiReplacements.emplace_back(getParentNode()->getAsBlock(), node,
+                                        std::move(replacement));
+    }
+
+    mSwitchPrunedDeclarationsStack.pop_back();
+    return false;
+}
+
 bool PruneNoOpsTraverser::visitBlock(Visit visit, TIntermBlock *node)
 {
     ASSERT(visit == PreVisit);
@@ -216,9 +183,61 @@ bool PruneNoOpsTraverser::visitBlock(Visit visit, TIntermBlock *node)
         // If a branch is visited, prune the statement.  If the statement is a no-op, also prune it.
         if (mIsBranchVisited || IsNoOp(statement))
         {
+            // If this is a declaration, remember the variable.  The declaration is moved to before
+            // the switch, to support cases like:
+            //
+            //    switch(u0){
+            //        case 0:
+            //            break;
+            //            vec4 d = vec4(0);
+            //        default:
+            //            d.a = .0;
+            //    }
+            if (mIsBranchVisited && getParentNode()->getAsSwitchNode() != nullptr)
+            {
+                TIntermDeclaration *decl = statement->getAsDeclarationNode();
+                if (decl != nullptr)
+                {
+                    for (TIntermNode *declarator : *decl->getSequence())
+                    {
+                        TIntermSymbol *symbol        = declarator->getAsSymbolNode();
+                        const TVariable *declaredVar = nullptr;
+                        if (symbol != nullptr)
+                        {
+                            declaredVar = &symbol->variable();
+                        }
+                        else
+                        {
+                            TIntermBinary *initNode = declarator->getAsBinaryNode();
+                            ASSERT(initNode && initNode->getOp() == EOpInitialize);
+                            ASSERT(initNode->getLeft()->getAsSymbolNode());
+                            declaredVar = &initNode->getLeft()->getAsSymbolNode()->variable();
+                        }
+
+                        mSwitchPrunedDeclarationsStack.back().push_back(declaredVar);
+                    }
+                }
+            }
+
             TIntermSequence emptyReplacement;
             mMultiReplacements.emplace_back(node, statement, std::move(emptyReplacement));
             continue;
+        }
+
+        // If the statement is a series of expressions delimited by comma, the resulting value is
+        // not used (because this is a block-level statement).  Prune the no-op statements, and put
+        // the ones with side effect back together with comma.
+        if (statement->getAsBinaryNode() != nullptr)
+        {
+            statement = pruneNoOpCommaExpressions(statement->getAsBinaryNode());
+            if (statement == nullptr)
+            {
+                TIntermSequence emptyReplacement;
+                mMultiReplacements.emplace_back(node, statement, std::move(emptyReplacement));
+                continue;
+            }
+
+            statements[statementIndex] = statement;
         }
 
         // Visit the statement if not pruned.
@@ -234,6 +253,40 @@ bool PruneNoOpsTraverser::visitBlock(Visit visit, TIntermBlock *node)
     }
 
     return false;
+}
+
+TIntermTyped *PruneNoOpsTraverser::pruneNoOpCommaExpressions(TIntermTyped *statement)
+{
+    TIntermBinary *commaSeparatedExpressions = statement->getAsBinaryNode();
+    if (commaSeparatedExpressions == nullptr || commaSeparatedExpressions->getOp() != EOpComma)
+    {
+        return statement;
+    }
+
+    TIntermTyped *left  = commaSeparatedExpressions->getLeft();
+    TIntermTyped *right = commaSeparatedExpressions->getRight();
+
+    TIntermTyped *prunedLeft  = IsNoOp(left) ? nullptr : pruneNoOpCommaExpressions(left);
+    TIntermTyped *prunedRight = IsNoOp(right) ? nullptr : pruneNoOpCommaExpressions(right);
+
+    if (left == prunedLeft && right == prunedRight)
+    {
+        // Nothing got pruned.
+        return statement;
+    }
+
+    // If either side is pruned, return the other side.  Automatically returns nullptr if both sides
+    // are pruned.
+    if (prunedRight == nullptr)
+    {
+        return prunedLeft;
+    }
+    if (prunedLeft == nullptr)
+    {
+        return prunedRight;
+    }
+
+    return new TIntermBinary(EOpComma, prunedLeft, prunedRight);
 }
 
 bool PruneNoOpsTraverser::visitLoop(Visit visit, TIntermLoop *loop)

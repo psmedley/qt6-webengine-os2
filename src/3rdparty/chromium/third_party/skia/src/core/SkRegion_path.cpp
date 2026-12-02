@@ -7,7 +7,9 @@
 
 #include "include/core/SkColor.h"
 #include "include/core/SkMatrix.h"
+#include "src/core/SkGeometry.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRegion.h"
 #include "include/core/SkScalar.h"
@@ -259,7 +261,7 @@ void SkRgnBuilder::copyToRgn(SkRegion::RunType runs[]) const {
     *runs = SkRegion_kRunTypeSentinel;
 }
 
-static unsigned verb_to_initial_last_index(unsigned verb) {
+static unsigned verb_to_initial_last_index(SkPathVerb verb) {
     static const uint8_t gPathVerbToInitialLastIndex[] = {
         0,  //  kMove_Verb
         1,  //  kLine_Verb
@@ -267,38 +269,46 @@ static unsigned verb_to_initial_last_index(unsigned verb) {
         2,  //  kConic_Verb
         3,  //  kCubic_Verb
         0,  //  kClose_Verb
-        0   //  kDone_Verb
     };
-    SkASSERT((unsigned)verb < std::size(gPathVerbToInitialLastIndex));
-    return gPathVerbToInitialLastIndex[verb];
+    const unsigned index = static_cast<unsigned>(verb);
+    SkASSERT(index < std::size(gPathVerbToInitialLastIndex));
+    return gPathVerbToInitialLastIndex[index];
 }
 
-static unsigned verb_to_max_edges(unsigned verb) {
+static unsigned verb_to_max_edges(SkPathVerb verb) {
     static const uint8_t gPathVerbToMaxEdges[] = {
         0,  //  kMove_Verb
         1,  //  kLine_Verb
         2,  //  kQuad_VerbB
-        2,  //  kConic_VerbB
+        // While a true conic section crosses a horizontal scanline at most twice, SkEdgeBuilder/
+        // SkEdgeClipper approximate each conic by subdividing it into up to 2^kMaxConicToQuadPOW2
+        // quads, each of which can be chopped at its Y-extremum into up to 2 monotonic edges. When
+        // a non-monotonic conic is subdivided near a scanline center, floating-point rounding and
+        // the conic-to-quad approximation can cause the subdivided quads to oscillate above and
+        // below that scanline, producing up to 2 * 2^kMaxConicToQuadPOW2 active edges on a single
+        // scanline.
+        2 << SkConic::kMaxConicToQuadPOW2,  //  kConic_VerbB
         3,  //  kCubic_Verb
         0,  //  kClose_Verb
-        0   //  kDone_Verb
     };
-    SkASSERT((unsigned)verb < std::size(gPathVerbToMaxEdges));
-    return gPathVerbToMaxEdges[verb];
+    const unsigned index = static_cast<unsigned>(verb);
+    SkASSERT(index < std::size(gPathVerbToMaxEdges));
+    return gPathVerbToMaxEdges[index];
 }
 
-// If returns 0, ignore itop and ibot
+// If returns <= 0, ignore itop and ibot
 static int count_path_runtype_values(const SkPath& path, int* itop, int* ibot) {
-    SkPath::Iter    iter(path, true);
-    SkPoint         pts[4];
-    SkPath::Verb    verb;
-
+    SkSafeMath safe;
     int maxEdges = 0;
     SkScalar    top = SkIntToScalar(SK_MaxS16);
     SkScalar    bot = SkIntToScalar(SK_MinS16);
 
-    while ((verb = iter.next(pts)) != SkPath::kDone_Verb) {
-        maxEdges += verb_to_max_edges(verb);
+    SkPath::Iter iter(path, true);
+    while (auto rec = iter.next()) {
+        const SkPathVerb verb = rec->fVerb;
+        const SkSpan<const SkPoint> pts = rec->fPoints;
+
+        maxEdges = safe.addInt(maxEdges, verb_to_max_edges(verb));
 
         int lastIndex = verb_to_initial_last_index(verb);
         if (lastIndex > 0) {
@@ -309,13 +319,16 @@ static int count_path_runtype_values(const SkPath& path, int* itop, int* ibot) {
                     bot = pts[i].fY;
                 }
             }
-        } else if (SkPath::kMove_Verb == verb) {
+        } else if (SkPathVerb::kMove == verb) {
             if (top > pts[0].fY) {
                 top = pts[0].fY;
             } else if (bot < pts[0].fY) {
                 bot = pts[0].fY;
             }
         }
+    }
+    if (!safe) {
+        return -1;
     }
     if (0 == maxEdges) {
         return 0;   // we have only moves+closes
@@ -396,6 +409,9 @@ bool SkRegion::setPath(const SkPath& path, const SkRegion& clip) {
     //  compute worst-case rgn-size for the path
     int pathTop, pathBot;
     int pathTransitions = count_path_runtype_values(path, &pathTop, &pathBot);
+    if (pathTransitions < 0) {
+        return this->setEmpty();
+    }
     if (0 == pathTransitions) {
         return check_inverse_on_empty_return(this, path, clip);
     }
@@ -512,7 +528,7 @@ static void find_link(Edge* base, Edge* stop) {
     base->fFlags = Edge::kCompleteLink;
 }
 
-static int extract_path(Edge* edge, Edge* stop, SkPath* path) {
+static int extract_path(Edge* edge, Edge* stop, SkPathBuilder* builder) {
     while (0 == edge->fFlags) {
         edge++; // skip over "used" edges
     }
@@ -525,20 +541,20 @@ static int extract_path(Edge* edge, Edge* stop, SkPath* path) {
     SkASSERT(edge != base);
 
     int count = 1;
-    path->moveTo(SkIntToScalar(prev->fX), SkIntToScalar(prev->fY0));
+    builder->moveTo(SkIntToScalar(prev->fX), SkIntToScalar(prev->fY0));
     prev->fFlags = 0;
     do {
         if (prev->fX != edge->fX || prev->fY1 != edge->fY0) { // skip collinear
-            path->lineTo(SkIntToScalar(prev->fX), SkIntToScalar(prev->fY1));    // V
-            path->lineTo(SkIntToScalar(edge->fX), SkIntToScalar(edge->fY0));    // H
+            builder->lineTo(SkIntToScalar(prev->fX), SkIntToScalar(prev->fY1));    // V
+            builder->lineTo(SkIntToScalar(edge->fX), SkIntToScalar(edge->fY0));    // H
         }
         prev = edge;
         edge = edge->fNext;
         count += 1;
         prev->fFlags = 0;
     } while (edge != base);
-    path->lineTo(SkIntToScalar(prev->fX), SkIntToScalar(prev->fY1));    // V
-    path->close();
+    builder->lineTo(SkIntToScalar(prev->fX), SkIntToScalar(prev->fY1));    // V
+    builder->close();
     return count;
 }
 
@@ -548,10 +564,10 @@ struct EdgeLT {
     }
 };
 
-bool SkRegion::getBoundaryPath(SkPath* path) const {
+bool SkRegion::addBoundaryPath(SkPathBuilder* builder) const {
     // path could safely be nullptr if we're empty, but the caller shouldn't
     // *know* that
-    SkASSERT(path);
+    SkASSERT(builder);
 
     if (this->isEmpty()) {
         return false;
@@ -562,7 +578,7 @@ bool SkRegion::getBoundaryPath(SkPath* path) const {
     if (this->isRect()) {
         SkRect  r;
         r.set(bounds);      // this converts the ints to scalars
-        path->addRect(r);
+        builder->addRect(r);
         return true;
     }
 
@@ -592,11 +608,27 @@ bool SkRegion::getBoundaryPath(SkPath* path) const {
     }
 #endif
 
-    path->incReserve(count << 1);
+    builder->incReserve(count << 1);
     do {
         SkASSERT(count > 1);
-        count -= extract_path(start, stop, path);
+        count -= extract_path(start, stop, builder);
     } while (count > 0);
 
     return true;
 }
+
+SkPath SkRegion::getBoundaryPath() const {
+    SkPathBuilder builder;
+    (void)this->addBoundaryPath(&builder);
+    return builder.detach();
+}
+
+#ifndef SK_HIDE_PATH_EDIT_METHODS
+bool SkRegion::getBoundaryPath(SkPath* path) const {
+    if (this->isEmpty()) {
+        return false;
+    }
+    path->addPath(this->getBoundaryPath());
+    return true;
+}
+#endif

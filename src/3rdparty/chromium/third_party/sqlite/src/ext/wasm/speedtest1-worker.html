@@ -170,9 +170,10 @@
 
     const urlParams = new URL(self.location.href).searchParams;
     const W = new Worker(
-        "speedtest1-worker.js?sqlite3.dir=jswasm"+
-            (urlParams.has('opfs-verbose') ? '&opfs-verbose' : '')+
-            (urlParams.has('opfs-disable') ? '&opfs-disable' : '')
+      "speedtest1-worker.js?sqlite3.dir=jswasm"+
+        '&sqlite3.debugModule'+
+        (urlParams.has('opfs-verbose') ? '&opfs-verbose' : '')+
+        (urlParams.has('opfs-disable') ? '&opfs-disable' : '')
     );
     const mPost = function(msgType,payload){
         W.postMessage({type: msgType, data: payload});
@@ -279,7 +280,7 @@
             opt.innerHTML = lbl;
             opt.value = f;
             if(preselectedFlags.indexOf(f) >= 0) opt.selected = true;
-        });    
+        });
         const cbReverseLog = E('#cb-reverse-log-order');
         const lblReverseLog = E('#lbl-reverse-log-order');
         if(cbReverseLog.checked){
@@ -350,7 +351,7 @@
                 eControls.classList.remove('hidden');
                 break;
             case 'stdout': log(msg.data); break;
-            case 'stdout': logErr(msg.data); break;
+            case 'stderr': logErr(msg.data); break;
             case 'run-start':
                 eControls.disabled = true;
                 log("Running speedtest1 with argv =",msg.data.join(' '));

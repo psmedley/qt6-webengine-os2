@@ -1,8 +1,8 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
 
-#ifndef UTIL_H
-#define UTIL_H
+#ifndef QUICKUTIL_H
+#define QUICKUTIL_H
 
 #include <QEventLoop>
 #include <QQmlEngine>
@@ -94,7 +94,7 @@ inline QVariant evaluateJavaScriptSync(QQuickWebEngineView *view, const QString 
             "})"
             );
     view->runJavaScript(script, callback);
-    QTRY_LOOP_IMPL(engine->globalObject().property("called").toBool(), 5000, 50);
+    QTRY_LOOP_IMPL(engine->globalObject().property("called").toBool(), 5000, 50)
     if (!engine->globalObject().property("called").toBool()) {
         qWarning("JavaScript wasn't evaluated");
         return QVariant();
@@ -146,7 +146,6 @@ inline QString activeElementId(QQuickWebEngineView *webEngineView)
 #define W_QTEST_MAIN(TestObject, params) \
 int main(int argc, char *argv[]) \
 { \
-    QtWebEngineQuick::initialize(); \
     QList<const char *> w_argv(argc); \
     QLatin1String arg("--webEngineArgs"); \
     for (int i = 0; i < argc; ++i) \
@@ -162,5 +161,5 @@ int main(int argc, char *argv[]) \
     QTEST_SET_MAIN_SOURCE_PATH \
     return QTest::qExec(&tc, argc, argv); \
 }
-#endif /* UTIL_H */
 
+#endif /* QUICKUTIL_H */

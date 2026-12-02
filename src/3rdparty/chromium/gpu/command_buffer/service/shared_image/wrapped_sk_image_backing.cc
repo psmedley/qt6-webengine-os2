@@ -29,6 +29,8 @@
 #include "third_party/skia/include/gpu/GpuTypes.h"
 #include "third_party/skia/include/gpu/ganesh/SkSurfaceGanesh.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
+#include "ui/gl/gl_context.h"
+#include "ui/gl/gl_surface.h"
 
 namespace gpu {
 
@@ -39,6 +41,43 @@ namespace {
 std::string GetLabel(const std::string& debug_label) {
   return std::string("WrappedSkImage_" + debug_label);
 }
+
+// Saves the GL context and surface that are current on construction, and
+// makes them current again on destruction if a different context or surface
+// was made current in between. Backings in this file make the
+// SharedContextState current, and may be created or destroyed while another
+// client's context (e.g. a command decoder's) is current. That client expects
+// its context to still be current afterwards.
+class ScopedRestoreCurrentGLContext {
+ public:
+  ScopedRestoreCurrentGLContext()
+      : context_(gl::GLContext::GetCurrent()),
+        surface_(gl::GLSurface::GetCurrent()) {}
+
+  ScopedRestoreCurrentGLContext(const ScopedRestoreCurrentGLContext&) = delete;
+  ScopedRestoreCurrentGLContext& operator=(
+      const ScopedRestoreCurrentGLContext&) = delete;
+
+  ~ScopedRestoreCurrentGLContext() {
+    if (!context_ || (gl::GLContext::GetCurrent() == context_.get() &&
+                      gl::GLSurface::GetCurrent() == surface_.get())) {
+      return;
+    }
+    if (!context_->MakeCurrent(surface_.get())) {
+      LOG(ERROR) << "Failed to restore the previously current GL context.";
+      // MakeCurrent can fail without changing the current context. Release
+      // whatever is current so the caller does not continue on the wrong
+      // context; it will instead fail to find its context current.
+      if (gl::GLContext* current = gl::GLContext::GetCurrent()) {
+        current->ReleaseCurrent(nullptr);
+      }
+    }
+  }
+
+ private:
+  scoped_refptr<gl::GLContext> context_;
+  scoped_refptr<gl::GLSurface> surface_;
+};
 
 }  // namespace
 
@@ -122,7 +161,8 @@ WrappedSkImageBacking::WrappedSkImageBacking(
     const gfx::ColorSpace& color_space,
     GrSurfaceOrigin surface_origin,
     SkAlphaType alpha_type,
-    uint32_t usage,
+    gpu::SharedImageUsageSet usage,
+    std::string debug_label,
     scoped_refptr<SharedContextState> context_state,
     const bool thread_safe)
     : ClearTrackingSharedImageBacking(mailbox,
@@ -132,6 +172,7 @@ WrappedSkImageBacking::WrappedSkImageBacking(
                                       surface_origin,
                                       alpha_type,
                                       usage,
+                                      std::move(debug_label),
                                       format.EstimatedSizeInBytes(size),
                                       thread_safe),
       context_state_(std::move(context_state)) {
@@ -156,6 +197,7 @@ WrappedSkImageBacking::WrappedSkImageBacking(
 WrappedSkImageBacking::~WrappedSkImageBacking() {
   auto destroy_resources = [](scoped_refptr<SharedContextState> context_state,
                               std::vector<TextureHolder> textures) {
+    ScopedRestoreCurrentGLContext restore_context;
     context_state->MakeCurrent(nullptr);
 
     for (auto& texture : textures) {
@@ -196,13 +238,14 @@ bool WrappedSkImageBacking::Initialize(const std::string& debug_label) {
 
   // MakeCurrent to avoid destroying another client's state because Skia may
   // change GL state to create and upload textures (crbug.com/1095679).
+  ScopedRestoreCurrentGLContext restore_context;
   if (!context_state_->MakeCurrent(nullptr)) {
     return false;
   }
   context_state_->set_need_context_state_reset(true);
 
-  auto mipmap = usage() & SHARED_IMAGE_USAGE_MIPMAP ? skgpu::Mipmapped::kYes
-                                                    : skgpu::Mipmapped::kNo;
+  auto mipmap = usage().Has(SHARED_IMAGE_USAGE_MIPMAP) ? skgpu::Mipmapped::kYes
+                                                       : skgpu::Mipmapped::kNo;
 
   int num_planes = format().NumberOfPlanes();
   textures_.resize(num_planes);
@@ -223,12 +266,20 @@ bool WrappedSkImageBacking::Initialize(const std::string& debug_label) {
     // Filling blue causes slight pixel difference, so linux-ref and
     // linux-blink-ref bots cannot share the same baseline for webtest.
     // So remove this color for this call for dcheck on build for now.
-    // TODO(crbug.com/1330278): add it back.
+    // TODO(crbug.com/40227119): add it back.
     texture.backend_texture =
         context_state_->gr_context()->createBackendTexture(
             plane_size.width(), plane_size.height(), GetSkColorType(plane),
             fallback_color, mipmap, is_renderable, is_protected, nullptr,
             nullptr, GetLabel(debug_label));
+
+    // Call above has write operation to clear the texture, so it requires the
+    // submit before texture can be accessed on the different thread.
+    if (is_thread_safe()) {
+      auto* gr_context = context_state_->gr_context();
+      gr_context->submit();
+    }
+
 #else
     texture.backend_texture =
         context_state_->gr_context()->createBackendTexture(
@@ -257,6 +308,7 @@ bool WrappedSkImageBacking::InitializeWithData(
 
   // MakeCurrent to avoid destroying another client's state because Skia may
   // change GL state to create and upload textures (crbug.com/1095679).
+  ScopedRestoreCurrentGLContext restore_context;
   if (!context_state_->MakeCurrent(nullptr)) {
     return false;
   }
@@ -360,49 +412,62 @@ WrappedSkImageBacking::GetPromiseTextures() {
 }
 
 SkColorType WrappedSkImageBacking::GetSkColorType(int plane_index) {
-  return viz::ToClosestSkColorType(/*gpu_compositing=*/true, format(),
-                                   plane_index);
+  return viz::ToClosestSkColorType(format(), plane_index);
 }
 
 std::vector<sk_sp<SkSurface>> WrappedSkImageBacking::GetSkSurfaces(
     int final_msaa_count,
     const SkSurfaceProps& surface_props,
     scoped_refptr<SharedContextState> context_state) {
-  // This method should only be called on the same thread on which this
-  // backing is created on. Hence adding a dcheck on context_state to ensure
-  // this.
-  DCHECK_EQ(context_state_, context_state);
-  if (context_state_->context_lost()) {
+  if (context_state->context_lost()) {
     return {};
   }
-  DCHECK(context_state_->IsCurrent(nullptr));
+  DCHECK(context_state->IsCurrent(nullptr));
 
   std::vector<sk_sp<SkSurface>> surfaces;
   surfaces.reserve(textures_.size());
-  for (int plane = 0; plane < format().NumberOfPlanes(); ++plane) {
-    auto& texture = textures_[plane];
-    // Note that we are using |promise_texture| as a key to the cache below
-    // since it is safe to do so. |promise_texture| is not destroyed until we
-    // remove the entry from the cache.
-    DCHECK(texture.promise_texture);
-    auto surface =
-        context_state_->GetCachedSkSurface(texture.promise_texture.get());
-    if (!surface || final_msaa_count != surface_msaa_count_ ||
-        surface_props != surface->props()) {
-      surface = SkSurfaces::WrapBackendTexture(
-          context_state_->gr_context(), texture.backend_texture,
+
+  if (context_state == context_state_) {
+    for (int plane = 0; plane < format().NumberOfPlanes(); ++plane) {
+      auto& texture = textures_[plane];
+      // Note that we are using |promise_texture| as a key to the cache below
+      // since it is safe to do so. |promise_texture| is not destroyed until we
+      // remove the entry from the cache.
+      DCHECK(texture.promise_texture);
+      auto surface =
+          context_state_->GetCachedSkSurface(texture.promise_texture.get());
+      if (!surface || final_msaa_count != surface_msaa_count_ ||
+          surface_props != surface->props()) {
+        surface = SkSurfaces::WrapBackendTexture(
+            context_state_->gr_context(), texture.backend_texture,
+            surface_origin(), final_msaa_count, GetSkColorType(plane),
+            color_space().ToSkColorSpace(), &surface_props);
+        if (!surface) {
+          LOG(ERROR) << "MakeFromBackendTexture() failed.";
+          context_state_->EraseCachedSkSurface(texture.promise_texture.get());
+          return {};
+        }
+        context_state_->CacheSkSurface(texture.promise_texture.get(), surface);
+      }
+      surfaces.push_back(std::move(surface));
+    }
+    surface_msaa_count_ = final_msaa_count;
+  } else {
+    // If we're are going to use surface on a SharedContextState that is
+    // different from the one we used to create textures, we can't cache
+    // SkSurfaces, so just create them always.
+    for (int plane = 0; plane < format().NumberOfPlanes(); ++plane) {
+      auto surface = SkSurfaces::WrapBackendTexture(
+          context_state->gr_context(), textures_[plane].backend_texture,
           surface_origin(), final_msaa_count, GetSkColorType(plane),
           color_space().ToSkColorSpace(), &surface_props);
       if (!surface) {
         LOG(ERROR) << "MakeFromBackendTexture() failed.";
-        context_state_->EraseCachedSkSurface(texture.promise_texture.get());
         return {};
       }
-      context_state_->CacheSkSurface(texture.promise_texture.get(), surface);
+      surfaces.push_back(std::move(surface));
     }
-    surfaces.push_back(std::move(surface));
   }
-  surface_msaa_count_ = final_msaa_count;
   return surfaces;
 }
 

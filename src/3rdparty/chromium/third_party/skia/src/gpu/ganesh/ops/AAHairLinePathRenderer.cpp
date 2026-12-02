@@ -4,35 +4,79 @@
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
  */
-
 #include "src/gpu/ganesh/ops/AAHairLinePathRenderer.h"
 
+#include "include/core/SkMatrix.h"
+#include "include/core/SkPaint.h"
+#include "include/core/SkPath.h"
 #include "include/core/SkPoint3.h"
+#include "include/core/SkRect.h"
+#include "include/core/SkRefCnt.h"
+#include "include/core/SkScalar.h"
+#include "include/core/SkSpan.h"
+#include "include/core/SkString.h"
+#include "include/core/SkStrokeRec.h"
+#include "include/gpu/ganesh/GrRecordingContext.h"
+#include "include/private/base/SkAlignedStorage.h"
+#include "include/private/base/SkAssert.h"
+#include "include/private/base/SkDebug.h"
 #include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/base/SkMacros.h"
+#include "include/private/base/SkMath.h"
+#include "include/private/base/SkOnce.h"
+#include "include/private/base/SkPoint_impl.h"
+#include "include/private/base/SkTArray.h"
+#include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/base/SkSafeMath.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkGeometry.h"
 #include "src/core/SkMatrixPriv.h"
 #include "src/core/SkPointPriv.h"
-#include "src/core/SkRectPriv.h"
-#include "src/core/SkStroke.h"
+#include "src/gpu/ResourceKey.h"
+#include "src/gpu/ganesh/GrAppliedClip.h"
 #include "src/gpu/ganesh/GrAuditTrail.h"
 #include "src/gpu/ganesh/GrBuffer.h"
 #include "src/gpu/ganesh/GrCaps.h"
+#include "src/gpu/ganesh/GrColor.h"
 #include "src/gpu/ganesh/GrDefaultGeoProcFactory.h"
 #include "src/gpu/ganesh/GrDrawOpTest.h"
+#include "src/gpu/ganesh/GrGeometryProcessor.h"
+#include "src/gpu/ganesh/GrMeshDrawTarget.h"
 #include "src/gpu/ganesh/GrOpFlushState.h"
-#include "src/gpu/ganesh/GrProcessor.h"
+#include "src/gpu/ganesh/GrPaint.h"
+#include "src/gpu/ganesh/GrProcessorAnalysis.h"
+#include "src/gpu/ganesh/GrProcessorSet.h"
 #include "src/gpu/ganesh/GrProgramInfo.h"
+#include "src/gpu/ganesh/GrRecordingContextPriv.h"
+#include "src/gpu/ganesh/GrRenderTargetProxy.h"
 #include "src/gpu/ganesh/GrResourceProvider.h"
+#include "src/gpu/ganesh/GrShaderCaps.h"
+#include "src/gpu/ganesh/GrSimpleMesh.h"
 #include "src/gpu/ganesh/GrStyle.h"
+#include "src/gpu/ganesh/GrSurfaceProxyView.h"
+#include "src/gpu/ganesh/GrTestUtils.h"
 #include "src/gpu/ganesh/GrUtil.h"
 #include "src/gpu/ganesh/SurfaceDrawContext.h"
 #include "src/gpu/ganesh/effects/GrBezierEffect.h"
 #include "src/gpu/ganesh/geometry/GrPathUtils.h"
 #include "src/gpu/ganesh/geometry/GrStyledShape.h"
 #include "src/gpu/ganesh/ops/GrMeshDrawOp.h"
+#include "src/gpu/ganesh/ops/GrOp.h"
+#include "src/gpu/ganesh/ops/GrSimpleMeshDrawOpHelper.h"
 #include "src/gpu/ganesh/ops/GrSimpleMeshDrawOpHelperWithStencil.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <utility>
+
+class GrDstProxyView;
+class GrPipeline;
+class SkArenaAlloc;
+class SkRandom;
+enum class GrXferBarrierFlags;
+struct GrUserStencilSettings;
 
 using namespace skia_private;
 
@@ -270,9 +314,6 @@ int gather_lines_and_quads(const SkPath& path,
     SkPath::Iter iter(path, false);
 
     int totalQuadCount = 0;
-    SkRect bounds;
-    SkIRect ibounds;
-
     bool persp = m.hasPerspective();
 
     // Whenever a degenerate, zero-length contour is encountered, this code will insert a
@@ -282,19 +323,18 @@ int gather_lines_and_quads(const SkPath& path,
     bool seenZeroLengthVerb = false;
     SkPoint zeroVerbPt;
 
+    auto safeIBounds = [](SkSpan<const SkPoint> pts) {
+        return SkRect::BoundsOrEmpty(pts).makeOutset(1, 1).roundOut();
+    };
+
     // Adds a quad that has already been chopped to the list and checks for quads that are close to
     // lines. Also does a bounding box check. It takes points that are in src space and device
     // space. The src points are only required if the view matrix has perspective.
     auto addChoppedQuad = [&](const SkPoint srcPts[3], const SkPoint devPts[4],
                               bool isContourStart) {
-        SkRect bounds;
-        SkIRect ibounds;
-        bounds.setBounds(devPts, 3);
-        bounds.outset(SK_Scalar1, SK_Scalar1);
-        bounds.roundOut(&ibounds);
         // We only need the src space space pts when not in perspective.
         SkASSERT(srcPts || !persp);
-        if (SkIRect::Intersects(devClipBounds, ibounds)) {
+        if (SkIRect::Intersects(devClipBounds, safeIBounds({devPts, 3}))) {
             int subdiv = num_quad_subdivs(devPts);
             SkASSERT(subdiv >= -1);
             if (-1 == subdiv) {
@@ -323,7 +363,7 @@ int gather_lines_and_quads(const SkPath& path,
     // Applies the view matrix to quad src points and calls the above helper.
     auto addSrcChoppedQuad = [&](const SkPoint srcSpaceQuadPts[3], bool isContourStart) {
         SkPoint devPts[3];
-        m.mapPoints(devPts, srcSpaceQuadPts, 3);
+        m.mapPoints(devPts, {srcSpaceQuadPts, 3});
         addChoppedQuad(srcSpaceQuadPts, devPts, isContourStart);
     };
 
@@ -348,11 +388,8 @@ int gather_lines_and_quads(const SkPath& path,
                     for (int i = 0; i < conicCnt; ++i) {
                         SkPoint devPts[4];
                         SkPoint* chopPnts = dst[i].fPts;
-                        m.mapPoints(devPts, chopPnts, 3);
-                        bounds.setBounds(devPts, 3);
-                        bounds.outset(SK_Scalar1, SK_Scalar1);
-                        bounds.roundOut(&ibounds);
-                        if (SkIRect::Intersects(devClipBounds, ibounds)) {
+                        m.mapPoints({devPts, 3}, {chopPnts, 3});
+                        if (SkIRect::Intersects(devClipBounds, safeIBounds({devPts, 3}))) {
                             if (is_degen_quad_or_conic(devPts)) {
                                 SkPoint* pts = lines->push_back_n(4);
                                 pts[0] = devPts[0];
@@ -391,11 +428,8 @@ int gather_lines_and_quads(const SkPath& path,
                 break;
             case SkPath::kLine_Verb: {
                 SkPoint devPts[2];
-                m.mapPoints(devPts, pathPts, 2);
-                bounds.setBounds(devPts, 2);
-                bounds.outset(SK_Scalar1, SK_Scalar1);
-                bounds.roundOut(&ibounds);
-                if (SkIRect::Intersects(devClipBounds, ibounds)) {
+                m.mapPoints(devPts, {pathPts, 2});
+                if (SkIRect::Intersects(devClipBounds, safeIBounds({devPts, 2}))) {
                     SkPoint* pts = lines->push_back_n(2);
                     pts[0] = devPts[0];
                     pts[1] = devPts[1];
@@ -423,11 +457,8 @@ int gather_lines_and_quads(const SkPath& path,
             }
             case SkPath::kCubic_Verb: {
                 SkPoint devPts[4];
-                m.mapPoints(devPts, pathPts, 4);
-                bounds.setBounds(devPts, 4);
-                bounds.outset(SK_Scalar1, SK_Scalar1);
-                bounds.roundOut(&ibounds);
-                if (SkIRect::Intersects(devClipBounds, ibounds)) {
+                m.mapPoints(devPts, {pathPts, 4});
+                if (SkIRect::Intersects(devClipBounds, safeIBounds({devPts, 4}))) {
                     PREALLOC_PTARRAY(32) q;
                     // We convert cubics to quadratics (for now).
                     // In perspective have to do conversion in src space.
@@ -460,12 +491,9 @@ int gather_lines_and_quads(const SkPath& path,
                     } else if (verbsInContour == 0) {
                         // Contour was (moveTo, close). Add a line.
                         SkPoint devPts[2];
-                        m.mapPoints(devPts, pathPts, 1);
+                        m.mapPoints({devPts, 1}, {pathPts, 1});
                         devPts[1] = devPts[0];
-                        bounds.setBounds(devPts, 2);
-                        bounds.outset(SK_Scalar1, SK_Scalar1);
-                        bounds.roundOut(&ibounds);
-                        if (SkIRect::Intersects(devClipBounds, ibounds)) {
+                        if (SkIRect::Intersects(devClipBounds, safeIBounds({devPts, 2}))) {
                             SkPoint* pts = lines->push_back_n(2);
                             pts[0] = SkPoint::Make(devPts[0].fX - capLength, devPts[0].fY);
                             pts[1] = SkPoint::Make(devPts[1].fX + capLength, devPts[1].fY);
@@ -515,7 +543,7 @@ void intersect_lines(const SkPoint& ptA, const SkVector& normA,
 
     SkScalar wInv = normA.fX * normB.fY - normA.fY * normB.fX;
     wInv = sk_ieee_float_divide(1.0f, wInv);
-    if (!SkScalarIsFinite(wInv)) {
+    if (!SkIsFinite(wInv)) {
         // lines are parallel, pick the point in between
         *result = (ptA + ptB)*SK_ScalarHalf;
         *result += normA;
@@ -545,9 +573,9 @@ bool bloat_quad(const SkPoint qpts[3],
     SkPoint c = qpts[2];
 
     if (toDevice) {
-        toDevice->mapPoints(&a, 1);
-        toDevice->mapPoints(&b, 1);
-        toDevice->mapPoints(&c, 1);
+        a = toDevice->mapPoint(a);
+        b = toDevice->mapPoint(b);
+        c = toDevice->mapPoint(c);
     }
     // make a new poly where we replace a and c by a 1-pixel wide edges orthog
     // to edges ab and bc:
@@ -644,8 +672,17 @@ void set_conic_coeffs(const SkPoint p[3],
 
     for (int i = 0; i < kQuadNumVertices; ++i) {
         const SkPoint3 pt3 = {verts[i].fPos.x(), verts[i].fPos.y(), 1.f};
-        klm.mapHomogeneousPoints((SkPoint3* ) verts[i].fConic.fKLM, &pt3, 1);
+        klm.mapHomogeneousPoints({(SkPoint3* ) verts[i].fConic.fKLM, 1},
+                                 {&pt3, 1});
     }
+}
+
+static void backfill_degenerate_bezier(BezierVertex** vert) {
+    memset(*vert, 0, kQuadNumVertices * sizeof(BezierVertex));
+    for (int i = 0; i < kQuadNumVertices; ++i) {
+        (*vert)[i].fPos.set(SK_ScalarMax, SK_ScalarMax);
+    }
+    *vert += kQuadNumVertices;
 }
 
 void add_conics(const SkPoint p[3],
@@ -656,6 +693,8 @@ void add_conics(const SkPoint p[3],
     if (bloat_quad(p, toDevice, toSrc, *vert)) {
         set_conic_coeffs(p, *vert, weight);
         *vert += kQuadNumVertices;
+    } else {
+        backfill_degenerate_bezier(vert);
     }
 }
 
@@ -687,6 +726,8 @@ void add_quads(const SkPoint p[3],
             set_uv_quad(choppedQuadPts, outVerts);
             memcpy(*vert, outVerts, kQuadNumVertices * sizeof(BezierVertex));
             *vert += kQuadNumVertices;
+        } else {
+            backfill_degenerate_bezier(vert);
         }
         --stepCount;
     }
@@ -696,6 +737,8 @@ void add_quads(const SkPoint p[3],
         set_uv_quad(&choppedQuadPts[2], outVerts);
         memcpy(*vert, outVerts, kQuadNumVertices * sizeof(BezierVertex));
         *vert += kQuadNumVertices;
+    } else {
+        backfill_degenerate_bezier(vert);
     }
 }
 
@@ -933,7 +976,7 @@ private:
         return CombineResult::kMerged;
     }
 
-#if defined(GR_TEST_UTILS)
+#if defined(GPU_TEST_UTILS)
     SkString onDumpInfo() const override {
         return SkStringPrintf("Color: 0x%08x Coverage: 0x%02x, Count: %d\n%s",
                               fColor.toBytes_RGBA(), fCoverage, fPaths.size(),
@@ -964,7 +1007,7 @@ private:
     using INHERITED = GrMeshDrawOp;
 };
 
-GR_MAKE_BITFIELD_CLASS_OPS(AAHairlineOp::Program)
+SK_MAKE_BITFIELD_CLASS_OPS(AAHairlineOp::Program)
 
 void AAHairlineOp::makeLineProgramInfo(const GrCaps& caps, SkArenaAlloc* arena,
                                        const GrPipeline* pipeline,
@@ -1088,15 +1131,15 @@ void AAHairlineOp::onCreateProgramInfo(const GrCaps* caps,
                                        GrXferBarrierFlags renderPassXferBarriers,
                                        GrLoadOp colorLoadOp) {
     // Setup the viewmatrix and localmatrix for the GrGeometryProcessor.
-    SkMatrix invert;
-    if (!this->viewMatrix().invert(&invert)) {
+    auto inverse = this->viewMatrix().invert();
+    if (!inverse) {
         return;
     }
 
     // we will transform to identity space if the viewmatrix does not have perspective
     bool hasPerspective = this->viewMatrix().hasPerspective();
     const SkMatrix* geometryProcessorViewM = &SkMatrix::I();
-    const SkMatrix* geometryProcessorLocalM = &invert;
+    const SkMatrix* geometryProcessorLocalM = &inverse.value();
     if (hasPerspective) {
         geometryProcessorViewM = &this->viewMatrix();
         geometryProcessorLocalM = &SkMatrix::I();
@@ -1132,7 +1175,7 @@ void AAHairlineOp::onPrePrepareDraws(GrRecordingContext* context,
     SkArenaAlloc* arena = context->priv().recordTimeAllocator();
     const GrCaps* caps = context->priv().caps();
 
-    // http://skbug.com/12201 -- DDL does not yet support DMSAA.
+    // skbug.com/40043298 -- DDL does not yet support DMSAA.
     bool usesMSAASurface = writeView.asRenderTargetProxy()->numSamples() > 1;
 
     // This is equivalent to a GrOpFlushState::detachAppliedClip
@@ -1151,8 +1194,8 @@ void AAHairlineOp::onPrePrepareDraws(GrRecordingContext* context,
 
 void AAHairlineOp::onPrepareDraws(GrMeshDrawTarget* target) {
     // Setup the viewmatrix and localmatrix for the GrGeometryProcessor.
-    SkMatrix invert;
-    if (!this->viewMatrix().invert(&invert)) {
+    auto inverse = this->viewMatrix().invert();
+    if (!inverse) {
         return;
     }
 
@@ -1161,7 +1204,7 @@ void AAHairlineOp::onPrepareDraws(GrMeshDrawTarget* target) {
     const SkMatrix* toSrc = nullptr;
     if (this->viewMatrix().hasPerspective()) {
         toDevice = &this->viewMatrix();
-        toSrc = &invert;
+        toSrc = &inverse.value();
     }
 
     SkDEBUGCODE(Program predictedPrograms = this->predictPrograms(&target->caps()));
@@ -1306,7 +1349,7 @@ void AAHairlineOp::onExecute(GrOpFlushState* flushState, const SkRect& chainBoun
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
-#if defined(GR_TEST_UTILS)
+#if defined(GPU_TEST_UTILS)
 
 GR_DRAW_OP_TEST_DEFINE(AAHairlineOp) {
     SkMatrix viewMatrix = GrTest::TestMatrix(random);

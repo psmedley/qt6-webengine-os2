@@ -31,6 +31,7 @@
 #include "content/public/browser/file_system_access_entry_factory.h"
 #include "content/public/browser/file_system_access_permission_context.h"
 #include "content/public/browser/file_system_access_permission_grant.h"
+#include "content/public/browser/global_routing_id.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
@@ -39,9 +40,9 @@
 #include "storage/browser/file_system/file_system_operation_runner.h"
 #include "storage/browser/file_system/file_system_url.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_access_handle_host.mojom.h"
-#include "third_party/blink/public/mojom/file_system_access/file_system_access_capacity_allocation_host.mojom.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_data_transfer_token.mojom.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_file_delegate_host.mojom.h"
+#include "third_party/blink/public/mojom/file_system_access/file_system_access_file_modification_host.mojom.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_file_writer.mojom.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_manager.mojom.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_observer_host.mojom.h"
@@ -124,10 +125,14 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   void GetSandboxedFileSystem(
       const BindingContext& binding_context,
       const std::optional<storage::BucketLocator>& bucket,
+      const std::vector<std::string>& directory_path_components,
       GetSandboxedFileSystemCallback callback);
 
   // blink::mojom::FileSystemAccessManager:
   void GetSandboxedFileSystem(GetSandboxedFileSystemCallback callback) override;
+  void GetSandboxedFileSystemForDevtools(
+      const std::vector<std::string>& directory_path_components,
+      GetSandboxedFileSystemCallback callback) override;
   void ChooseEntries(blink::mojom::FilePickerOptionsPtr options,
                      ChooseEntriesCallback callback) override;
   void GetFileHandleFromToken(
@@ -161,13 +166,11 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   // FileSystemAccessEntryFactory:
   blink::mojom::FileSystemAccessEntryPtr CreateFileEntryFromPath(
       const BindingContext& binding_context,
-      PathType path_type,
-      const base::FilePath& file_path,
+      const PathInfo& path_info,
       UserAction user_action) override;
   blink::mojom::FileSystemAccessEntryPtr CreateDirectoryEntryFromPath(
       const BindingContext& binding_context,
-      PathType path_type,
-      const base::FilePath& directory_path,
+      const PathInfo& path_info,
       UserAction user_action) override;
   void ResolveTransferToken(
       mojo::PendingRemote<blink::mojom::FileSystemAccessTransferToken>
@@ -180,6 +183,7 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   mojo::PendingRemote<blink::mojom::FileSystemAccessFileHandle>
   CreateFileHandle(const BindingContext& binding_context,
                    const storage::FileSystemURL& url,
+                   const std::string& display_name,
                    const SharedHandleState& handle_state);
 
   // Creates a new FileSystemAccessDirectoryHandleImpl for a given url. Assumes
@@ -236,6 +240,11 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   [[nodiscard]] FileSystemAccessLockManager::LockType
   GetAncestorLockTypeForTesting() const;
 
+  // Gets a `WeakPtr` of the `FileSystemAccessLockManager` for testing if its
+  // been destroyed.
+  base::WeakPtr<FileSystemAccessLockManager> GetLockManagerWeakPtrForTesting()
+      const;
+
   // Creates a new FileSystemAccessFileWriterImpl for a given target and
   // swap file URLs. Assumes the passed in URLs are valid and represent files.
   mojo::PendingRemote<blink::mojom::FileSystemAccessFileWriter>
@@ -268,9 +277,8 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
       const storage::FileSystemURL& url,
       mojo::PendingReceiver<blink::mojom::FileSystemAccessFileDelegateHost>
           file_delegate_receiver,
-      mojo::PendingReceiver<
-          blink::mojom::FileSystemAccessCapacityAllocationHost>
-          capacity_allocation_host_receiver,
+      mojo::PendingReceiver<blink::mojom::FileSystemAccessFileModificationHost>
+          file_modification_host_receiver,
       int64_t file_size,
       scoped_refptr<FileSystemAccessLockManager::LockHandle> lock,
       base::ScopedClosureRunner on_close_callback);
@@ -290,8 +298,7 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   // `receiver`'s associated remote can be redeemed for a FileSystemAccessEntry
   // object by a process with ID matching `renderer_id`.
   void CreateFileSystemAccessDataTransferToken(
-      PathType path_type,
-      const base::FilePath& file_path,
+      const PathInfo& path_info,
       int renderer_id,
       mojo::PendingReceiver<blink::mojom::FileSystemAccessDataTransferToken>
           receiver);
@@ -338,8 +345,7 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
     permission_context_ = permission_context;
   }
 
-  void SetFilePickerResultForTesting(
-      std::optional<FileSystemChooser::ResultEntry> result_entry) {
+  void SetFilePickerResultForTesting(std::optional<PathInfo> result_entry) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     auto_file_picker_result_for_test_ = result_entry;
   }
@@ -361,22 +367,27 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   // remove a token that doesn't exist.
   void RemoveDataTransferToken(const base::UnguessableToken& token);
 
-  SharedHandleState GetSharedHandleStateForPath(
-      const base::FilePath& path,
+  // This method may only be called on local and external file paths. Paths in a
+  // sandboxed file system should use the variant below.
+  //
+  // TODO(crbug.com/40198034): Consolidate these methods once the relationships
+  // of permission grants between handles are better specified.
+  SharedHandleState GetSharedHandleStateForNonSandboxedPath(
+      const PathInfo& path_info,
       const blink::StorageKey& storage_key,
       FileSystemAccessPermissionContext::HandleType handle_type,
       FileSystemAccessPermissionContext::UserAction user_action);
+  // Same as above, but for paths in a sandboxed file system.
+  SharedHandleState GetSharedHandleStateForSandboxedPath();
 
   // Return a stable unique ID of the FileSystemHandle in UUID version 4 format.
   base::Uuid GetUniqueId(const FileSystemAccessFileHandleImpl& file);
   base::Uuid GetUniqueId(const FileSystemAccessDirectoryHandleImpl& directory);
 
-  // Creates a FileSystemURL which corresponds `path`, which must
+  // Creates a FileSystemURL from `path_info`, which must
   // correspond to a "real" file path and not a virtual path in a sandboxed file
   // system.
-  storage::FileSystemURL CreateFileSystemURLFromPath(
-      PathType path_type,
-      const base::FilePath& path);
+  storage::FileSystemURL CreateFileSystemURLFromPath(const PathInfo& path_info);
 
   void Shutdown();
 
@@ -387,6 +398,7 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   // TODO(crbug.com/40159607): Merge this with
   // net::IsSafePortablePathComponent.
   bool IsSafePathComponent(storage::FileSystemType type,
+                           const url::Origin& origin,
                            const std::string& name);
 
   // Invokes `method` on the correct sequence on the FileSystemOperationRunner,
@@ -473,11 +485,18 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
                                    base::FilePath default_directory,
                                    ChooseEntriesCallback callback,
                                    bool default_directory_exists);
-  void DidOpenSandboxedFileSystem(const BindingContext& binding_context,
-                                  GetSandboxedFileSystemCallback callback,
-                                  const storage::FileSystemURL& root,
-                                  const std::string& filesystem_name,
-                                  base::File::Error result);
+  void DidOpenSandboxedFileSystem(
+      const BindingContext& binding_context,
+      GetSandboxedFileSystemCallback callback,
+      const storage::FileSystemURL& root,
+      const std::string& filesystem_name,
+      base::File::Error result,
+      const std::vector<std::string>& directory_path_components);
+  void DidResolveUrlAfterOpeningSandboxedFileSystem(
+      const BindingContext& binding_context,
+      GetSandboxedFileSystemCallback callback,
+      const storage::FileSystemURL& url,
+      base::File::Error result);
 
   void DidChooseEntries(const BindingContext& binding_context,
                         const FileSystemChooser::Options& options,
@@ -485,23 +504,31 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
                         bool request_directory_write_access,
                         ChooseEntriesCallback callback,
                         blink::mojom::FileSystemAccessErrorPtr result,
-                        std::vector<FileSystemChooser::ResultEntry> entries);
+                        std::vector<PathInfo> entries);
   void DidVerifySensitiveDirectoryAccess(
       const BindingContext& binding_context,
       const FileSystemChooser::Options& options,
       const std::string& starting_directory_id,
       bool request_directory_write_access,
       ChooseEntriesCallback callback,
-      std::vector<FileSystemChooser::ResultEntry> entries,
+      std::vector<PathInfo> entries,
       FileSystemAccessPermissionContext::SensitiveEntryResult result);
+  void OnCheckPathsAgainstEnterprisePolicy(
+      const BindingContext& binding_context,
+      const FileSystemChooser::Options& options,
+      const std::string& starting_directory_id,
+      bool request_directory_write_access,
+      ChooseEntriesCallback callback,
+      std::vector<PathInfo> entries);
+
   void DidCreateAndTruncateSaveFile(const BindingContext& binding_context,
-                                    const FileSystemChooser::ResultEntry& entry,
+                                    const PathInfo& entry,
                                     const storage::FileSystemURL& url,
                                     ChooseEntriesCallback callback,
                                     bool success);
   void DidChooseDirectory(
       const BindingContext& binding_context,
-      const FileSystemChooser::ResultEntry& entry,
+      const PathInfo& entry,
       ChooseEntriesCallback callback,
       const SharedHandleState& shared_handle_state,
       FileSystemAccessPermissionGrant::PermissionRequestOutcome outcome);
@@ -509,6 +536,7 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   void CreateTransferTokenImpl(
       const storage::FileSystemURL& url,
       const blink::StorageKey& storage_key,
+      const std::string& display_name,
       const SharedHandleState& handle_state,
       FileSystemAccessPermissionContext::HandleType handle_type,
       mojo::PendingReceiver<blink::mojom::FileSystemAccessTransferToken>
@@ -534,9 +562,10 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   void DidGetSandboxedBucketForDeserializeHandle(
       const FileSystemAccessHandleData& data,
       mojo::PendingReceiver<blink::mojom::FileSystemAccessTransferToken> token,
+      const std::string& display_name,
       const storage::FileSystemURL& url);
 
-  // FileSystemAccessCapacityAllocationHosts may reserve too much capacity
+  // FileSystemAccessFileModificationHosts may reserve too much capacity
   // from the quota system. This function determines the file's actual size
   // and corrects its capacity usage in the quota system.
   void CleanupAccessHandleCapacityAllocation(const storage::FileSystemURL& url,
@@ -574,7 +603,7 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   // whether the token's file path refers to a file or directory.
   void ResolveDataTransferTokenWithFileType(
       const BindingContext& binding_context,
-      const base::FilePath& file_path,
+      const PathInfo& path_info,
       const storage::FileSystemURL& url,
       GetEntryFromDataTransferTokenCallback token_resolved_callback,
       FileSystemAccessPermissionContext::HandleType file_type);
@@ -585,7 +614,7 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   // refer to a sensitive path.
   void DidVerifySensitiveDirectoryAccessForDataTransfer(
       const BindingContext& binding_context,
-      const base::FilePath& file_path,
+      const PathInfo& path_info,
       const storage::FileSystemURL& url,
       FileSystemAccessPermissionContext::HandleType file_type,
       GetEntryFromDataTransferTokenCallback token_resolved_callback,
@@ -597,7 +626,10 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   std::string SerializeURLWithPermissionRoot(
       const storage::FileSystemURL& url,
       FileSystemAccessPermissionContext::HandleType type,
-      const base::FilePath& root_permission_path);
+      const base::FilePath& root_permission_path,
+      const std::string& display_name);
+
+  void FilePickerDeactivated(GlobalRenderFrameHostId global_rfh_id);
 
   SEQUENCE_CHECKER(sequence_checker_);
 
@@ -622,11 +654,26 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
   // and `access_handle_host_receivers_`. The locks held by file writers and
   // access handles dereference the lock manager on destruction, so it should
   // outlive them.
-  std::unique_ptr<FileSystemAccessLockManager> lock_manager_
+  //
+  // `writer_receivers_` and `access_handle_host_receivers_` should be
+  // destroyed after `file_receivers_` and `directory_receivers_`. Destroying
+  // file writers and access handle hosts releases their locks, which can
+  // synchronously promote pending lock requests and invoke callbacks on live
+  // file or directory handles. Destroying `file_receivers_` and
+  // `directory_receivers_` first invalidates those callbacks before any locks
+  // are released.
+  scoped_refptr<FileSystemAccessLockManager> lock_manager_
       GUARDED_BY_CONTEXT(sequence_checker_);
 
   FileSystemAccessWatcherManager watcher_manager_
       GUARDED_BY_CONTEXT(sequence_checker_);
+
+  base::flat_set<std::unique_ptr<FileSystemAccessFileWriterImpl>,
+                 base::UniquePtrComparator>
+      writer_receivers_ GUARDED_BY_CONTEXT(sequence_checker_);
+  base::flat_set<std::unique_ptr<FileSystemAccessAccessHandleHostImpl>,
+                 base::UniquePtrComparator>
+      access_handle_host_receivers_ GUARDED_BY_CONTEXT(sequence_checker_);
 
   // All the receivers for file and directory handles that have references to
   // them.
@@ -634,12 +681,6 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
       file_receivers_ GUARDED_BY_CONTEXT(sequence_checker_);
   mojo::UniqueReceiverSet<blink::mojom::FileSystemAccessDirectoryHandle>
       directory_receivers_ GUARDED_BY_CONTEXT(sequence_checker_);
-  base::flat_set<std::unique_ptr<FileSystemAccessFileWriterImpl>,
-                 base::UniquePtrComparator>
-      writer_receivers_ GUARDED_BY_CONTEXT(sequence_checker_);
-  base::flat_set<std::unique_ptr<FileSystemAccessAccessHandleHostImpl>,
-                 base::UniquePtrComparator>
-      access_handle_host_receivers_ GUARDED_BY_CONTEXT(sequence_checker_);
 
   const bool off_the_record_;
 
@@ -657,7 +698,7 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
            std::unique_ptr<FileSystemAccessDataTransferTokenImpl>>
       data_transfer_tokens_ GUARDED_BY_CONTEXT(sequence_checker_);
 
-  // TODO(https://crbug.com/1342961): This is a temporary hack to put something
+  // TODO(crbug.com/40852050): This is a temporary hack to put something
   // that works behind a flag. Persist handle IDs such that they're stable
   // across browsing sessions.
   std::map<storage::FileSystemURL,
@@ -669,8 +710,11 @@ class CONTENT_EXPORT FileSystemAccessManagerImpl
            storage::FileSystemURL::Comparator>
       directory_ids_ GUARDED_BY_CONTEXT(sequence_checker_);
 
-  std::optional<FileSystemChooser::ResultEntry>
-      auto_file_picker_result_for_test_ GUARDED_BY_CONTEXT(sequence_checker_);
+  std::set<GlobalRenderFrameHostId> rfhs_with_active_file_pickers_
+      GUARDED_BY_CONTEXT(sequence_checker_);
+
+  std::optional<PathInfo> auto_file_picker_result_for_test_
+      GUARDED_BY_CONTEXT(sequence_checker_);
 
   // The shared lock type for SyncAccessHandle's `readonly` mode.
   FileSystemAccessLockManager::LockType sah_read_only_lock_type_ =

@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <utility>
 
 #include "base/barrier_closure.h"
+#include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -21,10 +23,10 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/numerics/checked_math.h"
-#include "base/ranges/algorithm.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
@@ -42,7 +44,6 @@
 #include "content/browser/cache_storage/cache_storage_trace_utils.h"
 #include "content/common/background_fetch/background_fetch_types.h"
 #include "crypto/hmac.h"
-#include "crypto/symmetric_key.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/completion_repeating_callback.h"
 #include "net/base/io_buffer.h"
@@ -108,7 +109,6 @@ network::mojom::FetchResponseType ProtoResponseTypeToFetchResponseType(
       return network::mojom::FetchResponseType::kOpaqueRedirect;
   }
   NOTREACHED();
-  return network::mojom::FetchResponseType::kOpaque;
 }
 
 proto::CacheResponse::ResponseType FetchResponseTypeToProtoResponseType(
@@ -128,7 +128,6 @@ proto::CacheResponse::ResponseType FetchResponseTypeToProtoResponseType(
       return proto::CacheResponse::OPAQUE_REDIRECT_TYPE;
   }
   NOTREACHED();
-  return proto::CacheResponse::OPAQUE_TYPE;
 }
 
 // Assert that ConnectionInfo does not change since we cast it to
@@ -253,7 +252,7 @@ bool VaryMatches(const blink::FetchAPIRequestHeadersMap& request,
   if (response_type == network::mojom::FetchResponseType::kOpaque)
     return true;
 
-  auto vary_iter = base::ranges::find_if(
+  auto vary_iter = std::ranges::find_if(
       response, [](const ResponseHeaderMap::value_type& pair) {
         return base::CompareCaseInsensitiveASCII(pair.first, "vary") == 0;
       });
@@ -320,9 +319,8 @@ std::vector<std::string> FindDuplicateOperations(
   // have the same URL.  This results in an average complexity of O(n log n).
   // If the entire list has entries with the same URL and different VARY
   // headers then this devolves into O(n^2).
-  for (BatchOperation* const* outer = sorted.cbegin(); outer != sorted.cend();
-       ++outer) {
-    const BatchOperation* outer_op = *outer;
+  for (size_t i = 0; i < sorted.size(); ++i) {
+    const BatchOperation* outer_op = sorted[i];
 
     // Note, the spec checks CacheQueryOptions like ignoreSearch, etc, but
     // currently there is no way for script to trigger a batch operation with
@@ -339,9 +337,8 @@ std::vector<std::string> FindDuplicateOperations(
       continue;
     }
 
-    for (BatchOperation* const* inner = std::next(outer);
-         inner != sorted.cend(); ++inner) {
-      const BatchOperation* inner_op = *inner;
+    for (size_t j = i + 1; j < sorted.size(); ++j) {
+      const BatchOperation* inner_op = sorted[j];
       // Since the list is sorted we can stop looking at neighbors after
       // the first different URL.
       if (outer_op->request->url != inner_op->request->url) {
@@ -443,7 +440,7 @@ blink::mojom::FetchAPIRequestPtr CreateRequest(
 
 blink::mojom::FetchAPIResponsePtr CreateResponse(
     const proto::CacheMetadata& metadata,
-    const std::string& cache_name) {
+    const std::u16string& cache_name) {
   // We no longer support Responses with only a single URL entry.  This field
   // was deprecated in M57.
   if (metadata.response().has_url())
@@ -490,9 +487,19 @@ blink::mojom::FetchAPIResponsePtr CreateResponse(
           ? metadata.response().request_include_credentials()
           : true;
 
-  // While we block most partial responses from being stored, we can have
-  // partial responses for bgfetch or opaque responses.
-  bool has_range_requested = headers.contains(net::HttpRequestHeaders::kRange);
+  network::mojom::FetchResponseType response_type =
+      ProtoResponseTypeToFetchResponseType(metadata.response().response_type());
+
+  // The stored `has_range_requested` bit is supplied by the renderer via
+  // `cache.put()`, and entries written before the proto field was added do not
+  // have it set. Treat opaque 206 and 416 responses as range-requested so
+  // they cannot be replayed to non-range requests.
+  bool has_range_requested =
+      metadata.response().has_range_requested() ||
+      (response_type == network::mojom::FetchResponseType::kOpaque &&
+       (metadata.response().status_code() == net::HTTP_PARTIAL_CONTENT ||
+        metadata.response().status_code() ==
+            net::HTTP_REQUESTED_RANGE_NOT_SATISFIABLE));
 
   return blink::mojom::FetchAPIResponse::New(
       url_list, metadata.response().status_code(),
@@ -501,7 +508,7 @@ blink::mojom::FetchAPIResponsePtr CreateResponse(
       padding, network::mojom::FetchResponseSource::kCacheStorage, headers,
       mime_type, request_method, /*blob=*/nullptr,
       blink::mojom::ServiceWorkerResponseError::kUnknown, response_time,
-      cache_name,
+      base::UTF16ToUTF8(cache_name),
       std::vector<std::string>(
           metadata.response().cors_exposed_header_names().begin(),
           metadata.response().cors_exposed_header_names().end()),
@@ -604,7 +611,7 @@ struct CacheStorageCache::BatchInfo {
 std::unique_ptr<CacheStorageCache> CacheStorageCache::CreateMemoryCache(
     const storage::BucketLocator& bucket_locator,
     storage::mojom::CacheStorageOwner owner,
-    const std::string& cache_name,
+    const std::u16string& cache_name,
     CacheStorage* cache_storage,
     scoped_refptr<base::SequencedTaskRunner> scheduler_task_runner,
     scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy,
@@ -623,7 +630,7 @@ std::unique_ptr<CacheStorageCache> CacheStorageCache::CreateMemoryCache(
 std::unique_ptr<CacheStorageCache> CacheStorageCache::CreatePersistentCache(
     const storage::BucketLocator& bucket_locator,
     storage::mojom::CacheStorageOwner owner,
-    const std::string& cache_name,
+    const std::u16string& cache_name,
     CacheStorage* cache_storage,
     const base::FilePath& path,
     scoped_refptr<base::SequencedTaskRunner> scheduler_task_runner,
@@ -909,12 +916,9 @@ void CacheStorageCache::BatchDidGetBucketSpaceRemaining(
         Delete(std::move(operation), completion_callback);
         break;
       case blink::mojom::OperationType::kUndefined:
-        NOTREACHED();
         // TODO(nhiroki): This should return "TypeError".
         // http://crbug.com/425505
-        completion_callback.Run(MakeErrorStorage(
-            ErrorStorageType::kBatchDidGetUsageAndQuotaUndefinedOp));
-        break;
+        NOTREACHED();
     }
   }
 }
@@ -1047,7 +1051,7 @@ void CacheStorageCache::SetSchedulerForTesting(
 CacheStorageCache::CacheStorageCache(
     const storage::BucketLocator& bucket_locator,
     storage::mojom::CacheStorageOwner owner,
-    const std::string& cache_name,
+    const std::u16string& cache_name,
     const base::FilePath& path,
     CacheStorage* cache_storage,
     scoped_refptr<base::SequencedTaskRunner> scheduler_task_runner,
@@ -1964,6 +1968,8 @@ void CacheStorageCache::PutDidCreateEntry(
   response_metadata->set_side_data_padding(side_data_padding);
   response_metadata->set_request_include_credentials(
       put_context->response->request_include_credentials);
+  response_metadata->set_has_range_requested(
+      put_context->response->has_range_requested);
 
   // Get a temporary copy of the entry pointer before passing it in base::Bind.
   disk_cache::Entry* temp_entry_ptr = put_context->cache_entry.get();

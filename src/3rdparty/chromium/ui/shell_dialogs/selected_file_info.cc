@@ -4,7 +4,9 @@
 
 #include "ui/shell_dialogs/selected_file_info.h"
 
-#include "base/ranges/algorithm.h"
+#include <algorithm>
+
+#include "base/containers/to_vector.h"
 
 namespace ui {
 
@@ -29,10 +31,8 @@ SelectedFileInfo& SelectedFileInfo::operator=(const SelectedFileInfo& other) =
 SelectedFileInfo& SelectedFileInfo::operator=(SelectedFileInfo&& other) =
     default;
 
-#if !BUILDFLAG(IS_MAC_13)
 bool SelectedFileInfo::operator==(const SelectedFileInfo& other) const =
     default;
-#endif
 
 base::FilePath SelectedFileInfo::path() const {
   return local_path.empty() ? file_path : local_path;
@@ -40,19 +40,13 @@ base::FilePath SelectedFileInfo::path() const {
 
 std::vector<SelectedFileInfo> FilePathListToSelectedFileInfoList(
     const std::vector<base::FilePath>& paths) {
-  std::vector<SelectedFileInfo> selected_files;
-  for (const auto& path : paths) {
-    selected_files.emplace_back(path);
-  }
-  return selected_files;
+  return base::ToVector(
+      paths, [](const auto& path) { return SelectedFileInfo(path); });
 }
 
 std::vector<base::FilePath> SelectedFileInfoListToFilePathList(
     const std::vector<SelectedFileInfo>& files) {
-  std::vector<base::FilePath> paths;
-  base::ranges::transform(files, std::back_inserter(paths),
-                          &SelectedFileInfo::path);
-  return paths;
+  return base::ToVector(files, &SelectedFileInfo::path);
 }
 
 }  // namespace ui

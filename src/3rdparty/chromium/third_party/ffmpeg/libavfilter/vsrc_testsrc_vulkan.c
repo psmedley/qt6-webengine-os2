@@ -18,12 +18,9 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#include "libavutil/random_seed.h"
 #include "libavutil/csp.h"
 #include "libavutil/opt.h"
 #include "vulkan_filter.h"
-#include "vulkan_spirv.h"
-#include "internal.h"
 #include "filters.h"
 #include "colorspace.h"
 #include "video.h"
@@ -32,18 +29,20 @@ enum TestSrcVulkanMode {
     TESTSRC_COLOR,
 };
 
+extern const unsigned char ff_color_comp_spv_data[];
+extern const unsigned int ff_color_comp_spv_len;
+
 typedef struct TestSrcVulkanPushData {
-    float color_comp[4];
+    float color_data[4][4];
 } TestSrcVulkanPushData;
 
 typedef struct TestSrcVulkanContext {
     FFVulkanContext vkctx;
 
     int initialized;
-    FFVulkanPipeline pl;
     FFVkExecPool e;
-    FFVkQueueFamilyCtx qf;
-    FFVkSPIRVShader shd;
+    AVVulkanDeviceQueueFamily *qf;
+    FFVulkanShader shd;
 
     /* Only used by color_vulkan */
     uint8_t color_rgba[4];
@@ -53,7 +52,8 @@ typedef struct TestSrcVulkanContext {
     int w, h;
     int pw, ph;
     char *out_format_string;
-    enum AVColorRange out_range;
+    /* enum AVColorRange */
+    int out_range;
     unsigned int nb_frame;
     AVRational time_base, frame_rate;
     int64_t pts;
@@ -67,55 +67,35 @@ typedef struct TestSrcVulkanContext {
 static av_cold int init_filter(AVFilterContext *ctx, enum TestSrcVulkanMode mode)
 {
     int err;
-    uint8_t *spv_data;
-    size_t spv_len;
-    void *spv_opaque = NULL;
     TestSrcVulkanContext *s = ctx->priv;
     FFVulkanContext *vkctx = &s->vkctx;
     const int planes = av_pix_fmt_count_planes(s->vkctx.output_format);
-    FFVkSPIRVShader *shd = &s->shd;
-    FFVkSPIRVCompiler *spv;
-    FFVulkanDescriptorSetBinding *desc_set;
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(s->vkctx.output_format);
 
-    spv = ff_vk_spirv_init();
-    if (!spv) {
-        av_log(ctx, AV_LOG_ERROR, "Unable to initialize SPIR-V compiler!\n");
-        return AVERROR_EXTERNAL;
+    s->qf = ff_vk_qf_find(vkctx, VK_QUEUE_COMPUTE_BIT, 0);
+    if (!s->qf) {
+        av_log(ctx, AV_LOG_ERROR, "Device has no compute queues\n");
+        err = AVERROR(ENOTSUP);
+        goto fail;
     }
 
-    ff_vk_qf_init(vkctx, &s->qf, VK_QUEUE_COMPUTE_BIT);
-    RET(ff_vk_exec_pool_init(vkctx, &s->qf, &s->e, s->qf.nb_queues*4, 0, 0, 0, NULL));
-    RET(ff_vk_shader_init(&s->pl, &s->shd, "testsrc_compute",
-                          VK_SHADER_STAGE_COMPUTE_BIT, 0));
+    RET(ff_vk_exec_pool_init(vkctx, s->qf, &s->e, FF_VK_DEFAULT_EXEC_CONTEXTS, 0, 0, 0, NULL));
 
-    ff_vk_shader_set_compute_sizes(&s->shd, 32, 32, 1);
+    ff_vk_shader_load(&s->shd, VK_SHADER_STAGE_COMPUTE_BIT, NULL,
+                      (uint32_t []) { 32, 32, 1 }, 0);
 
-    GLSLC(0, layout(push_constant, std430) uniform pushConstants {        );
-    GLSLC(1,    vec4 color_comp;                                          );
-    GLSLC(0, };                                                           );
-    GLSLC(0,                                                              );
+    ff_vk_shader_add_push_const(&s->shd, 0, sizeof(s->opts),
+                                VK_SHADER_STAGE_COMPUTE_BIT);
 
-    ff_vk_add_push_constant(&s->pl, 0, sizeof(s->opts),
-                            VK_SHADER_STAGE_COMPUTE_BIT);
-
-    desc_set = (FFVulkanDescriptorSetBinding []) {
-        {
-            .name       = "output_img",
+    const FFVulkanDescriptorSetBinding desc_set[] = {
+        { /* output_img */
             .type       = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            .mem_layout = ff_vk_shader_rep_fmt(s->vkctx.output_format),
-            .mem_quali  = "writeonly",
-            .dimensions = 2,
-            .elems      = planes,
             .stages     = VK_SHADER_STAGE_COMPUTE_BIT,
+            .elems      = planes,
         },
     };
+    ff_vk_shader_add_descriptor_set(vkctx, &s->shd, desc_set, 1, 0);
 
-    RET(ff_vk_pipeline_descriptor_set_add(vkctx, &s->pl, shd, desc_set, 1, 0, 0));
-
-    GLSLC(0, void main()                                                  );
-    GLSLC(0, {                                                            );
-    GLSLC(1,     ivec2 pos = ivec2(gl_GlobalInvocationID.xy);             );
     if (mode == TESTSRC_COLOR) {
         double rgb2yuv[3][3];
         double rgbad[4];
@@ -162,39 +142,30 @@ static av_cold int init_filter(AVFilterContext *ctx, enum TestSrcVulkanMode mode
         if (desc->nb_components <= 2)
             yuvad[1] = yuvad[3];
 
+        float color_comp[4];
         for (int i = 0; i < 4; i++)
-            s->opts.color_comp[i] = yuvad[i];
+            color_comp[i] = yuvad[i];
 
-        GLSLC(1,     vec4 r;                                                  );
-        GLSLC(0,                                                              );
+        int fmt_lut[4];
+        ff_vk_set_perm(s->vkctx.output_format, fmt_lut, 0);
         for (int i = 0, c_off = 0; i < planes; i++) {
             for (int c = 0; c < desc->nb_components; c++) {
                 if (desc->comp[c].plane == i) {
                     int off = desc->comp[c].offset / (FFALIGN(desc->comp[c].depth, 8)/8);
-                    GLSLF(1, r[%i] = color_comp[%i];             ,off, c_off++);
+                    s->opts.color_data[i][off] = color_comp[fmt_lut[c_off++]];
                 }
             }
-            GLSLF(1, imageStore(output_img[%i], pos, r);                    ,i);
-            GLSLC(0,                                                          );
         }
+
+        RET(ff_vk_shader_link(vkctx, &s->shd, ff_color_comp_spv_data,
+                              ff_color_comp_spv_len, "main"));
     }
-    GLSLC(0, }                                                            );
 
-    RET(spv->compile_shader(spv, ctx, shd, &spv_data, &spv_len, "main",
-                            &spv_opaque));
-    RET(ff_vk_shader_create(vkctx, shd, spv_data, spv_len, "main"));
-
-    RET(ff_vk_init_compute_pipeline(vkctx, &s->pl, shd));
-    RET(ff_vk_exec_pipeline_register(vkctx, &s->e, &s->pl));
+    RET(ff_vk_shader_register_exec(vkctx, &s->e, &s->shd));
 
     s->initialized = 1;
 
 fail:
-    if (spv_opaque)
-        spv->free_shader(spv, &spv_opaque);
-    if (spv)
-        spv->uninit(&spv);
-
     return err;
 }
 
@@ -203,6 +174,7 @@ static int testsrc_vulkan_activate(AVFilterContext *ctx)
     int err;
     AVFilterLink *outlink = ctx->outputs[0];
     TestSrcVulkanContext *s = ctx->priv;
+    const int planes = av_pix_fmt_count_planes(s->vkctx.output_format);
     AVFrame *frame;
 
     if (!s->initialized) {
@@ -230,8 +202,9 @@ static int testsrc_vulkan_activate(AVFilterContext *ctx)
             if (!s->picref)
                 return AVERROR(ENOMEM);
 
-            err = ff_vk_filter_process_simple(&s->vkctx, &s->e, &s->pl, s->picref, NULL,
-                                              NULL, &s->opts, sizeof(s->opts));
+            err = ff_vk_filter_process_simple(&s->vkctx, &s->e, &s->shd, s->picref, NULL,
+                                              VK_NULL_HANDLE, planes,
+                                              &s->opts, sizeof(s->opts));
             if (err < 0)
                 return err;
         }
@@ -249,8 +222,9 @@ static int testsrc_vulkan_activate(AVFilterContext *ctx)
     frame->pict_type           = AV_PICTURE_TYPE_I;
     frame->sample_aspect_ratio = s->sar;
     if (!s->draw_once) {
-        err = ff_vk_filter_process_simple(&s->vkctx, &s->e, &s->pl, frame, NULL,
-                                          NULL, &s->opts, sizeof(s->opts));
+        err = ff_vk_filter_process_simple(&s->vkctx, &s->e, &s->shd, frame, NULL,
+                                          VK_NULL_HANDLE, planes,
+                                          &s->opts, sizeof(s->opts));
         if (err < 0) {
             av_frame_free(&frame);
             return err;
@@ -266,6 +240,7 @@ static int testsrc_vulkan_activate(AVFilterContext *ctx)
 static int testsrc_vulkan_config_props(AVFilterLink *outlink)
 {
     int err;
+    FilterLink *l = ff_filter_link(outlink);
     TestSrcVulkanContext *s = outlink->src->priv;
     FFVulkanContext *vkctx = &s->vkctx;
 
@@ -284,8 +259,8 @@ static int testsrc_vulkan_config_props(AVFilterLink *outlink)
     if (err < 0)
         return err;
 
-    outlink->hw_frames_ctx = av_buffer_ref(vkctx->frames_ref);
-    if (!outlink->hw_frames_ctx)
+    l->hw_frames_ctx = av_buffer_ref(vkctx->frames_ref);
+    if (!l->hw_frames_ctx)
         return AVERROR(ENOMEM);
 
     s->time_base = av_inv_q(s->frame_rate);
@@ -297,7 +272,7 @@ static int testsrc_vulkan_config_props(AVFilterLink *outlink)
     outlink->w = s->w;
     outlink->h = s->h;
     outlink->sample_aspect_ratio = s->sar;
-    outlink->frame_rate = s->frame_rate;
+    l->frame_rate = s->frame_rate;
     outlink->time_base  = s->time_base;
 
     return 0;
@@ -311,7 +286,6 @@ static void testsrc_vulkan_uninit(AVFilterContext *avctx)
     av_frame_free(&s->picref);
 
     ff_vk_exec_pool_free(vkctx, &s->e);
-    ff_vk_pipeline_free(vkctx, &s->pl);
     ff_vk_shader_free(vkctx, &s->shd);
 
     ff_vk_uninit(&s->vkctx);
@@ -340,13 +314,13 @@ static const AVOption color_vulkan_options[] = {
     { "color", "set color", OFFSET(color_rgba), AV_OPT_TYPE_COLOR, {.str = "black"}, 0, 0, FLAGS },
     { "c",     "set color", OFFSET(color_rgba), AV_OPT_TYPE_COLOR, {.str = "black"}, 0, 0, FLAGS },
     COMMON_OPTS
-    { "out_range", "Output colour range (from 0 to 2) (default 0)", OFFSET(out_range), AV_OPT_TYPE_INT, {.i64 = AVCOL_RANGE_UNSPECIFIED}, AVCOL_RANGE_UNSPECIFIED, AVCOL_RANGE_JPEG, .flags = FLAGS, "range" },
-        { "full", "Full range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_JPEG }, 0, 0, FLAGS, "range" },
-        { "limited", "Limited range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_MPEG }, 0, 0, FLAGS, "range" },
-        { "jpeg", "Full range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_JPEG }, 0, 0, FLAGS, "range" },
-        { "mpeg", "Limited range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_MPEG }, 0, 0, FLAGS, "range" },
-        { "tv", "Limited range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_MPEG }, 0, 0, FLAGS, "range" },
-        { "pc", "Full range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_JPEG }, 0, 0, FLAGS, "range" },
+    { "out_range", "Output colour range (from 0 to 2) (default 0)", OFFSET(out_range), AV_OPT_TYPE_INT, {.i64 = AVCOL_RANGE_UNSPECIFIED}, AVCOL_RANGE_UNSPECIFIED, AVCOL_RANGE_JPEG, .flags = FLAGS, .unit = "range" },
+        { "full", "Full range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_JPEG }, 0, 0, FLAGS, .unit = "range" },
+        { "limited", "Limited range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_MPEG }, 0, 0, FLAGS, .unit = "range" },
+        { "jpeg", "Full range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_JPEG }, 0, 0, FLAGS, .unit = "range" },
+        { "mpeg", "Limited range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_MPEG }, 0, 0, FLAGS, .unit = "range" },
+        { "tv", "Limited range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_MPEG }, 0, 0, FLAGS, .unit = "range" },
+        { "pc", "Full range", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_RANGE_JPEG }, 0, 0, FLAGS, .unit = "range" },
     { NULL },
 };
 
@@ -360,17 +334,17 @@ static const AVFilterPad testsrc_vulkan_outputs[] = {
     },
 };
 
-const AVFilter ff_vsrc_color_vulkan = {
-    .name           = "color_vulkan",
-    .description    = NULL_IF_CONFIG_SMALL("Generate a constant color (Vulkan)"),
+const FFFilter ff_vsrc_color_vulkan = {
+    .p.name         = "color_vulkan",
+    .p.description  = NULL_IF_CONFIG_SMALL("Generate a constant color (Vulkan)"),
+    .p.inputs       = NULL,
+    .p.flags        = AVFILTER_FLAG_HWDEVICE,
+    .p.priv_class   = &color_vulkan_class,
     .priv_size      = sizeof(TestSrcVulkanContext),
     .init           = &ff_vk_filter_init,
     .uninit         = &testsrc_vulkan_uninit,
-    .inputs         = NULL,
-    .flags          = AVFILTER_FLAG_HWDEVICE,
     .activate       = testsrc_vulkan_activate,
     FILTER_OUTPUTS(testsrc_vulkan_outputs),
     FILTER_SINGLE_PIXFMT(AV_PIX_FMT_VULKAN),
-    .priv_class     = &color_vulkan_class,
     .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 };

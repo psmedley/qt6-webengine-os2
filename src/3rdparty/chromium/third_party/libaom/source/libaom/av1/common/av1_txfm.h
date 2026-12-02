@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2016, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -13,6 +13,7 @@
 #define AOM_AV1_COMMON_AV1_TXFM_H_
 
 #include <assert.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 
@@ -44,11 +45,11 @@ static const int32_t NewSqrt2 = 5793;
 // 2^12 / sqrt(2)
 static const int32_t NewInvSqrt2 = 2896;
 
-static INLINE const int32_t *cospi_arr(int n) {
+static inline const int32_t *cospi_arr(int n) {
   return av1_cospi_arr_data[n - cos_bit_min];
 }
 
-static INLINE const int32_t *sinpi_arr(int n) {
+static inline const int32_t *sinpi_arr(int n) {
   return av1_sinpi_arr_data[n - cos_bit_min];
 }
 
@@ -62,20 +63,20 @@ extern const int16_t av1_sinpi_arr_q13_data[4][4];
 
 extern const int32_t av1_cospi_arr_s32_data[4][66];
 
-static INLINE const int16_t *cospi_arr_q13(int n) {
+static inline const int16_t *cospi_arr_q13(int n) {
   return av1_cospi_arr_q13_data[n - cos_bit_min];
 }
 
-static INLINE const int16_t *sinpi_arr_q13(int n) {
+static inline const int16_t *sinpi_arr_q13(int n) {
   return av1_sinpi_arr_q13_data[n - cos_bit_min];
 }
 
-static INLINE const int32_t *cospi_arr_s32(int n) {
+static inline const int32_t *cospi_arr_s32(int n) {
   return av1_cospi_arr_s32_data[n - cos_bit_min];
 }
 #endif  // HAVE_NEON
 
-static INLINE int32_t range_check_value(int32_t value, int8_t bit) {
+static inline int32_t range_check_value(int32_t value, int8_t bit) {
 #if CONFIG_COEFFICIENT_RANGE_CHECKING
   const int64_t max_value = (1LL << (bit - 1)) - 1;
   const int64_t min_value = -(1LL << (bit - 1));
@@ -94,12 +95,32 @@ static INLINE int32_t range_check_value(int32_t value, int8_t bit) {
   return value;
 }
 
-static INLINE int32_t round_shift(int64_t value, int bit) {
+static inline int64_t range_check_value64(int64_t value, int8_t bit) {
+#if CONFIG_COEFFICIENT_RANGE_CHECKING
+  const int64_t max_value = (1LL << (bit - 1)) - 1;
+  const int64_t min_value = -(1LL << (bit - 1));
+  if (value < min_value || value > max_value) {
+    fprintf(stderr, "coeff out of bit range, value: %" PRId64 " bit %d\n",
+            value, bit);
+#if !CONFIG_AV1_ENCODER
+    assert(0);
+#endif
+  }
+#endif  // CONFIG_COEFFICIENT_RANGE_CHECKING
+#if DO_RANGE_CHECK_CLAMP
+  bit = AOMMIN(bit, 63);
+  return clamp64(value, -(1LL << (bit - 1)), (1LL << (bit - 1)) - 1);
+#endif  // DO_RANGE_CHECK_CLAMP
+  (void)bit;
+  return value;
+}
+
+static inline int32_t round_shift(int64_t value, int bit) {
   assert(bit >= 1);
   return (int32_t)((value + (1ll << (bit - 1))) >> bit);
 }
 
-static INLINE int32_t half_btf(int32_t w0, int32_t in0, int32_t w1, int32_t in1,
+static inline int32_t half_btf(int32_t w0, int32_t in0, int32_t w1, int32_t in1,
                                int bit) {
   int64_t result_64 = (int64_t)(w0 * in0) + (int64_t)(w1 * in1);
   int64_t intermediate = result_64 + (1LL << (bit - 1));
@@ -123,10 +144,28 @@ static INLINE int32_t half_btf(int32_t w0, int32_t in0, int32_t w1, int32_t in1,
   return (int32_t)(intermediate >> bit);
 }
 
-static INLINE uint16_t highbd_clip_pixel_add(uint16_t dest, tran_high_t trans,
+static inline uint16_t highbd_clip_pixel_add(uint16_t dest, tran_high_t trans,
                                              int bd) {
   return clip_pixel_highbd(dest + (int)trans, bd);
 }
+
+#if HAVE_SSE4_1 || HAVE_AVX2 || HAVE_NEON
+static inline int get_log_range_out(int bd) {
+  const int log_range_out = AOMMAX(16, bd + 6);
+  // bd is limited by the bitstream to 12. This assert is to satisfy static
+  // analyzers that may assume `log_range_out - 1` is greater than 31.
+  assert(log_range_out <= 18);
+  return log_range_out;
+}
+
+static inline int get_log_range(int bd, int do_cols) {
+  const int log_range = AOMMAX(16, bd + (do_cols ? 6 : 8));
+  // bd is limited by the bitstream to 12. This assert is to satisfy static
+  // analyzers that may assume `log_range - 1` is greater than 31.
+  assert(log_range <= 20);
+  return log_range;
+}
+#endif  // HAVE_SSE4_1 || HAVE_AVX2 || HAVE_NEON
 
 typedef void (*TxfmFunc)(const int32_t *input, int32_t *output, int8_t cos_bit,
                          const int8_t *stage_range);
@@ -166,7 +205,7 @@ typedef struct TXFM_2D_FLIP_CFG {
   int stage_num_row;
 } TXFM_2D_FLIP_CFG;
 
-static INLINE void get_flip_cfg(TX_TYPE tx_type, int *ud_flip, int *lr_flip) {
+static inline void get_flip_cfg(TX_TYPE tx_type, int *ud_flip, int *lr_flip) {
   switch (tx_type) {
     case DCT_DCT:
     case ADST_DCT:
@@ -206,13 +245,13 @@ static INLINE void get_flip_cfg(TX_TYPE tx_type, int *ud_flip, int *lr_flip) {
   }
 }
 
-static INLINE void set_flip_cfg(TX_TYPE tx_type, TXFM_2D_FLIP_CFG *cfg) {
+static inline void set_flip_cfg(TX_TYPE tx_type, TXFM_2D_FLIP_CFG *cfg) {
   get_flip_cfg(tx_type, &cfg->ud_flip, &cfg->lr_flip);
 }
 
 // Utility function that returns the log of the ratio of the col and row
 // sizes.
-static INLINE int get_rect_tx_log_ratio(int col, int row) {
+static inline int get_rect_tx_log_ratio(int col, int row) {
   if (col == row) return 0;
   if (col > row) {
     if (col == row * 2) return 1;
@@ -239,10 +278,10 @@ void av1_get_inv_txfm_cfg(TX_TYPE tx_type, TX_SIZE tx_size,
                           TXFM_2D_FLIP_CFG *cfg);
 extern const TXFM_TYPE av1_txfm_type_ls[5][TX_TYPES_1D];
 extern const int8_t av1_txfm_stage_num_list[TXFM_TYPES];
-static INLINE int get_txw_idx(TX_SIZE tx_size) {
+static inline int get_txw_idx(TX_SIZE tx_size) {
   return tx_size_wide_log2[tx_size] - tx_size_wide_log2[0];
 }
-static INLINE int get_txh_idx(TX_SIZE tx_size) {
+static inline int get_txh_idx(TX_SIZE tx_size) {
   return tx_size_high_log2[tx_size] - tx_size_high_log2[0];
 }
 

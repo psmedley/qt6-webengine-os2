@@ -30,8 +30,10 @@
 
 #include "libavutil/avassert.h"
 #include "libavutil/intreadwrite.h"
+#include "libavutil/mem.h"
 #include "avio_internal.h"
 #include "avformat.h"
+#include "demux.h"
 #include "internal.h"
 
 #define MAX_AUDIO_SUBPACKETS 100
@@ -129,7 +131,7 @@ static void xor_block(void *p1, void *p2, unsigned size, int key, unsigned *key_
     size >>= 2;
 
     while (size > 0) {
-        *d2 = *d1 ^ (HAVE_BIGENDIAN ? av_bswap32(k) : k);
+        AV_WN32(d2, AV_RN32(d1) ^ (HAVE_BIGENDIAN ? av_bswap32(k) : k));
         k += key;
         d1++;
         d2++;
@@ -415,7 +417,7 @@ static int track_header(VividasDemuxContext *viv, AVFormatContext *s,
             }
 
             for (j = 0; j < num_data; j++) {
-                int ret = avio_read(pb, &p[offset], data_len[j]);
+                ret = avio_read(pb, &p[offset], data_len[j]);
                 if (ret < data_len[j]) {
                     st->codecpar->extradata_size = 0;
                     av_freep(&st->codecpar->extradata);
@@ -565,7 +567,9 @@ static int viv_read_header(AVFormatContext *s)
     v = avio_r8(pb);
     avio_seek(pb, v, SEEK_CUR);
 
-    avio_read(pb, keybuffer, 187);
+    ret = ffio_read_size(pb, keybuffer, 187);
+    if (ret < 0)
+        return ret;
     key = decode_key(keybuffer);
     viv->sb_key = key;
 
@@ -585,7 +589,9 @@ static int viv_read_header(AVFormatContext *s)
         block_type = avio_r8(pb);
 
         if (block_type == 22) {
-            avio_read(pb, keybuffer, 187);
+            ret = ffio_read_size(pb, keybuffer, 187);
+            if (ret < 0)
+                return ret;
             b22_key = decode_key(keybuffer);
             b22_size = avio_rl32(pb);
         }
@@ -597,7 +603,7 @@ static int viv_read_header(AVFormatContext *s)
         k2 = b22_key;
         buf = read_vblock(pb, &v, b22_key, &k2, 0);
         if (!buf)
-            return AVERROR(EIO);
+            return AVERROR_INVALIDDATA;
 
         av_free(buf);
     }
@@ -605,7 +611,7 @@ static int viv_read_header(AVFormatContext *s)
     k2 = key;
     buf = read_vblock(pb, &v, key, &k2, 0);
     if (!buf)
-        return AVERROR(EIO);
+        return AVERROR_INVALIDDATA;
     ret = track_header(viv, s, buf, v);
     av_free(buf);
     if (ret < 0)
@@ -613,7 +619,7 @@ static int viv_read_header(AVFormatContext *s)
 
     buf = read_vblock(pb, &v, key, &k2, v);
     if (!buf)
-        return AVERROR(EIO);
+        return AVERROR_INVALIDDATA;
     ret = track_index(viv, s, buf, v);
     av_free(buf);
     if (ret < 0)
@@ -639,7 +645,7 @@ static int viv_read_packet(AVFormatContext *s,
     int ret;
 
     if (!viv->sb_pb)
-        return AVERROR(EIO);
+        return AVERROR_INVALIDDATA;
     if (avio_feof(viv->sb_pb))
         return AVERROR_EOF;
 
@@ -666,7 +672,7 @@ static int viv_read_packet(AVFormatContext *s,
 
     if (viv->current_sb_entry >= viv->n_sb_entries) {
         if (viv->current_sb+1 >= viv->n_sb_blocks)
-            return AVERROR(EIO);
+            return AVERROR_INVALIDDATA;
         viv->current_sb++;
 
         load_sb_block(s, viv, 0);
@@ -675,7 +681,7 @@ static int viv_read_packet(AVFormatContext *s,
 
     pb = viv->sb_pb;
     if (!pb)
-        return AVERROR(EIO);
+        return AVERROR_INVALIDDATA;
     off = avio_tell(pb);
 
     if (viv->current_sb_entry >= viv->n_sb_entries)
@@ -719,8 +725,10 @@ static int viv_read_packet(AVFormatContext *s,
         }
         last_start =
         viv->audio_subpackets[viv->n_audio_subpackets].start = (int)(off - avio_tell(pb));
-        if (last_start < last)
+        if (last_start < last) {
+            viv->n_audio_subpackets = 0;
             return AVERROR_INVALIDDATA;
+        }
         viv->current_audio_subpacket = 0;
 
     } else {
@@ -790,11 +798,11 @@ static int viv_read_seek(AVFormatContext *s, int stream_index, int64_t timestamp
     return 0;
 }
 
-const AVInputFormat ff_vividas_demuxer = {
-    .name           = "vividas",
-    .long_name      = NULL_IF_CONFIG_SMALL("Vividas VIV"),
+const FFInputFormat ff_vividas_demuxer = {
+    .p.name         = "vividas",
+    .p.long_name    = NULL_IF_CONFIG_SMALL("Vividas VIV"),
     .priv_data_size = sizeof(VividasDemuxContext),
-    .flags_internal = FF_FMT_INIT_CLEANUP,
+    .flags_internal = FF_INFMT_FLAG_INIT_CLEANUP,
     .read_probe     = viv_probe,
     .read_header    = viv_read_header,
     .read_packet    = viv_read_packet,

@@ -27,11 +27,10 @@
 
 namespace rx
 {
+ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
+
 struct PackedAttributeLayout
 {
-    PackedAttributeLayout();
-    PackedAttributeLayout(const PackedAttributeLayout &other);
-
     void addAttributeData(GLenum glType,
                           UINT semanticIndex,
                           angle::FormatID vertexFormatID,
@@ -39,17 +38,12 @@ struct PackedAttributeLayout
 
     bool operator==(const PackedAttributeLayout &other) const;
 
-    enum Flags
-    {
-        FLAG_USES_INSTANCED_SPRITES     = 0x1,
-        FLAG_INSTANCED_SPRITES_ACTIVE   = 0x2,
-        FLAG_INSTANCED_RENDERING_ACTIVE = 0x4,
-    };
-
-    uint32_t numAttributes;
-    uint32_t flags;
-    gl::AttribArray<uint64_t> attributeData;
+    uint32_t numAttributes                  = 0;
+    uint32_t pad0                           = 0;
+    gl::AttribArray<uint64_t> attributeData = {0};
 };
+
+ANGLE_DISABLE_STRUCT_PADDING_WARNINGS
 }  // namespace rx
 
 namespace std

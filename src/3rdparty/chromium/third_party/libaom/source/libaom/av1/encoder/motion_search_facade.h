@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2020, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -40,17 +40,14 @@ void av1_single_motion_search(const AV1_COMP *const cpi, MACROBLOCK *x,
 int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
                             BLOCK_SIZE bsize, int_mv *cur_mv,
                             const uint8_t *mask, int mask_stride, int *rate_mv,
-                            int allow_second_mv, int joint_me_num_refine_iter);
+                            int allow_second_mv, int joint_me_num_refine_iter,
+                            bool use_subpel_mv_cost_none);
 
 int av1_interinter_compound_motion_search(const AV1_COMP *const cpi,
                                           MACROBLOCK *x,
                                           const int_mv *const cur_mv,
                                           const BLOCK_SIZE bsize,
                                           const PREDICTION_MODE this_mode);
-
-int av1_compound_single_motion_search_interinter(
-    const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize, int_mv *cur_mv,
-    const uint8_t *mask, int mask_stride, int *rate_mv, int ref_idx);
 
 int av1_compound_single_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
                                       BLOCK_SIZE bsize, MV *this_mv,
@@ -68,7 +65,7 @@ int_mv av1_simple_motion_search_sse_var(struct AV1_COMP *cpi, MACROBLOCK *x,
                                         int num_planes, int use_subpixel,
                                         unsigned int *sse, unsigned int *var);
 
-static AOM_INLINE const search_site_config *av1_get_search_site_config(
+static inline const search_site_config *av1_get_search_site_config(
     const AV1_COMP *cpi, MACROBLOCK *x, SEARCH_METHODS search_method) {
   const int ref_stride = x->e_mbd.plane[0].pre[0].stride;
 
@@ -97,23 +94,21 @@ static AOM_INLINE const search_site_config *av1_get_search_site_config(
   return x->search_site_cfg_buf;
 }
 
-static AOM_INLINE SEARCH_METHODS
-av1_get_faster_search_method(SEARCH_METHODS search_method) {
+static inline SEARCH_METHODS av1_get_faster_search_method(
+    SEARCH_METHODS search_method) {
   // Note on search method's accuracy:
   //  1. NSTEP
   //  2. DIAMOND
-  //  3. BIGDIA \approx SQUARE
-  //  4. HEX.
-  //  5. FAST_HEX \approx FAST_DIAMOND
+  //  3. BIGDIA
+  //  4. HEX
+  //  5. FAST_DIAMOND
   switch (search_method) {
     case NSTEP: return DIAMOND;
     case NSTEP_8PT: return DIAMOND;
     case DIAMOND: return BIGDIA;
     case CLAMPED_DIAMOND: return BIGDIA;
     case BIGDIA: return HEX;
-    case SQUARE: return HEX;
-    case HEX: return FAST_HEX;
-    case FAST_HEX: return FAST_HEX;
+    case HEX: return FAST_DIAMOND;
     case FAST_DIAMOND: return VFAST_DIAMOND;
     case FAST_BIGDIA: return FAST_BIGDIA;
     case VFAST_DIAMOND: return VFAST_DIAMOND;
@@ -121,16 +116,23 @@ av1_get_faster_search_method(SEARCH_METHODS search_method) {
   }
 }
 
-static AOM_INLINE SEARCH_METHODS av1_get_default_mv_search_method(
+static inline SEARCH_METHODS av1_get_default_mv_search_method(
     const MACROBLOCK *x, const MV_SPEED_FEATURES *mv_sf, BLOCK_SIZE bsize) {
   SEARCH_METHODS search_method = mv_sf->search_method;
   const int sf_blk_search_method = mv_sf->use_bsize_dependent_search_method;
   const int min_dim = AOMMIN(block_size_wide[bsize], block_size_high[bsize]);
   const int qband = x->qindex >> (QINDEX_BITS - 2);
-  const bool use_faster_search_method =
-      (sf_blk_search_method == 1 && min_dim >= 32) ||
-      (sf_blk_search_method >= 2 && min_dim >= 16 &&
-       x->content_state_sb.source_sad_nonrd <= kMedSad && qband < 3);
+  const int min_dim_th[4] = { 128, 64, 32, 16 };
+  bool use_faster_search_method = false;
+
+  if (sf_blk_search_method >= 1 && sf_blk_search_method <= 3) {
+    use_faster_search_method =
+        (min_dim >= min_dim_th[sf_blk_search_method - 1]);
+  } else if (sf_blk_search_method == 4) {
+    use_faster_search_method =
+        (min_dim >= min_dim_th[sf_blk_search_method - 1] &&
+         x->content_state_sb.source_sad_nonrd <= kMedSad && qband < 3);
+  }
 
   if (use_faster_search_method) {
     search_method = av1_get_faster_search_method(search_method);

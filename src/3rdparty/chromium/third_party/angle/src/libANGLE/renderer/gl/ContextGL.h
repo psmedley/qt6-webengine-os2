@@ -46,7 +46,7 @@ class ContextGL : public ContextImpl
               RobustnessVideoMemoryPurgeStatus robustnessVideoMemoryPurgeStatus);
     ~ContextGL() override;
 
-    angle::Result initialize() override;
+    angle::Result initialize(const angle::ImageLoadContext &imageLoadContext) override;
 
     // Shader creation
     CompilerImpl *createCompiler() override;
@@ -68,12 +68,13 @@ class ContextGL : public ContextImpl
     BufferImpl *createBuffer(const gl::BufferState &state) override;
 
     // Vertex Array creation
-    VertexArrayImpl *createVertexArray(const gl::VertexArrayState &data) override;
+    VertexArrayImpl *createVertexArray(const gl::VertexArrayState &data,
+                                       const gl::VertexArrayBuffers &vertexArrayBuffers) override;
 
     // Query and Fence creation
     QueryImpl *createQuery(gl::QueryType type) override;
     FenceNVImpl *createFenceNV() override;
-    SyncImpl *createSync() override;
+    SyncImpl *createSync(const gl::Context *context) override;
 
     // Transform Feedback creation
     TransformFeedbackImpl *createTransformFeedback(
@@ -279,6 +280,11 @@ class ContextGL : public ContextImpl
 
     void framebufferFetchBarrier() override;
 
+    angle::Result startTiling(const gl::Context *context,
+                              const gl::Rectangle &area,
+                              GLbitfield preserveMask) override;
+    angle::Result endTiling(const gl::Context *context, GLbitfield preserveMask) override;
+
     void setMaxShaderCompilerThreads(GLuint count) override;
 
     void invalidateTexture(gl::TextureType target) override;
@@ -290,15 +296,10 @@ class ContextGL : public ContextImpl
 
     void markWorkSubmitted();
 
-    const gl::Debug &getDebug() const { return mState.getDebug(); }
+    MultiviewImplementationTypeGL getMultiviewImplementationType() const;
+    bool hasNativeParallelCompile();
 
-    angle::Result drawPixelLocalStorageEXTEnable(gl::Context *,
-                                                 GLsizei n,
-                                                 const gl::PixelLocalStoragePlane[],
-                                                 const GLenum loadops[]) override;
-    angle::Result drawPixelLocalStorageEXTDisable(gl::Context *,
-                                                  const gl::PixelLocalStoragePlane[],
-                                                  const GLenum storeops[]) override;
+    const gl::Debug &getDebug() const { return mState.getDebug(); }
 
   private:
     angle::Result setDrawArraysState(const gl::Context *context,
@@ -313,12 +314,11 @@ class ContextGL : public ContextImpl
                                        GLsizei instanceCount,
                                        const void **outIndices);
 
-    gl::AttributesMask updateAttributesForBaseInstance(GLuint baseInstance);
-    void resetUpdatedAttributes(gl::AttributesMask attribMask);
+    gl::AttributesMask updateAttributesForBaseInstance(const gl::Context *context,
+                                                       GLuint baseInstance);
+    void resetUpdatedAttributes(const gl::Context *context, gl::AttributesMask attribMask);
 
-    // Resets draw state prior to drawing load/store operations for EXT_shader_pixel_local_storage,
-    // in order to guarantee every pixel gets updated.
-    void resetDrawStateForPixelLocalStorageEXT(const gl::Context *context);
+    angle::Result applyRecreateFboWorkaroundIfNeeded(const gl::Context *context);
 
   protected:
     std::shared_ptr<RendererGL> mRenderer;

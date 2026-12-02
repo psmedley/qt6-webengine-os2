@@ -5,9 +5,12 @@
 #include "content/browser/bluetooth/advertisement_client.h"
 
 #include <utility>
+#include <vector>
 
+#include "base/strings/string_util.h"
 #include "content/browser/bluetooth/bluetooth_blocklist.h"
 #include "content/browser/bluetooth/bluetooth_metrics.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 
 namespace content {
 
@@ -45,9 +48,12 @@ WebBluetoothServiceImpl::WatchAdvertisementsClient::WatchAdvertisementsClient(
         client_remote,
     blink::WebBluetoothDeviceId device_id,
     RequestCallback callback)
-    : AdvertisementClient(service,
-                          std::move(client_remote),
-                          std::move(callback)),
+    : AdvertisementClient(
+          service,
+          std::move(client_remote),
+          mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+              std::move(callback),
+              blink::mojom::WebBluetoothResult::WATCH_ADVERTISEMENTS_ABORTED)),
       device_id_(device_id) {
   DCHECK(device_id_.IsValid());
 }
@@ -62,7 +68,7 @@ void WebBluetoothServiceImpl::WatchAdvertisementsClient::SendEvent(
   }
 
   auto filtered_event = event.Clone();
-  base::EraseIf(filtered_event->uuids, [this](const BluetoothUUID& uuid) {
+  std::erase_if(filtered_event->uuids, [this](const BluetoothUUID& uuid) {
     return !service_->IsAllowedToAccessService(device_id_, uuid);
   });
   base::EraseIf(
@@ -71,10 +77,11 @@ void WebBluetoothServiceImpl::WatchAdvertisementsClient::SendEvent(
         return !service_->IsAllowedToAccessService(device_id_, entry.first);
       });
   base::EraseIf(filtered_event->manufacturer_data,
-                [this](const std::pair<uint16_t, std::vector<uint8_t>>& entry) {
+                [this](const std::pair<blink::mojom::WebBluetoothCompanyPtr,
+                                       std::vector<uint8_t>>& entry) {
                   return !service_->IsAllowedToAccessManufacturerData(
-                             device_id_, entry.first) ||
-                         BluetoothBlocklist::Get().IsExcluded(entry.first,
+                             device_id_, entry.first->id) ||
+                         BluetoothBlocklist::Get().IsExcluded(entry.first->id,
                                                               entry.second);
                 });
   client_remote_->AdvertisingEvent(std::move(filtered_event));
@@ -86,9 +93,12 @@ WebBluetoothServiceImpl::ScanningClient::ScanningClient(
         client_remote,
     blink::mojom::WebBluetoothRequestLEScanOptionsPtr options,
     RequestCallback callback)
-    : AdvertisementClient(service,
-                          std::move(client_remote),
-                          std::move(callback)),
+    : AdvertisementClient(
+          service,
+          std::move(client_remote),
+          mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+              std::move(callback),
+              blink::mojom::WebBluetoothResult::PROMPT_CANCELED)),
       options_(std::move(options)) {
   DCHECK(options_->filters.has_value() || options_->accept_all_advertisements);
 }
@@ -97,9 +107,25 @@ WebBluetoothServiceImpl::ScanningClient::~ScanningClient() = default;
 
 void WebBluetoothServiceImpl::ScanningClient::SendEvent(
     const blink::mojom::WebBluetoothAdvertisingEvent& event) {
-  // TODO(https://crbug.com/1108958): Filter out advertisement data if not
+  // TODO(crbug.com/40707749): Filter out advertisement data if not
   // included in the filters, optionalServices, or optionalManufacturerData.
   auto filtered_event = event.Clone();
+
+  std::erase_if(filtered_event->uuids, [](const BluetoothUUID& uuid) {
+    return BluetoothBlocklist::Get().IsExcluded(uuid);
+  });
+  base::EraseIf(
+      filtered_event->service_data,
+      [](const std::pair<BluetoothUUID, std::vector<uint8_t>>& entry) {
+        return BluetoothBlocklist::Get().IsExcluded(entry.first);
+      });
+  base::EraseIf(filtered_event->manufacturer_data,
+                [](const std::pair<blink::mojom::WebBluetoothCompanyPtr,
+                                   std::vector<uint8_t>>& entry) {
+                  return BluetoothBlocklist::Get().IsExcluded(entry.first->id,
+                                                              entry.second);
+                });
+
   if (options_->accept_all_advertisements) {
     if (prompt_controller_) {
       AddFilteredDeviceToPrompt(filtered_event->device->id.str(),
@@ -143,7 +169,7 @@ void WebBluetoothServiceImpl::ScanningClient::SendEvent(
 
     // Check to see if there is a service uuid match
     if (filter->services.has_value()) {
-      if (base::ranges::none_of(
+      if (std::ranges::none_of(
               filter->services.value(),
               [&filtered_event](const BluetoothUUID& filter_uuid) {
                 return base::Contains(filtered_event->uuids, filter_uuid);
@@ -152,7 +178,7 @@ void WebBluetoothServiceImpl::ScanningClient::SendEvent(
       }
     }
 
-    // TODO(crbug.com/707635): Support manufacturerData and serviceData
+    // TODO(crbug.com/41310835): Support manufacturerData and serviceData
     // filters.
 
     if (prompt_controller_) {

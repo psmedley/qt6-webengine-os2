@@ -5,10 +5,10 @@
 #include "third_party/blink/renderer/platform/media/multi_buffer_data_source.h"
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 #include "base/containers/adapters.h"
-#include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
@@ -18,9 +18,15 @@
 #include "net/base/net_errors.h"
 #include "third_party/blink/renderer/platform/media/buffered_data_source_host_impl.h"
 #include "third_party/blink/renderer/platform/media/multi_buffer_reader.h"
+#include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
+#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
+#include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "url/gurl.h"
 
 namespace blink {
+
 namespace {
 
 // Minimum preload buffer.
@@ -33,7 +39,7 @@ const int64_t kMaxBufferPreload = 50 << 20;  // 50 Mb
 // one Mb into one 32k block.
 // This seems to be the smallest amount of preload we can do without
 // ending up repeatedly closing and re-opening the connection
-// due to read calls after OnBufferingHaveEnough have been called.
+// due to read calls after StopPreloading() have been called.
 const int64_t kMetadataShift = 6;
 
 // Preload this much extra, then stop preloading until we fall below the
@@ -86,7 +92,7 @@ class MultiBufferDataSource::ReadOperation {
  private:
   const int64_t position_;
   const int size_;
-  raw_ptr<uint8_t, ExperimentalRenderer> data_;
+  raw_ptr<uint8_t, DanglingUntriaged> data_;
   media::DataSource::ReadCB callback_;
 };
 
@@ -99,11 +105,11 @@ MultiBufferDataSource::ReadOperation::ReadOperation(
       size_(size),
       data_(data),
       callback_(std::move(callback)) {
-  DCHECK(!callback_.is_null());
+  DCHECK(callback_);
 }
 
 MultiBufferDataSource::ReadOperation::~ReadOperation() {
-  DCHECK(callback_.is_null());
+  DCHECK(!callback_);
 }
 
 // static
@@ -119,19 +125,8 @@ MultiBufferDataSource::MultiBufferDataSource(
     media::MediaLog* media_log,
     BufferedDataSourceHost* host,
     DownloadingCB downloading_cb)
-    : total_bytes_(kPositionNotSpecified),
-      streaming_(false),
-      loading_(false),
-      failed_(false),
-      render_task_runner_(task_runner),
+    : render_task_runner_(task_runner),
       url_data_(std::move(url_data_arg)),
-      stop_signal_received_(false),
-      media_has_played_(false),
-      single_origin_(true),
-      cancel_on_defer_(false),
-      preload_(AUTO),
-      bitrate_(0),
-      playback_rate_(0.0),
       media_log_(media_log->Clone()),
       host_(host),
       downloading_cb_(std::move(downloading_cb)) {
@@ -139,10 +134,10 @@ MultiBufferDataSource::MultiBufferDataSource(
   DCHECK(host_);
   DCHECK(downloading_cb_);
   DCHECK(render_task_runner_->BelongsToCurrentThread());
-  DCHECK(url_data_.get());
+  DCHECK(url_data_);
   url_data_->Use();
   url_data_->OnRedirect(
-      base::BindOnce(&MultiBufferDataSource::OnRedirected, weak_ptr_));
+      WTF::BindOnce(&MultiBufferDataSource::OnRedirected, weak_ptr_));
 }
 
 MultiBufferDataSource::~MultiBufferDataSource() {
@@ -155,23 +150,24 @@ bool MultiBufferDataSource::media_has_played() const {
 
 bool MultiBufferDataSource::AssumeFullyBuffered() const {
   DCHECK(url_data_);
-  return !url_data_->url().SchemeIsHTTPOrHTTPS();
+  return !url_data_->url().ProtocolIsInHTTPFamily();
 }
 
-void MultiBufferDataSource::SetReader(MultiBufferReader* reader) {
+void MultiBufferDataSource::SetReader(
+    std::unique_ptr<MultiBufferReader> reader) {
   DCHECK(render_task_runner_->BelongsToCurrentThread());
   base::AutoLock auto_lock(lock_);
-  reader_.reset(reader);
+  reader_ = std::move(reader);
 }
 
 void MultiBufferDataSource::CreateResourceLoader(int64_t first_byte_position,
                                                  int64_t last_byte_position) {
   DCHECK(render_task_runner_->BelongsToCurrentThread());
 
-  SetReader(new MultiBufferReader(
+  SetReader(std::make_unique<MultiBufferReader>(
       url_data_->multibuffer(), first_byte_position, last_byte_position,
       is_client_audio_element_,
-      base::BindRepeating(&MultiBufferDataSource::ProgressCallback, weak_ptr_),
+      WTF::BindRepeating(&MultiBufferDataSource::ProgressCallback, weak_ptr_),
       render_task_runner_));
   UpdateBufferSizes();
 }
@@ -185,7 +181,7 @@ void MultiBufferDataSource::CreateResourceLoader_Locked(
   reader_ = std::make_unique<MultiBufferReader>(
       url_data_->multibuffer(), first_byte_position, last_byte_position,
       is_client_audio_element_,
-      base::BindRepeating(&MultiBufferDataSource::ProgressCallback, weak_ptr_),
+      WTF::BindRepeating(&MultiBufferDataSource::ProgressCallback, weak_ptr_),
       render_task_runner_);
   UpdateBufferSizes();
 }
@@ -193,7 +189,7 @@ void MultiBufferDataSource::CreateResourceLoader_Locked(
 void MultiBufferDataSource::Initialize(InitializeCB init_cb) {
   DCHECK(render_task_runner_->BelongsToCurrentThread());
   DCHECK(init_cb);
-  DCHECK(!reader_.get());
+  DCHECK(!reader_);
 
   init_cb_ = std::move(init_cb);
 
@@ -201,32 +197,36 @@ void MultiBufferDataSource::Initialize(InitializeCB init_cb) {
 
   // We're not allowed to call Wait() if data is already available.
   if (reader_->Available()) {
-    render_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(&MultiBufferDataSource::StartCallback, weak_ptr_));
+    PostCrossThreadTask(
+        *render_task_runner_, FROM_HERE,
+        CrossThreadBindOnce(&MultiBufferDataSource::StartCallback, weak_ptr_));
 
     // When the entire file is already in the cache, we won't get any more
     // progress callbacks, which breaks some expectations. Post a task to
     // make sure that the client gets at least one call each for the progress
     // and loading callbacks.
-    render_task_runner_->PostTask(
-        FROM_HERE, base::BindOnce(&MultiBufferDataSource::UpdateProgress,
-                                  weak_factory_.GetWeakPtr()));
+    PostCrossThreadTask(
+        *render_task_runner_, FROM_HERE,
+        CrossThreadBindOnce(&MultiBufferDataSource::UpdateProgress,
+                            weak_factory_.GetWeakPtr()));
   } else {
     reader_->Wait(
-        1, base::BindOnce(&MultiBufferDataSource::StartCallback, weak_ptr_));
+        1, WTF::BindOnce(&MultiBufferDataSource::StartCallback, weak_ptr_));
   }
 }
 
 void MultiBufferDataSource::OnRedirected(
     const scoped_refptr<UrlData>& new_destination) {
+  did_redirect_ = true;
+
   if (!new_destination || !url_data_) {
     // A failure occurred.
     failed_ = true;
     if (init_cb_) {
-      render_task_runner_->PostTask(
-          FROM_HERE,
-          base::BindOnce(&MultiBufferDataSource::StartCallback, weak_ptr_));
+      PostCrossThreadTask(
+          *render_task_runner_, FROM_HERE,
+          CrossThreadBindOnce(&MultiBufferDataSource::StartCallback,
+                              weak_ptr_));
     } else {
       base::AutoLock auto_lock(lock_);
       StopInternal_Locked();
@@ -234,40 +234,47 @@ void MultiBufferDataSource::OnRedirected(
     StopLoader();
     return;
   }
-  if (url_data_->url().DeprecatedGetOriginAsURL() !=
-      new_destination->url().DeprecatedGetOriginAsURL()) {
+  if (!SecurityOrigin::AreSameOrigin(url_data_->url(),
+                                     new_destination->url())) {
     single_origin_ = false;
   }
   SetReader(nullptr);
   url_data_ = std::move(new_destination);
 
   url_data_->OnRedirect(
-      base::BindOnce(&MultiBufferDataSource::OnRedirected, weak_ptr_));
+      WTF::BindOnce(&MultiBufferDataSource::OnRedirected, weak_ptr_));
 
   if (init_cb_) {
     CreateResourceLoader(0, kPositionNotSpecified);
     if (reader_->Available()) {
-      render_task_runner_->PostTask(
-          FROM_HERE,
-          base::BindOnce(&MultiBufferDataSource::StartCallback, weak_ptr_));
+      PostCrossThreadTask(
+          *render_task_runner_, FROM_HERE,
+          CrossThreadBindOnce(&MultiBufferDataSource::StartCallback,
+                              weak_ptr_));
     } else {
       reader_->Wait(
-          1, base::BindOnce(&MultiBufferDataSource::StartCallback, weak_ptr_));
+          1, WTF::BindOnce(&MultiBufferDataSource::StartCallback, weak_ptr_));
     }
   } else if (read_op_) {
     CreateResourceLoader(read_op_->position(), kPositionNotSpecified);
     if (reader_->Available()) {
-      render_task_runner_->PostTask(
-          FROM_HERE,
-          base::BindOnce(&MultiBufferDataSource::ReadTask, weak_ptr_));
+      PostCrossThreadTask(
+          *render_task_runner_, FROM_HERE,
+          CrossThreadBindOnce(&MultiBufferDataSource::ReadTask, weak_ptr_));
     } else {
-      reader_->Wait(
-          1, base::BindOnce(&MultiBufferDataSource::ReadTask, weak_ptr_));
+      reader_->Wait(1,
+                    WTF::BindOnce(&MultiBufferDataSource::ReadTask, weak_ptr_));
     }
   }
 
-  if (redirect_cb_)
-    redirect_cb_.Run();
+  // The "redirect" may just be `reader_` being merged into an existing UrlData,
+  // in this case we need to ensure we report the buffered byte ranges from the
+  // existing UrlData instance.
+  UpdateProgress();
+
+  if (notify_tainted_cb_ && WouldTaintOrigin()) {
+    std::move(notify_tainted_cb_).Run(this);
+  }
 }
 
 void MultiBufferDataSource::SetPreload(media::DataSource::Preload preload) {
@@ -277,23 +284,9 @@ void MultiBufferDataSource::SetPreload(media::DataSource::Preload preload) {
   UpdateBufferSizes();
 }
 
-bool MultiBufferDataSource::HasSingleOrigin() {
-  DCHECK(render_task_runner_->BelongsToCurrentThread());
-  // Before initialization completes there is no risk of leaking data. Callers
-  // are required to order checks such that this isn't a race.
-  return single_origin_;
-}
-
-bool MultiBufferDataSource::IsCorsCrossOrigin() const {
-  return url_data_->is_cors_cross_origin();
-}
-
-void MultiBufferDataSource::OnRedirect(RedirectCB callback) {
-  redirect_cb_ = std::move(callback);
-}
-
-bool MultiBufferDataSource::HasAccessControl() const {
-  return url_data_->has_access_control();
+void MultiBufferDataSource::SetTaintedCallback(
+    media::DataSource::EventCb callback) {
+  notify_tainted_cb_ = std::move(callback);
 }
 
 bool MultiBufferDataSource::PassedTimingAllowOriginCheck() {
@@ -304,9 +297,10 @@ bool MultiBufferDataSource::WouldTaintOrigin() {
   // When the resource is redirected to another origin we think of it as
   // tainted. This is actually not specified, and is under discussion.
   // See https://github.com/whatwg/fetch/issues/737.
-  if (!HasSingleOrigin() && cors_mode() == UrlData::CORS_UNSPECIFIED)
+  if (!single_origin_ && cors_mode() == UrlData::CORS_UNSPECIFIED) {
     return true;
-  return IsCorsCrossOrigin();
+  }
+  return url_data_->is_cors_cross_origin();
 }
 
 UrlData::CorsMode MultiBufferDataSource::cors_mode() const {
@@ -326,7 +320,7 @@ void MultiBufferDataSource::OnMediaPlaybackRateChanged(double playback_rate) {
 void MultiBufferDataSource::OnMediaIsPlaying() {
   DCHECK(render_task_runner_->BelongsToCurrentThread());
 
-  // Always clear this since it can be set by OnBufferingHaveEnough() calls at
+  // Always clear this since it can be set by StopPreloading() calls at
   // any point in time.
   cancel_on_defer_ = false;
 
@@ -346,18 +340,11 @@ void MultiBufferDataSource::Stop() {
   {
     base::AutoLock auto_lock(lock_);
     StopInternal_Locked();
-
-    // Cleanup resources immediately if we're already on the right thread.
-    if (render_task_runner_->BelongsToCurrentThread()) {
-      reader_.reset();
-      url_data_.reset();
-      return;
-    }
   }
 
-  render_task_runner_->PostTask(
-      FROM_HERE, base::BindOnce(&MultiBufferDataSource::StopLoader,
-                                weak_factory_.GetWeakPtr()));
+  PostCrossThreadTask(*render_task_runner_, FROM_HERE,
+                      CrossThreadBindOnce(&MultiBufferDataSource::StopLoader,
+                                          weak_factory_.GetWeakPtr()));
 }
 
 void MultiBufferDataSource::Abort() {
@@ -372,27 +359,29 @@ void MultiBufferDataSource::Abort() {
 }
 
 void MultiBufferDataSource::SetBitrate(int bitrate) {
-  render_task_runner_->PostTask(
-      FROM_HERE, base::BindOnce(&MultiBufferDataSource::SetBitrateTask,
-                                weak_factory_.GetWeakPtr(), bitrate));
+  PostCrossThreadTask(
+      *render_task_runner_, FROM_HERE,
+      CrossThreadBindOnce(&MultiBufferDataSource::SetBitrateTask,
+                          weak_factory_.GetWeakPtr(), bitrate));
 }
 
-void MultiBufferDataSource::OnBufferingHaveEnough(bool always_cancel) {
+void MultiBufferDataSource::StopPreloading() {
   DCHECK(render_task_runner_->BelongsToCurrentThread());
-  if (reader_ && (always_cancel || (preload_ == METADATA &&
-                                    !media_has_played_ && !IsStreaming()))) {
-    cancel_on_defer_ = true;
-    if (!loading_) {
-      base::AutoLock auto_lock(lock_);
-      if (read_op_) {
-        // We can't destroy the reader if a read operation is pending.
-        // UpdateLoadingState_Locked will take care of it after the
-        // operation is done.
-        return;
-      }
-      // Already locked, no need to use SetReader().
-      reader_.reset(nullptr);
+  if (!reader_) {
+    return;
+  }
+
+  cancel_on_defer_ = true;
+  if (!loading_) {
+    base::AutoLock auto_lock(lock_);
+    if (read_op_) {
+      // We can't destroy the reader if a read operation is pending.
+      // UpdateLoadingState_Locked will take care of it after the
+      // operation is done.
+      return;
     }
+    // Already locked, no need to use SetReader().
+    reader_.reset();
   }
 }
 
@@ -403,7 +392,7 @@ int64_t MultiBufferDataSource::GetMemoryUsage() {
 }
 
 GURL MultiBufferDataSource::GetUrlAfterRedirects() const {
-  return url_data_->url();
+  return GURL(url_data_->url());
 }
 
 void MultiBufferDataSource::Read(int64_t position,
@@ -433,10 +422,10 @@ void MultiBufferDataSource::Read(int64_t position,
         bytes_read_ += bytes_read;
         seek_positions_.push_back(position + bytes_read);
         if (seek_positions_.size() == 1) {
-          render_task_runner_->PostDelayedTask(
-              FROM_HERE,
-              base::BindOnce(&MultiBufferDataSource::SeekTask,
-                             weak_factory_.GetWeakPtr()),
+          PostDelayedCrossThreadTask(
+              *render_task_runner_, FROM_HERE,
+              CrossThreadBindOnce(&MultiBufferDataSource::SeekTask,
+                                  weak_factory_.GetWeakPtr()),
               kSeekDelay);
         }
 
@@ -448,9 +437,9 @@ void MultiBufferDataSource::Read(int64_t position,
                                                std::move(read_cb));
   }
 
-  render_task_runner_->PostTask(FROM_HERE,
-                                base::BindOnce(&MultiBufferDataSource::ReadTask,
-                                               weak_factory_.GetWeakPtr()));
+  PostCrossThreadTask(*render_task_runner_, FROM_HERE,
+                      CrossThreadBindOnce(&MultiBufferDataSource::ReadTask,
+                                          weak_factory_.GetWeakPtr()));
 }
 
 bool MultiBufferDataSource::GetSize(int64_t* size_out) {
@@ -508,8 +497,8 @@ void MultiBufferDataSource::ReadTask() {
     SeekTask_Locked();
   } else {
     reader_->Seek(read_op_->position());
-    reader_->Wait(1, base::BindOnce(&MultiBufferDataSource::ReadTask,
-                                    weak_factory_.GetWeakPtr()));
+    reader_->Wait(1, WTF::BindOnce(&MultiBufferDataSource::ReadTask,
+                                   weak_factory_.GetWeakPtr()));
     UpdateLoadingState_Locked(false);
   }
 }
@@ -590,6 +579,12 @@ void MultiBufferDataSource::StopLoader() {
 
 void MultiBufferDataSource::SetBitrateTask(int bitrate) {
   DCHECK(render_task_runner_->BelongsToCurrentThread());
+  {
+    base::AutoLock auto_lock(lock_);
+    if (stop_signal_received_) {
+      return;
+    }
+  }
 
   bitrate_ = bitrate;
   UpdateBufferSizes();
@@ -609,7 +604,7 @@ void MultiBufferDataSource::StartCallback() {
 
   if (!init_cb_) {
     // Can't call SetReader(nullptr) since we are holding the lock.
-    reader_.reset(nullptr);
+    reader_.reset();
     return;
   }
 
@@ -629,7 +624,7 @@ void MultiBufferDataSource::StartCallback() {
     media_log_->SetProperty<media::MediaLogProperty::kIsStreaming>(streaming_);
   } else {
     // Can't call SetReader(nullptr) since we are holding the lock.
-    reader_.reset(nullptr);
+    reader_.reset();
   }
 
   if (success) {
@@ -645,10 +640,14 @@ void MultiBufferDataSource::StartCallback() {
         single_origin_);
     media_log_->SetProperty<media::MediaLogProperty::kIsRangeHeaderSupported>(
         url_data_->range_supported());
+
+    if (notify_tainted_cb_ && WouldTaintOrigin()) {
+      std::move(notify_tainted_cb_).Run(this);
+    }
   }
 
-  render_task_runner_->PostTask(FROM_HERE,
-                                base::BindOnce(std::move(init_cb_), success));
+  PostCrossThreadTask(*render_task_runner_, FROM_HERE,
+                      CrossThreadBindOnce(std::move(init_cb_), success));
 
   UpdateBufferSizes();
 
@@ -697,7 +696,7 @@ void MultiBufferDataSource::UpdateLoadingState_Locked(bool force_loading) {
         return;
       }
       // Already locked, no need to use SetReader().
-      reader_.reset(nullptr);
+      reader_.reset();
     }
 
     loading_ = loading;
@@ -789,6 +788,65 @@ void MultiBufferDataSource::UpdateBufferSizes() {
     preload >>= kMetadataShift;
   }
   reader_->SetPreload(preload_high, preload);
+}
+
+MultiBufferDataSource::Factory::~Factory() = default;
+
+MultiBufferDataSource::Factory::Factory(
+    std::unique_ptr<media::MediaLog> media_log,
+    UrlDataCb get_url_data,
+    bool is_audio_element,
+    Preload preload,
+    EventCb data_source_tainted_cb,
+    const base::TickClock* tick_clock,
+    scoped_refptr<base::SingleThreadTaskRunner> main_task_runner)
+    : is_audio_element_(is_audio_element),
+      preload_(preload),
+      media_log_(std::move(media_log)),
+      tainted_source_cb_(std::move(data_source_tainted_cb)),
+      get_url_data_(get_url_data),
+      main_task_runner_(std::move(main_task_runner)) {
+  buffered_data_source_host_ = std::make_unique<BufferedDataSourceHostImpl>(
+      base::DoNothing(), tick_clock);
+}
+
+void MultiBufferDataSource::Factory::Create(
+    const GURL& uri,
+    media::DataSource::CacheMode cache_mode,
+    base::OnceCallback<void(std::unique_ptr<media::CrossOriginDataSource>)>
+        cb) {
+  DCHECK(main_task_runner_->BelongsToCurrentThread());
+  auto download_cb =
+#if DCHECK_IS_ON()
+      BindRepeating(
+          [](const std::string url, bool is_downloading) {
+            DVLOG(1) << __func__ << "(" << url << ", " << is_downloading << ")";
+          },
+          uri.spec());
+#else
+      base::DoNothing();
+#endif
+
+  get_url_data_.Run(
+      uri, cache_mode,
+      blink::BindOnce(&Factory::OnUrlData, weak_factory_.GetWeakPtr(),
+                      std::move(cb), std::move(download_cb)));
+}
+
+void MultiBufferDataSource::Factory::OnUrlData(
+    base::OnceCallback<void(std::unique_ptr<media::CrossOriginDataSource>)> cb,
+    base::RepeatingCallback<void(bool)> download_cb,
+    scoped_refptr<UrlData> data) {
+  DCHECK(main_task_runner_->BelongsToCurrentThread());
+  CHECK(media_log_);
+  auto data_source = std::make_unique<MultiBufferDataSource>(
+      main_task_runner_, std::move(data), media_log_.get(),
+      buffered_data_source_host_.get(), std::move(download_cb));
+  data_source->SetIsClientAudioElement(is_audio_element_);
+  data_source->SetPreload(preload_);
+  data_source->SetTaintedCallback(tainted_source_cb_);
+
+  std::move(cb).Run(std::move(data_source));
 }
 
 }  // namespace blink

@@ -9,7 +9,6 @@
 #include <string>
 #include <string_view>
 
-#include "build/build_config.h"
 #include "components/autofill/core/common/html_field_types.h"
 
 namespace autofill {
@@ -28,11 +27,10 @@ namespace autofill {
 struct AutocompleteParsingResult {
   std::string ToString() const;
 
-#if BUILDFLAG(IS_MAC_13)
-  bool operator==(const AutocompleteParsingResult&) const = default;
-#else
   bool operator==(const AutocompleteParsingResult&) const;
-#endif
+
+  // LINT.IfChange(AutocompleteParsingResult)
+
   // `section` corresponds to the string after "section-".
   std::string section;
   HtmlFieldMode mode = HtmlFieldMode::kNone;
@@ -40,6 +38,10 @@ struct AutocompleteParsingResult {
   HtmlFieldType field_type = HtmlFieldType::kUnspecified;
   // Whether the field has a `webauthn` token.
   bool webauthn = false;
+  // Whether the field has a `webidentity` token.
+  bool webidentity = false;
+
+  // LINT.ThenChange(components/autofill/core/common/mojom/autofill_types.mojom)
 };
 
 std::optional<AutocompleteParsingResult> ParseAutocompleteAttribute(
@@ -57,9 +59,7 @@ bool ShouldIgnoreAutocompleteAttribute(std::string_view autocomplete);
 
 // Parses `value` as an HTML field type and converts it to the corresponding
 // HtmlFieldType, if it is supposed by Autofill.
-// HtmlFieldType::kUnspecified is returned if `value` is empty, or if
-// `value` is supposed to be ignored by
-// `kAutofillIgnoreUnmappableAutocompleteValues`. Otherwise
+// HtmlFieldType::kUnspecified is returned if `value` is empty. Otherwise
 // HtmlFieldType::kUnrecognized is returned.
 HtmlFieldType FieldTypeFromAutocompleteAttributeValue(std::string value);
 

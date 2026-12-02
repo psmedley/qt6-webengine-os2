@@ -7,6 +7,8 @@
 #include "third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h"
 #include "third_party/blink/renderer/platform/loader/fetch/cached_metadata.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
 
@@ -14,8 +16,11 @@ ServiceWorkerScriptCachedMetadataHandler::
     ServiceWorkerScriptCachedMetadataHandler(
         ServiceWorkerGlobalScope* global_scope,
         const KURL& script_url,
-        std::unique_ptr<Vector<uint8_t>> meta_data)
-    : global_scope_(global_scope), script_url_(script_url) {
+        std::unique_ptr<Vector<uint8_t>> meta_data,
+        TextEncoding encoding)
+    : global_scope_(global_scope),
+      script_url_(script_url),
+      encoding_(encoding.IsValid() ? std::move(encoding) : Latin1Encoding()) {
   if (meta_data) {
     // Non-null |meta_data| means the "platform" already has the CachedMetadata.
     // In that case, set |cached_metadata_| to this incoming metadata. In
@@ -38,13 +43,17 @@ void ServiceWorkerScriptCachedMetadataHandler::Trace(Visitor* visitor) const {
 void ServiceWorkerScriptCachedMetadataHandler::SetCachedMetadata(
     CodeCacheHost* code_cache_host,
     uint32_t data_type_id,
-    const uint8_t* data,
-    size_t size) {
-  cached_metadata_ = CachedMetadata::Create(data_type_id, data, size);
+    base::span<const uint8_t> data) {
+  cached_metadata_ = CachedMetadata::Create(data_type_id, data);
   base::span<const uint8_t> serialized_data =
       cached_metadata_->SerializedData();
   global_scope_->GetServiceWorkerHost()->SetCachedMetadata(script_url_,
                                                            serialized_data);
+}
+
+void ServiceWorkerScriptCachedMetadataHandler::SetSerializedCachedMetadata(
+    mojo_base::BigBuffer data) {
+  NOTREACHED();
 }
 
 void ServiceWorkerScriptCachedMetadataHandler::ClearCachedMetadata(
@@ -68,12 +77,10 @@ ServiceWorkerScriptCachedMetadataHandler::GetCachedMetadata(
 }
 
 String ServiceWorkerScriptCachedMetadataHandler::Encoding() const {
-  return g_empty_string;
-}
-
-bool ServiceWorkerScriptCachedMetadataHandler::IsServedFromCacheStorage()
-    const {
-  return false;
+  if (!RuntimeEnabledFeatures::ServiceWorkerScriptEncodingEnabled()) {
+    return g_empty_string;
+  }
+  return encoding_.GetName();
 }
 
 void ServiceWorkerScriptCachedMetadataHandler::OnMemoryDump(
@@ -81,11 +88,11 @@ void ServiceWorkerScriptCachedMetadataHandler::OnMemoryDump(
     const String& dump_prefix) const {
   if (!cached_metadata_)
     return;
-  const String dump_name = dump_prefix + "/service_worker";
+  const String dump_name = StrCat({dump_prefix, "/service_worker"});
   auto* dump = pmd->CreateMemoryAllocatorDump(dump_name);
   dump->AddScalar("size", "bytes", GetCodeCacheSize());
   pmd->AddSuballocation(dump->Guid(),
-                        String(WTF::Partitions::kAllocatedObjectPoolName));
+                        String(Partitions::kAllocatedObjectPoolName));
 }
 
 size_t ServiceWorkerScriptCachedMetadataHandler::GetCodeCacheSize() const {

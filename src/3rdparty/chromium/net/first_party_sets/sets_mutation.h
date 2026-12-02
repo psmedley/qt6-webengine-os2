@@ -5,7 +5,6 @@
 #ifndef NET_FIRST_PARTY_SETS_SETS_MUTATION_H_
 #define NET_FIRST_PARTY_SETS_SETS_MUTATION_H_
 
-#include "build/build_config.h"
 #include "base/containers/flat_map.h"
 #include "net/base/net_export.h"
 #include "net/base/schemeful_site.h"
@@ -23,13 +22,16 @@ class NET_EXPORT SetsMutation {
  public:
   SetsMutation();
 
-  // Preconditions: sets defined by `replacement_sets` and
-  // `addition_sets` must be disjoint.
-  explicit SetsMutation(
-      std::vector<base::flat_map<SchemefulSite, FirstPartySetEntry>>
-          replacement_sets,
-      std::vector<base::flat_map<SchemefulSite, FirstPartySetEntry>>
-          addition_sets);
+  // Preconditions:
+  // * Sets defined by `replacement_sets` and `addition_sets` must be disjoint.
+  // * All of the canonical sites in `aliases` (the "values") must occur in
+  // (exactly) one of the replacement or addition sets, and have an identical
+  // entry to that of the alias (the "key").
+  SetsMutation(std::vector<base::flat_map<SchemefulSite, FirstPartySetEntry>>
+                   replacement_sets,
+               std::vector<base::flat_map<SchemefulSite, FirstPartySetEntry>>
+                   addition_sets,
+               base::flat_map<SchemefulSite, SchemefulSite> aliases);
 
   ~SetsMutation();
 
@@ -38,11 +40,7 @@ class NET_EXPORT SetsMutation {
   SetsMutation(SetsMutation&&);
   SetsMutation& operator=(SetsMutation&&);
 
-#if BUILDFLAG(IS_MAC_13)
-  bool operator==(const SetsMutation& other) const = default;
-#else
   bool operator==(const SetsMutation& other) const;
-#endif
 
   const std::vector<base::flat_map<SchemefulSite, FirstPartySetEntry>>&
   replacements() const {
@@ -54,12 +52,19 @@ class NET_EXPORT SetsMutation {
     return additions_;
   }
 
+  const base::flat_map<SchemefulSite, SchemefulSite>& aliases() const {
+    return aliases_;
+  }
+
  private:
   // The list of "replacement" sets.
   std::vector<base::flat_map<SchemefulSite, FirstPartySetEntry>> replacements_;
 
   // The list of "addition" sets.
   std::vector<base::flat_map<SchemefulSite, FirstPartySetEntry>> additions_;
+
+  // Any aliases to be used in this mutation.
+  base::flat_map<SchemefulSite, SchemefulSite> aliases_;
 };
 
 NET_EXPORT std::ostream& operator<<(std::ostream& os,
@@ -67,4 +72,4 @@ NET_EXPORT std::ostream& operator<<(std::ostream& os,
 
 }  // namespace net
 
-#endif  // NET_FIRST_PARTY_SETS_SETS_MUTATIONS_H_
+#endif  // NET_FIRST_PARTY_SETS_SETS_MUTATION_H_

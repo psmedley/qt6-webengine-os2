@@ -19,13 +19,14 @@
 #include "base/observer_list.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/time/time.h"
-#include "content/browser/renderer_host/navigation_discard_reason.h"
 #include "content/browser/renderer_host/navigator.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/renderer_host/render_frame_host_manager.h"
 #include "content/browser/renderer_host/render_frame_host_owner.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/frame_type.h"
+#include "content/public/browser/navigation_discard_reason.h"
+#include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/mojom/content_security_policy.mojom-forward.h"
 #include "services/network/public/mojom/referrer_policy.mojom-forward.h"
 #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
@@ -34,7 +35,6 @@
 #include "third_party/blink/public/mojom/frame/frame_replication_state.mojom-forward.h"
 #include "third_party/blink/public/mojom/frame/tree_scope_type.mojom.h"
 #include "third_party/blink/public/mojom/frame/user_activation_update_types.mojom-forward.h"
-#include "third_party/blink/public/mojom/webauthn/virtual_authenticator.mojom-forward.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -73,11 +73,9 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
     virtual ~Observer() = default;
   };
 
-  static const int kFrameTreeNodeInvalidId;
-
   // Returns the FrameTreeNode with the given global |frame_tree_node_id|,
   // regardless of which FrameTree it is in.
-  static FrameTreeNode* GloballyFindByID(int frame_tree_node_id);
+  static FrameTreeNode* GloballyFindByID(FrameTreeNodeId frame_tree_node_id);
 
   // Returns the FrameTreeNode for the given |rfh|. Same as
   // rfh->frame_tree_node(), but also supports nullptrs.
@@ -111,13 +109,9 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   bool IsMainFrame() const;
   bool IsOutermostMainFrame() const;
 
-  // Clears any state in this node which was set by the document itself (CSP &
-  // UserActivationState) and notifies proxies as appropriate. Invoked after
-  // committing navigation to a new document (since the new document comes with
-  // a fresh set of CSP).
-  // TODO(arthursonzogni): Remove this function. The frame/document must not be
-  // left temporarily with lax state.
-  void ResetForNavigation();
+  // Returns true if all the ancestors of the current frame have a potentially
+  // trustworthy origin.
+  bool AreAncestorsSecure();
 
   FrameTree& frame_tree() const { return frame_tree_.get(); }
   Navigator& navigator();
@@ -126,7 +120,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   const RenderFrameHostManager* render_manager() const {
     return &render_manager_;
   }
-  int frame_tree_node_id() const { return frame_tree_node_id_; }
+  FrameTreeNodeId frame_tree_node_id() const { return frame_tree_node_id_; }
   // This reflects window.name, which is initially set to the the "name"
   // attribute. But this won't reflect changes of 'name' attribute and instead
   // reflect changes to the Window object's name property.
@@ -231,6 +225,21 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
     return render_manager_.current_replication_state().origin;
   }
 
+  // Returns the origin of the last *successfully* committed page in this
+  // frame. This may be different from current_origin() if the current page is
+  // an error page.
+  // IMPORTANT: Use current_origin() instead, as all security-relevant decisions
+  // should be made using the current origin of the frame. The last successful
+  // origin is only relevant for specific abuse mitigations that require
+  // tracking the previous state of a frame before an error page navigation.
+  const url::Origin& last_successful_origin() const {
+    return last_successful_origin_;
+  }
+
+  void set_last_successful_origin(const url::Origin& origin) {
+    last_successful_origin_ = origin;
+  }
+
   // Returns the latest frame policy (sandbox flags and container policy) for
   // this frame. This includes flags inherited from parent frames and the latest
   // flags from the <iframe> element hosting this frame. The returned policies
@@ -243,10 +252,15 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
     return pending_frame_policy_;
   }
 
-  // Update this frame's sandbox flags and container policy.  This is called
-  // when a parent frame updates the "sandbox" attribute in the <iframe> element
-  // for this frame, or any of the attributes which affect the container policy
-  // ("allowfullscreen", "allowpaymentrequest", "allow", and "src".)
+  // Update this frame's sandbox flags, container policy and deferred fetch
+  // policy.
+  // This is called when either
+  // - a parent frame updates the "sandbox" attribute in the <iframe> element
+  //   for this frame
+  // - any of the attributes which affect the container policy
+  //   ("allowfullscreen", "allowpaymentrequest", "allow", and "src".)
+  // - a frame begins navigation which leads to calculation of deferred fetch
+  //   policy.
   // These policies won't take effect until next navigation.  If this frame's
   // parent is itself sandboxed, the parent's sandbox flags are combined with
   // those in |frame_policy|.
@@ -357,7 +371,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
 
   // Similar to `ResetNavigationRequest()`, but keeps the state created by the
   // NavigationRequest (e.g. speculative RenderFrameHost, loading state).
-  void ResetNavigationRequestButKeepState();
+  void ResetNavigationRequestButKeepState(NavigationDiscardReason reason);
 
   // The load progress for a RenderFrameHost in this node was updated to
   // |load_progress|. This will notify the FrameTree which will in turn notify
@@ -529,7 +543,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   // Set the current FencedFrameProperties to have "opaque ads mode".
   // This should only be used during tests, when the proper embedder-initiated
   // fenced frame root urn/config navigation flow isn't available.
-  // TODO(crbug.com/1347953): Refactor and expand use of test utils so there is
+  // TODO(crbug.com/40233168): Refactor and expand use of test utils so there is
   // a consistent way to do this properly everywhere. Consider removing
   // arbitrary restrictions in "default mode" so that using opaque ads mode is
   // less necessary.
@@ -561,7 +575,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   // correct after the RenderFrameHost is moved between FrameTreeNodes. The
   // renderers should already have the correct value, so unlike
   // FrameTreeNode::SetFrameName, we do not notify them here.
-  // TODO(https://crbug.com/1237091): Remove this once the BrowsingContextState
+  // TODO(crbug.com/40192974): Remove this once the BrowsingContextState
   //  is implemented to utilize the new path.
   void set_frame_name_for_activation(const std::string& unique_name,
                                      const std::string& name) {
@@ -579,7 +593,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
 
   void set_fenced_frame_properties(
       const std::optional<FencedFrameProperties>& fenced_frame_properties) {
-    // TODO(crbug.com/1262022): Reenable this DCHECK once ShadowDOM and
+    // TODO(crbug.com/40202462): Reenable this DCHECK once ShadowDOM and
     // loading urns in iframes (for FLEDGE OT) are gone.
     // DCHECK_EQ(fenced_frame_status_,
     //          RenderFrameHostImpl::FencedFrameStatus::kFencedFrameRoot);
@@ -600,30 +614,20 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   // frame.
   // Clients should decide which one to use depending on how the application of
   // the fenced frame properties interact with urn iframes.
-  // TODO(crbug.com/1355857): Once navigation support for urn::uuid in iframes
+  // TODO(crbug.com/40060657): Once navigation support for urn::uuid in iframes
   // is deprecated, remove the parameter `node_source`.
   std::optional<FencedFrameProperties>& GetFencedFrameProperties(
       FencedFramePropertiesNodeSource node_source =
           FencedFramePropertiesNodeSource::kClosestAncestor);
 
+  // Helper function for getting the FrameTreeNode that houses the relevant
+  // FencedFrameProperties when GetFencedFrameProperties() is called with
+  // kClosestAncestor.
+  FrameTreeNode* GetClosestAncestorWithFencedFrameProperties();
+
   bool HasFencedFrameProperties() const {
     return fenced_frame_properties_.has_value();
   }
-
-  // Called from the currently active document via the
-  // `Fence.setReportEventDataForAutomaticBeacons` JS API.
-  void SetFencedFrameAutomaticBeaconReportEventData(
-      blink::mojom::AutomaticBeaconType event_type,
-      const std::string& event_data,
-      const std::vector<blink::FencedFrame::ReportingDestination>& destinations,
-      bool once,
-      bool cross_origin_exposed) override;
-
-  // Helper function to clear out automatic beacon data after one automatic
-  // beacon if `once` was set to true when calling
-  // `setReportEventDataForAutomaticBeacons()`.
-  void MaybeResetFencedFrameAutomaticBeaconReportEventData(
-      blink::mojom::AutomaticBeaconType event_type);
 
   // Returns the number of fenced frame boundaries above this frame. The
   // outermost main frame's frame tree has fenced frame depth 0, a topmost
@@ -634,7 +638,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   // number of fenced frame boundaries (roots) above this frame that originate
   // from shared storage. This is used to check whether a fenced frame
   // originates from shared storage only (i.e. not from FLEDGE).
-  // TODO(crbug.com/1347953): Remove this check once we put permissions inside
+  // TODO(crbug.com/40233168): Remove this check once we put permissions inside
   // FencedFrameConfig.
   size_t GetFencedFrameDepth(size_t& shared_storage_fenced_frame_root_count);
 
@@ -707,7 +711,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   //
   // The |notification_type| parameter is used for histograms, only for the case
   // |update_state == kNotifyActivation|.
-  bool UpdateUserActivationState(
+  [[nodiscard]] bool UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType update_type,
       blink::mojom::UserActivationNotificationType notification_type) override;
   void DidConsumeHistoryUserActivation() override;
@@ -718,6 +722,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
       bool is_same_document,
       const GURL& url,
       const url::Origin& origin,
+      const std::optional<url::Origin>& initiator_origin,
       const std::optional<GURL>& initiator_base_url,
       const net::IsolationInfo& isolation_info_for_subresources,
       blink::mojom::ReferrerPtr referrer,
@@ -729,14 +734,13 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
       const std::vector<GURL>& redirects,
       const GURL& original_url,
       std::unique_ptr<CrossOriginEmbedderPolicyReporter> coep_reporter,
-      int http_response_code) override;
-  void CancelNavigation() override;
+      std::unique_ptr<DocumentIsolationPolicyReporter> dip_reporter,
+      int http_response_code,
+      base::TimeTicks actual_navigation_start) override;
+  void CancelNavigation(NavigationDiscardReason reason) override;
+  void ResetNavigationsForDiscard() override;
   bool Credentialless() const override;
-#if !BUILDFLAG(IS_ANDROID)
-  void GetVirtualAuthenticatorManager(
-      mojo::PendingReceiver<blink::test::mojom::VirtualAuthenticatorManager>
-          receiver) override;
-#endif
+  FrameType GetCurrentFrameType() const override;
 
   // Restart the navigation restoring the page from the back-forward cache
   // as a regular non-BFCached history navigation.
@@ -782,8 +786,13 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   class OpenerDestroyedObserver;
 
   // The |notification_type| parameter is used for histograms only.
+  // |sticky_only| is set to true when propagating sticky user activation during
+  // cross-document navigations. The transient state remains unchanged.
   bool NotifyUserActivation(
-      blink::mojom::UserActivationNotificationType notification_type);
+      blink::mojom::UserActivationNotificationType notification_type,
+      bool sticky_only = false);
+
+  bool NotifyUserActivationStickyOnly();
 
   bool ConsumeTransientUserActivation();
 
@@ -799,8 +808,8 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   // See `RestartBackForwardCachedNavigationAsync()`.
   void RestartBackForwardCachedNavigationImpl(int nav_entry_id);
 
-  // The next available browser-global FrameTreeNode ID.
-  static int next_frame_tree_node_id_;
+  // The browser-global FrameTreeNodeId generator.
+  static FrameTreeNodeId::Generator frame_tree_node_id_generator_;
 
   // The FrameTree owning |this|. It can change with Prerender2 during
   // activation.
@@ -808,7 +817,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
 
   // A browser-global identifier for the frame in the page, which stays stable
   // even if the frame does a cross-process navigation.
-  const int frame_tree_node_id_;
+  const FrameTreeNodeId frame_tree_node_id_;
 
   // The RenderFrameHost owning this FrameTreeNode, which cannot change for the
   // life of this FrameTreeNode. |nullptr| if this node is the root.
@@ -900,12 +909,17 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   const blink::mojom::TreeScopeType tree_scope_type_ =
       blink::mojom::TreeScopeType::kDocument;
 
-  // Track the pending sandbox flags and container policy for this frame. When a
-  // parent frame dynamically updates 'sandbox', 'allow', 'allowfullscreen',
-  // 'allowpaymentrequest' or 'src' attributes, the updated policy for the frame
-  // is stored here, and transferred into
+  // Track the pending sandbox flags, container policy, and deferred fetch
+  // policy for this frame.
+  // When a parent frame dynamically updates 'sandbox', 'allow',
+  // 'allowfullscreen', 'allowpaymentrequest' or 'src' attributes, the updated
+  // policy for the frame is stored here, and transferred into
   // render_manager_.current_replication_state().frame_policy when they take
   // effect on the next frame navigation.
+  //
+  // Note that updates to FramePolicy from the renderer side must be explicitly
+  // set in this field via `SetPendingFramePolicy()`; Otherwise, the browser
+  // side won't have it saved and can't pass it to new RenderFrameHost.
   blink::FramePolicy pending_frame_policy_;
 
   // Whether the frame was created by javascript.  This is useful to prune
@@ -942,7 +956,7 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
 
   // If this is a fenced frame resulting from a urn:uuid navigation, this
   // contains all the metadata specifying the resulting context.
-  // TODO(crbug.com/1262022): Move this into the FrameTree once ShadowDOM
+  // TODO(crbug.com/40202462): Move this into the FrameTree once ShadowDOM
   // and urn iframes are gone.
   std::optional<FencedFrameProperties> fenced_frame_properties_;
 
@@ -950,6 +964,14 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   // used to cancel the task.
   // See `CancelRestartingBackForwardCacheNavigation()`.
   base::CancelableTaskTracker restart_back_forward_cached_navigation_tracker_;
+
+  // The last successfully committed origin in this frame. Set in two scenarios:
+  // 1. By RenderFrameHostImpl::DidNavigate() when a navigation in this frame
+  //    succeeds.
+  // 2. By RenderFrameHostImpl::SetOriginDependentStateOfNewFrame() when a new
+  //    frame is first created, which will reflect the origin of the initial
+  //    about::blank document before any navigation has committed.
+  url::Origin last_successful_origin_;
 
   // Manages creation and swapping of RenderFrameHosts for this frame.
   //

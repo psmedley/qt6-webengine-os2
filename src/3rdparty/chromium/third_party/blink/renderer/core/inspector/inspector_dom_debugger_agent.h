@@ -63,9 +63,7 @@ class CORE_EXPORT InspectorDOMDebuggerAgent final
                                           v8::Local<v8::Value>,
                                           V8EventListenerInfoList* listeners);
 
-  InspectorDOMDebuggerAgent(v8::Isolate*,
-                            InspectorDOMAgent*,
-                            v8_inspector::V8InspectorSession*);
+  InspectorDOMDebuggerAgent(v8::Isolate*, InspectorDOMAgent*);
   InspectorDOMDebuggerAgent(const InspectorDOMDebuggerAgent&) = delete;
   InspectorDOMDebuggerAgent& operator=(const InspectorDOMDebuggerAgent&) =
       delete;
@@ -80,16 +78,16 @@ class CORE_EXPORT InspectorDOMDebuggerAgent final
                                          const String& type) override;
   protocol::Response setEventListenerBreakpoint(
       const String& event_name,
-      protocol::Maybe<String> target_name) override;
+      std::optional<String> target_name) override;
   protocol::Response removeEventListenerBreakpoint(
       const String& event_name,
-      protocol::Maybe<String> target_name) override;
+      std::optional<String> target_name) override;
   protocol::Response setXHRBreakpoint(const String& url) override;
   protocol::Response removeXHRBreakpoint(const String& url) override;
   protocol::Response getEventListeners(
       const String& object_id,
-      protocol::Maybe<int> depth,
-      protocol::Maybe<bool> pierce,
+      std::optional<int> depth,
+      std::optional<bool> pierce,
       std::unique_ptr<protocol::Array<protocol::DOMDebugger::EventListener>>*
           listeners) override;
 
@@ -169,7 +167,6 @@ class CORE_EXPORT InspectorDOMDebuggerAgent final
 
   v8::Isolate* isolate_;
   Member<InspectorDOMAgent> dom_agent_;
-  v8_inspector::V8InspectorSession* v8_session_;
   HeapHashMap<Member<Node>, uint32_t> dom_breakpoints_;
   InspectorAgentState::Boolean enabled_;
   InspectorAgentState::Boolean pause_on_all_xhrs_;

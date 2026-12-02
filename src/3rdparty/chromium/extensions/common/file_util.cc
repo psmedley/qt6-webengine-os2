@@ -28,11 +28,13 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
-#include "extensions/common/extension_icon_set.h"
+#include "extensions/common/extension_id.h"
 #include "extensions/common/extension_l10n_util.h"
 #include "extensions/common/extension_set.h"
+#include "extensions/common/icons/extension_icon_set.h"
 #include "extensions/common/image_util.h"
 #include "extensions/common/install_warning.h"
 #include "extensions/common/manifest.h"
@@ -47,40 +49,39 @@
 
 using extensions::mojom::ManifestLocation;
 
-namespace extensions {
-namespace file_util {
+namespace extensions::file_util {
 namespace {
 
-enum SafeInstallationFlag {
-  DEFAULT,   // Default case, controlled by a field trial.
-  DISABLED,  // Safe installation is disabled.
-  ENABLED,   // Safe installation is enabled.
+enum class SafeInstallationFlag {
+  kDefault,   // Default case, controlled by a field trial.
+  kDisabled,  // Safe installation is disabled.
+  kEnabled,   // Safe installation is enabled.
 };
-SafeInstallationFlag g_use_safe_installation = DEFAULT;
+SafeInstallationFlag g_use_safe_installation = SafeInstallationFlag::kDefault;
 
 bool g_report_error_for_invisible_icon = false;
 
 // Returns true if the given file path exists and is not zero-length.
 bool ValidateFilePath(const base::FilePath& path) {
-  int64_t size = 0;
-  return base::PathExists(path) && base::GetFileSize(path, &size) && size != 0;
+  std::optional<int64_t> size = base::GetFileSize(path);
+  return size.has_value() && size.value() != 0;
 }
 
 // Returns true if the extension installation should flush all files and the
 // directory.
 bool UseSafeInstallation() {
-  if (g_use_safe_installation == DEFAULT) {
+  if (g_use_safe_installation == SafeInstallationFlag::kDefault) {
     const char kFieldTrialName[] = "ExtensionUseSafeInstallation";
     const char kEnable[] = "Enable";
     return base::FieldTrialList::FindFullName(kFieldTrialName) == kEnable;
   }
 
-  return g_use_safe_installation == ENABLED;
+  return g_use_safe_installation == SafeInstallationFlag::kEnabled;
 }
 
-enum FlushOneOrAllFiles {
-   ONE_FILE_ONLY,
-   ALL_FILES
+enum class FlushOneOrAllFiles {
+  kOneFileOnly,
+  kAllFiles,
 };
 
 // Flush all files in a directory or just one.  When flushing all files, it
@@ -100,10 +101,27 @@ void FlushFilesInDir(const base::FilePath& path,
                            base::File::FLAG_OPEN | base::File::FLAG_WRITE);
     currentFile.Flush();
     currentFile.Close();
-    if (one_or_all_files == ONE_FILE_ONLY) {
+    if (one_or_all_files == FlushOneOrAllFiles::kOneFileOnly) {
       break;
     }
   }
+}
+
+// Returns true if `dir` is not a symlink and resolves strictly to
+// `extensions_dir/dir.BaseName()`. This prevents pre-planted symlinks by
+// another profile writer from redirecting install steps to sibling or external
+// directories.
+bool ResolvesToDirectChildDir(const base::FilePath& dir,
+                              const base::FilePath& extensions_dir) {
+  if (base::IsLink(dir)) {
+    return false;
+  }
+  base::FilePath normalized_extensions_dir;
+  base::FilePath normalized_dir;
+  return file_util::NormalizeFilePath(extensions_dir,
+                                      &normalized_extensions_dir) &&
+         file_util::NormalizeFilePath(dir, &normalized_dir) &&
+         normalized_dir == normalized_extensions_dir.Append(dir.BaseName());
 }
 
 }  // namespace
@@ -111,7 +129,9 @@ void FlushFilesInDir(const base::FilePath& path,
 const base::FilePath::CharType kTempDirectoryName[] = FILE_PATH_LITERAL("Temp");
 
 void SetUseSafeInstallation(bool use_safe_installation) {
-  g_use_safe_installation = use_safe_installation ? ENABLED : DISABLED;
+  g_use_safe_installation = use_safe_installation
+                                ? SafeInstallationFlag::kEnabled
+                                : SafeInstallationFlag::kDisabled;
 }
 
 base::FilePath InstallExtension(const base::FilePath& unpacked_source_dir,
@@ -123,8 +143,17 @@ base::FilePath InstallExtension(const base::FilePath& unpacked_source_dir,
 
   // Create the extension directory if it doesn't exist already.
   if (!base::PathExists(extension_dir)) {
-    if (!base::CreateDirectory(extension_dir))
+    if (!base::CreateDirectory(extension_dir)) {
       return base::FilePath();
+    }
+  }
+
+  // Refuse to install if the destination does not resolve strictly to this
+  // extension's own directory.
+  if (!ResolvesToDirectChildDir(extension_dir, extensions_dir)) {
+    LOG(ERROR) << "Extension install directory " << extension_dir.value()
+               << " does not resolve to its expected extension directory.";
+    return base::FilePath();
   }
 
   // Get a temp directory on the same file system as the profile.
@@ -165,7 +194,7 @@ base::FilePath InstallExtension(const base::FilePath& unpacked_source_dir,
   // on disk. Otherwise a sudden power loss could cause the newly installed
   // extension to be in a corrupted state. Note that empty sub-directories
   // may still be lost.
-  FlushFilesInDir(crx_temp_source, ALL_FILES);
+  FlushFilesInDir(crx_temp_source, FlushOneOrAllFiles::kAllFiles);
 
   // The target version_dir does not exists yet, so base::Move() is using
   // rename() on POSIX systems. It is atomic in the sense that it will
@@ -181,7 +210,7 @@ base::FilePath InstallExtension(const base::FilePath& unpacked_source_dir,
   // is going to be updated with the new version_dir later. In the event of
   // data loss ExtensionPrefs should be pointing to the previous version which
   // is still fine.
-  FlushFilesInDir(version_dir, ONE_FILE_ONLY);
+  FlushFilesInDir(version_dir, FlushOneOrAllFiles::kOneFileOnly);
 
   return version_dir;
 }
@@ -232,7 +261,7 @@ scoped_refptr<Extension> LoadExtension(const base::FilePath& extension_path,
 }
 
 scoped_refptr<Extension> LoadExtension(const base::FilePath& extension_path,
-                                       const std::string& extension_id,
+                                       const ExtensionId& extension_id,
                                        ManifestLocation location,
                                        int flags,
                                        std::string* error) {
@@ -243,7 +272,7 @@ scoped_refptr<Extension> LoadExtension(const base::FilePath& extension_path,
 scoped_refptr<Extension> LoadExtension(
     const base::FilePath& extension_path,
     const base::FilePath::CharType* manifest_file,
-    const std::string& extension_id,
+    const ExtensionId& extension_id,
     ManifestLocation location,
     int flags,
     std::string* error) {
@@ -253,8 +282,9 @@ scoped_refptr<Extension> LoadExtension(
   } else {
     manifest = LoadManifest(extension_path, manifest_file, error);
   }
-  if (!manifest)
+  if (!manifest) {
     return nullptr;
+  }
 
   if (!extension_l10n_util::LocalizeExtension(
           extension_path, &manifest.value(),
@@ -266,12 +296,14 @@ scoped_refptr<Extension> LoadExtension(
 
   scoped_refptr<Extension> extension(Extension::Create(
       extension_path, location, *manifest, flags, extension_id, error));
-  if (!extension.get())
+  if (!extension.get()) {
     return nullptr;
+  }
 
   std::vector<InstallWarning> warnings;
-  if (!ValidateExtension(extension.get(), error, &warnings))
+  if (!ValidateExtension(extension.get(), error, &warnings)) {
     return nullptr;
+  }
   extension->AddInstallWarnings(std::move(warnings));
 
   return extension;
@@ -321,8 +353,9 @@ bool ValidateExtension(const Extension* extension,
                        std::string* error,
                        std::vector<InstallWarning>* warnings) {
   // Ask registered manifest handlers to validate their paths.
-  if (!ManifestHandler::ValidateExtension(extension, error, warnings))
+  if (!ManifestHandler::ValidateExtension(extension, error, warnings)) {
     return false;
+  }
 
   // Check children of extension root to see if any of them start with _ and is
   // not on the reserved list. We only warn, and do not block the loading of the
@@ -369,8 +402,9 @@ std::vector<base::FilePath> FindPrivateKeyFiles(
       extension_dir, /*recursive=*/true, base::FileEnumerator::FILES);
   for (base::FilePath current = traversal.Next(); !current.empty();
        current = traversal.Next()) {
-    if (!current.MatchesExtension(kExtensionKeyFileExtension))
+    if (!current.MatchesExtension(kExtensionKeyFileExtension)) {
       continue;
+    }
 
     std::string key_contents;
     if (!base::ReadFileToString(current, &key_contents)) {
@@ -402,8 +436,9 @@ bool CheckForIllegalFilenames(const base::FilePath& extension_path,
     base::FilePath::StringType filename = file.BaseName().value();
 
     // Skip all filenames that don't start with "_".
-    if (filename.find_first_of(FILE_PATH_LITERAL("_")) != 0)
+    if (filename.find_first_of(FILE_PATH_LITERAL("_")) != 0) {
       continue;
+    }
 
     // Some filenames are special and allowed to start with "_".
     if (filename == kLocaleFolder || filename == kPlatformSpecificFolder ||
@@ -461,22 +496,58 @@ base::FilePath GetInstallTempDir(const base::FilePath& extensions_dir) {
       DLOG(WARNING) << "Can't write to path: " << temp_path.value();
       return base::FilePath();
     }
-    // This is a directory we can write to.
-    return temp_path;
-  }
-
-  // Directory doesn't exist, so create it.
-  if (!base::CreateDirectory(temp_path)) {
+  } else if (!base::CreateDirectory(temp_path)) {
     DLOG(WARNING) << "Couldn't create directory: " << temp_path.value();
     return base::FilePath();
   }
+
+  // Refuse to use the temp directory if it does not resolve strictly to
+  // `extensions_dir/Temp`.
+  if (!ResolvesToDirectChildDir(temp_path, extensions_dir)) {
+    LOG(ERROR) << "Extension install temp directory " << temp_path.value()
+               << " does not resolve to its expected directory.";
+    return base::FilePath();
+  }
+
   return temp_path;
+}
+
+bool NormalizeFilePath(const base::FilePath& path,
+                       base::FilePath* normalized_path) {
+  if (base::FilePath result; base::NormalizeFilePath(path, &result)) {
+    *normalized_path = std::move(result);
+    return true;
+  }
+#if BUILDFLAG(IS_WIN)
+  // On Windows, `base::NormalizeFilePath` is implemented via
+  // `GetFinalPathNameByHandle`, which can fail in some cases. One such case
+  // which was reported by users is with paths on a ramdisk. For example, from
+  // the author of ImDisk (see crbug.com/442094023):
+  //
+  // > ImDisk is a rather old product. It is designed to be as small and
+  // > simple as possible and compatible with Windows versions as old as NT
+  // > 3.51. By design it lacks support for certain "modern" OS features like
+  // > plug-and-play and Volume Mount Manager. The mentioned API function,
+  // > GetFinalPathNameByHandle, uses Volume Mount Manager and is therefore
+  // > not supported for ImDisk virtual disks.
+  //
+  // It can also fail if a file isn't accessible due to permissions. Since we
+  // can't normalize the path, fall back to `base::MakeAbsoluteFilePath` and
+  // proceed if the path exists.
+  base::FilePath result = base::MakeAbsoluteFilePath(path);
+  if (!result.empty() && base::PathExists(result)) {
+    *normalized_path = std::move(result);
+    return true;
+  }
+#endif
+  return false;
 }
 
 base::FilePath ExtensionURLToRelativeFilePath(const GURL& url) {
   std::string_view url_path = url.path_piece();
-  if (url_path.empty() || url_path[0] != '/')
+  if (url_path.empty() || url_path[0] != '/') {
     return base::FilePath();
+  }
 
   // Convert %-encoded UTF8 to regular UTF8.
   std::string file_path;
@@ -489,18 +560,34 @@ base::FilePath ExtensionURLToRelativeFilePath(const GURL& url) {
 
   // Drop the leading slashes.
   size_t skip = file_path.find_first_not_of("/\\");
-  if (skip != file_path.npos)
+  if (skip != file_path.npos) {
     file_path = file_path.substr(skip);
+  }
 
   base::FilePath path = base::FilePath::FromUTF8Unsafe(file_path);
 
   // It's still possible for someone to construct an annoying URL whose path
   // would still wind up not being considered relative at this point.
   // For example: chrome-extension://id/c:////foo.html
-  if (path.IsAbsolute())
+  if (path.IsAbsolute()) {
     return base::FilePath();
+  }
 
   return path;
+}
+
+base::FilePath ExtensionURLToAbsoluteFilePath(const Extension& extension,
+                                              const GURL& url) {
+  if (!url::IsSameOriginWith(url, extension.url())) {
+    return base::FilePath();
+  }
+
+  base::FilePath relative_path = ExtensionURLToRelativeFilePath(url);
+  if (relative_path.empty()) {
+    return base::FilePath();
+  }
+
+  return extension.GetResource(relative_path).GetFilePath();
 }
 
 void SetReportErrorForInvisibleIconForTesting(bool value) {
@@ -545,8 +632,9 @@ MessageBundle* LoadMessageBundle(
   error->clear();
   // Load locale information if available.
   base::FilePath locale_path = extension_path.Append(kLocaleFolder);
-  if (!base::PathExists(locale_path))
+  if (!base::PathExists(locale_path)) {
     return nullptr;
+  }
 
   std::set<std::string> chrome_locales;
   extension_l10n_util::GetAllLocales(&chrome_locales);
@@ -590,5 +678,17 @@ std::vector<base::FilePath> GetReservedMetadataFilePaths(
           extension_path.Append(GetIndexedRulesetDirectoryRelativePath())};
 }
 
-}  // namespace file_util
-}  // namespace extensions
+void MaybeCleanupMetadataFolder(const base::FilePath& extension_path) {
+  const std::vector<base::FilePath> reserved_filepaths =
+      GetReservedMetadataFilePaths(extension_path);
+  for (const auto& file : reserved_filepaths) {
+    base::DeletePathRecursively(file);
+  }
+
+  const base::FilePath& metadata_dir = extension_path.Append(kMetadataFolder);
+  if (base::IsDirectoryEmpty(metadata_dir)) {
+    base::DeletePathRecursively(metadata_dir);
+  }
+}
+
+}  // namespace extensions::file_util

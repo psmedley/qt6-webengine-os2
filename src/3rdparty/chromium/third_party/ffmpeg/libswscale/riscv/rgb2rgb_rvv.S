@@ -21,11 +21,13 @@
 #include "libavutil/riscv/asm.S"
 
 func ff_shuffle_bytes_0321_rvv, zve32x
+        lpad    0
         li      t1, 0x00ff00ff
         j       1f
 endfunc
 
-func ff_shuffle_bytes_2103_rvv, zve32x
+func ff_shuffle_bytes_2103_rvv, zve32x, zba
+        lpad    0
         li      t1, ~0x00ff00ff
 1:
         not     t2, t1
@@ -49,12 +51,14 @@ func ff_shuffle_bytes_2103_rvv, zve32x
 endfunc
 
 func ff_shuffle_bytes_1230_rvv, zve32x
+        lpad    0
         li      t1, 24
         li      t2, 8
         j       3f
 endfunc
 
-func ff_shuffle_bytes_3012_rvv, zve32x
+func ff_shuffle_bytes_3012_rvv, zve32x, zba
+        lpad    0
         li      t1, 8
         li      t2, 24
 3:
@@ -74,7 +78,8 @@ func ff_shuffle_bytes_3012_rvv, zve32x
         ret
 endfunc
 
-func ff_interleave_bytes_rvv, zve32x
+func ff_interleave_bytes_rvv, zve32x, zba
+        lpad    0
 1:
         mv      t0, a0
         mv      t1, a1
@@ -100,7 +105,8 @@ func ff_interleave_bytes_rvv, zve32x
         ret
 endfunc
 
-func ff_deinterleave_bytes_rvv, zve32x
+func ff_deinterleave_bytes_rvv, zve32x, zba
+        lpad    0
 1:
         mv      t0, a0
         mv      t1, a1
@@ -126,7 +132,8 @@ func ff_deinterleave_bytes_rvv, zve32x
         ret
 endfunc
 
-.macro yuy2_to_i422p luma, chroma
+.macro yuy2_to_i422p luma, chroma, chroma_offset
+        lpad    0
         srai    t4, a4, 1 // pixel width -> chroma width
         lw      t6, (sp)
         slli    t5, a4, 1 // pixel width -> (source) byte width
@@ -156,6 +163,14 @@ endfunc
         add     a0, t0, a0
         bnez    t4, 2b
 
+        andi    t0, a4, 1
+        beqz    t0, 3f
+        // Odd widths need one final U/V sample.
+        lbu     t0, \chroma_offset - 2(a3)
+        lbu     t1, \chroma_offset(a3)
+        sb      t0, (a1)
+        sb      t1, (a2)
+3:
         add     a3, a3, t6
         add     a0, a0, a6
         add     a1, a1, a7
@@ -165,10 +180,10 @@ endfunc
         ret
 .endm
 
-func ff_uyvytoyuv422_rvv, zve32x
-        yuy2_to_i422p v20, v16
+func ff_uyvytoyuv422_rvv, zve32x, b
+        yuy2_to_i422p v20, v16, 0
 endfunc
 
-func ff_yuyvtoyuv422_rvv, zve32x
-        yuy2_to_i422p v16, v20
+func ff_yuyvtoyuv422_rvv, zve32x, b
+        yuy2_to_i422p v16, v20, 1
 endfunc

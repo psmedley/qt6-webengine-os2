@@ -35,12 +35,13 @@ DownloadCreateInfo::DownloadCreateInfo(
       ukm_source_id(ukm::kInvalidSourceId),
       is_content_initiated(false),
       credentials_mode(::network::mojom::CredentialsMode::kInclude),
-      isolation_info(absl::nullopt) {}
+      fetch_request_mode(::network::mojom::RequestMode::kNavigate),
+      isolation_info(std::nullopt) {}
 
 DownloadCreateInfo::DownloadCreateInfo()
     : DownloadCreateInfo(base::Time(), std::make_unique<DownloadSaveInfo>()) {}
 
-DownloadCreateInfo::~DownloadCreateInfo() {}
+DownloadCreateInfo::~DownloadCreateInfo() = default;
 
 const GURL& DownloadCreateInfo::url() const {
   return url_chain.empty() ? GURL::EmptyGURL() : url_chain.back();

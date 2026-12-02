@@ -2,8 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#ifdef UNSAFE_BUFFERS_BUILD
+// TODO(crbug.com/40285824): Remove this and spanify to fix the errors.
+#pragma allow_unsafe_buffers
+#endif
+
 #include "media/gpu/v4l2/v4l2_vp9_helpers.h"
 
+#include "base/containers/heap_array.h"
 #include "base/logging.h"
 
 namespace media {
@@ -102,7 +108,7 @@ bool OverwriteShowFrame(base::span<uint8_t> frame_data,
 }  // namespace
 
 bool AppendVP9SuperFrameIndex(scoped_refptr<DecoderBuffer>& buffer) {
-  DCHECK(buffer->has_side_data());
+  DCHECK(buffer->side_data());
   std::vector<uint32_t> frame_sizes = buffer->side_data()->spatial_layers;
   DCHECK(!frame_sizes.empty());
 
@@ -112,22 +118,18 @@ bool AppendVP9SuperFrameIndex(scoped_refptr<DecoderBuffer>& buffer) {
   }
 
   std::vector<uint8_t> superframe_index = CreateSuperFrameIndex(frame_sizes);
-  const size_t vp9_superframe_size =
-      buffer->data_size() + superframe_index.size();
-  auto vp9_superframe = std::make_unique<uint8_t[]>(vp9_superframe_size);
-  memcpy(vp9_superframe.get(), buffer->data(), buffer->data_size());
-  memcpy(vp9_superframe.get() + buffer->data_size(), superframe_index.data(),
+  const size_t vp9_superframe_size = buffer->size() + superframe_index.size();
+  auto vp9_superframe = base::HeapArray<uint8_t>::Uninit(vp9_superframe_size);
+  memcpy(vp9_superframe.data(), base::span(*buffer).data(), buffer->size());
+  memcpy(vp9_superframe.data() + buffer->size(), superframe_index.data(),
          superframe_index.size());
 
-  if (!OverwriteShowFrame(
-          base::make_span(vp9_superframe.get(), buffer->data_size()),
-          frame_sizes)) {
+  if (!OverwriteShowFrame(vp9_superframe, frame_sizes)) {
     return false;
   }
 
   DVLOG(3) << "DecoderBuffer is overwritten";
-  buffer =
-      DecoderBuffer::FromArray(std::move(vp9_superframe), vp9_superframe_size);
+  buffer = DecoderBuffer::FromArray(std::move(vp9_superframe));
 
   return true;
 }

@@ -108,8 +108,11 @@ class CORE_EXPORT MouseEvent : public UIEventWithKeyState {
   // WinIE uses 1,4,2 for left/middle/right but not for click (just for
   // mousedown/up, maybe others), but we will match the standard DOM.
   virtual int16_t button() const;
-  // Returns true if |button()| is WebPointerProperties::Button::kLeft.
+  // Returns true if `button()` is `WebPointerProperties::Button::kLeft`.
   bool IsLeftButton() const;
+  // Returns true if `button()` can be used to trigger a link click.
+  bool IsLinkClickButton() const;
+
   uint16_t buttons() const { return buttons_; }
   bool ButtonDown() const { return button_ != -1; }
   EventTarget* relatedTarget() const { return related_target_.Get(); }
@@ -198,6 +201,7 @@ class CORE_EXPORT MouseEvent : public UIEventWithKeyState {
   double offset_x_ = 0;
   double offset_y_ = 0;
 
+  Member<EventTarget> related_target_;
   bool has_cached_relative_position_ = false;
 
  private:
@@ -229,7 +233,6 @@ class CORE_EXPORT MouseEvent : public UIEventWithKeyState {
   PositionType position_type_;
   int16_t button_;
   uint16_t buttons_;
-  Member<EventTarget> related_target_;
   SyntheticEventType synthetic_event_type_;
 
   // Only used for contextmenu events.

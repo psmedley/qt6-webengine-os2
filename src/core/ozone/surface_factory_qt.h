@@ -5,8 +5,6 @@
 #ifndef SURFACE_FACTORY_QT
 #define SURFACE_FACTORY_QT
 
-#if defined(USE_OZONE)
-
 #include "ui/ozone/public/surface_factory_ozone.h"
 
 namespace QtWebEngineCore {
@@ -21,26 +19,20 @@ public:
     std::unique_ptr<gpu::VulkanImplementation>
     CreateVulkanImplementation(bool allow_protected_memory, bool enforce_protected_memory) override;
 #endif
-    bool CanCreateNativePixmapForFormat(gfx::BufferFormat format) override;
     scoped_refptr<gfx::NativePixmap> CreateNativePixmap(
         gfx::AcceleratedWidget widget,
         gpu::VulkanDeviceQueue* device_queue,
         gfx::Size size,
         gfx::BufferFormat format,
         gfx::BufferUsage usage,
-        absl::optional<gfx::Size> framebuffer_size = absl::nullopt) override;
-    void CreateNativePixmapAsync(gfx::AcceleratedWidget widget,
-                                 gpu::VulkanDeviceQueue* device_queue,
-                                 gfx::Size size,
-                                 gfx::BufferFormat format,
-                                 gfx::BufferUsage usage,
-                                 NativePixmapCallback callback) override;
+        std::optional<gfx::Size> framebuffer_size = std::nullopt) override;
     scoped_refptr<gfx::NativePixmap> CreateNativePixmapFromHandle(
         gfx::AcceleratedWidget widget,
         gfx::Size size,
         gfx::BufferFormat format,
         gfx::NativePixmapHandle handle) override;
 
+    bool CanCreateNativePixmapForFormat(gfx::BufferFormat format) override;
     static bool SupportsNativePixmaps();
 
 private:
@@ -49,7 +41,4 @@ private:
 
 } // namespace QtWebEngineCore
 
-#endif // defined(USE_OZONE)
-
 #endif // SURFACE_FACTORY_QT
-

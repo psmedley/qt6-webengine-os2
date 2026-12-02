@@ -1,5 +1,6 @@
 // Copyright (C) 2023 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "authenticator_request_client_delegate_qt.h"
 #include "authenticator_request_dialog_controller.h"
@@ -47,7 +48,7 @@ void AuthenticatorRequestClientDelegateQt::SetRelyingPartyId(const std::string &
 bool AuthenticatorRequestClientDelegateQt::DoesBlockRequestOnFailure(
         InterestingFailureReason reason)
 {
-    if (!IsWebAuthnUIEnabled())
+    if (m_isUiDisabled)
         return false;
 
     switch (reason) {
@@ -103,24 +104,25 @@ bool AuthenticatorRequestClientDelegateQt::DoesBlockRequestOnFailure(
     }
     return true;
 }
+
 void AuthenticatorRequestClientDelegateQt::RegisterActionCallbacks(
-        base::OnceClosure cancel_callback, base::RepeatingClosure start_over_callback,
+        base::OnceClosure cancel_callback,
+        base::OnceClosure immediate_not_found_callback,
+        base::RepeatingClosure start_over_callback,
         AccountPreselectedCallback account_preselected_callback,
+        PasswordSelectedCallback password_selected_callback,
         device::FidoRequestHandlerBase::RequestCallback request_callback,
-        base::RepeatingClosure bluetooth_adapter_power_on_callback)
+        base::OnceClosure cancel_ui_timeout_callback,
+        base::RepeatingClosure bluetooth_adapter_power_on_callback,
+        base::RepeatingCallback<
+                void(device::FidoRequestHandlerBase::BlePermissionCallback)>
+                        request_ble_permission_callback)
 {
     m_cancelCallback = std::move(cancel_callback);
     m_startOverCallback = std::move(start_over_callback);
     m_accountPreselectedCallback = std::move(account_preselected_callback);
     m_requestCallback = std::move(request_callback);
     m_bluetoothAdapterPowerOnCallback = std::move(bluetooth_adapter_power_on_callback);
-}
-
-void AuthenticatorRequestClientDelegateQt::ShouldReturnAttestation(
-        const std::string &relying_party_id, const device::FidoAuthenticator *authenticator,
-        bool is_enterprise_attestation, base::OnceCallback<void(bool)> callback)
-{
-    std::move(callback).Run(!is_enterprise_attestation);
 }
 
 void AuthenticatorRequestClientDelegateQt::SelectAccount(
@@ -134,7 +136,7 @@ void AuthenticatorRequestClientDelegateQt::SelectAccount(
         return;
     }
 
-    if (m_isConditionalRequest) {
+    if (m_dialogController->uiPresentation() == UIPresentation::kAutofill) {
         return;
     }
 
@@ -156,19 +158,10 @@ void AuthenticatorRequestClientDelegateQt::SelectAccount(
     m_dialogController->selectAccount(userList);
 }
 
-void AuthenticatorRequestClientDelegateQt::DisableUI()
+void AuthenticatorRequestClientDelegateQt::SetUIPresentation(UIPresentation ui_presentation)
 {
-    m_isUiDisabled = true;
-}
-
-bool AuthenticatorRequestClientDelegateQt::IsWebAuthnUIEnabled()
-{
-    return !m_isUiDisabled;
-}
-
-void AuthenticatorRequestClientDelegateQt::SetConditionalRequest(bool is_conditional)
-{
-    m_isConditionalRequest = is_conditional;
+    m_isUiDisabled = (ui_presentation == UIPresentation::kDisabled);
+    m_dialogController->setUiPresentation(ui_presentation);
 }
 
 // This method will not be invoked until the observer is set.
@@ -183,8 +176,8 @@ void AuthenticatorRequestClientDelegateQt::OnTransportAvailabilityEnumerated(
 
     // Start WebAuth UX
     // we may need to pass data as well. for SelectAccount and SupportPin it is not required,
-    // skipping that for the timebeing.
-    m_dialogController->startRequest(m_isConditionalRequest);
+    // skipping that for the time being.
+    m_dialogController->startRequest();
 }
 
 bool AuthenticatorRequestClientDelegateQt::SupportsPIN() const

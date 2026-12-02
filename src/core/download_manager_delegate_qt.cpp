@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "download_manager_delegate_qt.h"
 
@@ -236,23 +237,13 @@ void DownloadManagerDelegateQt::downloadTargetDetermined(quint32 downloadId, boo
 
     QFileInfo suggestedFile(path);
     if (!suggestedFile.absoluteDir().mkpath(suggestedFile.absolutePath())) {
-        qWarning() << "Creating download path failed, download cancelled:" << suggestedFile.absolutePath();
+        qWarning("Creating download path failed, download cancelled: %ls",
+                 qUtf16Printable(suggestedFile.absolutePath()));
         cancelDownload(std::move(callback));
         return;
     }
     base::FilePath targetPath(toFilePathString(suggestedFile.absoluteFilePath()));
-
-    download::DownloadTargetInfo target_info;
-    target_info.target_disposition = download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
-    target_info.danger_type = download::DOWNLOAD_DANGER_TYPE_MAYBE_DANGEROUS_CONTENT;
-    target_info.insecure_download_status = download::DownloadItem::VALIDATED;
-    target_info.mime_type = item->GetMimeType();
-    target_info.intermediate_path =
-            targetPath.AddExtension(toFilePathString("download"));
-    target_info.display_name = base::FilePath();
-    target_info.target_path = targetPath;
-    target_info.interrupt_reason = download::DOWNLOAD_INTERRUPT_REASON_NONE;
-    std::move(callback).Run(std::move(target_info));
+    provideDownloadTarget(item, &callback, targetPath);
 }
 
 void DownloadManagerDelegateQt::GetSaveDir(content::BrowserContext* browser_context,

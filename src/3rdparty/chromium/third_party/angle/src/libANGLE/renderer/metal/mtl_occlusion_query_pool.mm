@@ -36,10 +36,20 @@ void OcclusionQueryPool::destroy(ContextMtl *contextMtl)
     mAllocatedQueries.clear();
 }
 
+bool OcclusionQueryPool::canAllocateQueryOffset(ContextMtl *contextMtl) const
+{
+    uint32_t currentOffset =
+        static_cast<uint32_t>(mAllocatedQueries.size()) * kOcclusionQueryResultSize;
+    return currentOffset + kOcclusionQueryResultSize <=
+           contextMtl->getDisplay()->getMaxVisibilityQueryOffset();
+}
+
 angle::Result OcclusionQueryPool::allocateQueryOffset(ContextMtl *contextMtl,
                                                       QueryMtl *query,
                                                       bool clearOldValue)
 {
+    CHECK(canAllocateQueryOffset(contextMtl));
+
     // Only query that already has allocated offset or first query of the render pass is allowed to
     // keep old value. Other queries must be reset to zero before counting the samples visibility in
     // draw calls.
@@ -50,6 +60,7 @@ angle::Result OcclusionQueryPool::allocateQueryOffset(ContextMtl *contextMtl,
         static_cast<uint32_t>(mAllocatedQueries.size()) * kOcclusionQueryResultSize;
     if (!mRenderPassResultsPool)
     {
+        ASSERT(!mUsed);
         // First allocation
         ANGLE_TRY(Buffer::MakeBufferWithStorageMode(contextMtl, MTLStorageModePrivate,
                                                     kOcclusionQueryResultSize, nullptr,
@@ -62,6 +73,7 @@ angle::Result OcclusionQueryPool::allocateQueryOffset(ContextMtl *contextMtl,
         ANGLE_TRY(Buffer::MakeBufferWithStorageMode(contextMtl, MTLStorageModePrivate,
                                                     mRenderPassResultsPool->size() * 2, nullptr,
                                                     &mRenderPassResultsPool));
+        mUsed                               = false;
         mRenderPassResultsPool->get().label = @"OcclusionQueryPool";
     }
 
@@ -178,6 +190,32 @@ void OcclusionQueryPool::resolveVisibilityResults(ContextMtl *contextMtl)
     }
 
     mAllocatedQueries.clear();
+}
+
+void OcclusionQueryPool::prepareRenderPassVisibilityPoolBuffer(ContextMtl *contextMtl)
+{
+    if (mAllocatedQueries.empty())
+    {
+        return;
+    }
+
+    // If the current visibility pool buffer was not used before,
+    // ensure that it will be cleared next time.
+    if (!mUsed)
+    {
+        mUsed = true;
+        return;
+    }
+
+    mUsed = false;
+
+    // If the current visibility pool buffer was used before,
+    // ensure that it does not contain previous results.
+    auto blitEncoder = contextMtl->getBlitCommandEncoderWithoutEndingRenderEncoder();
+    blitEncoder->fillBuffer(mRenderPassResultsPool,
+                            NSMakeRange(0, mAllocatedQueries.size() * kOcclusionQueryResultSize),
+                            0);
+    blitEncoder->endEncoding();
 }
 
 }  // namespace mtl

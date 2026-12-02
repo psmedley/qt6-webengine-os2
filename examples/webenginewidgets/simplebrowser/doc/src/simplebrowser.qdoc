@@ -3,14 +3,14 @@
 
 /*!
     \example webenginewidgets/simplebrowser
-    \title WebEngine Widgets Simple Browser Example
+    \title Qt WebEngineWidget Examples - A example for a QWebEngineView in QtWidgets
+    \brief This example demonstrates how to use the QtWebEngineWidgets module with QtWidgets.
     \ingroup webengine-widgetexamples
-    \brief A simple browser based on \QWE Widgets.
     \examplecategory {Web Technologies}
 
-    \image simplebrowser.png
+    \image simplebrowser.png {Simple browser displaying web page}
 
-    \e {Simple Browser} demonstrates how to use the
+    \e This example demonstrates how to use the
     \l{Qt WebEngine Widgets C++ Classes}{Qt WebEngine C++ classes} to develop a
     small Web browser application that contains the following elements:
 
@@ -33,7 +33,10 @@
     We start with sketching a diagram of the main classes that we are going to
     implement:
 
-    \image simplebrowser-model.png
+    \image simplebrowser-model.png {A UML class diagram showing the structure of
+           a simple web browser. It includes classes like Browser, BrowserWindow,
+           TabWidget, WebView, and WebPage, each associated with Qt classes such
+           as QMainWindow, QTabWidget, QWebEngineView, and QWebEnginePage}
 
     \list
         \li \c{Browser} is a class managing the application windows.

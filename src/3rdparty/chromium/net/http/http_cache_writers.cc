@@ -7,9 +7,11 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/pickle.h"
 #include "base/task/single_thread_task_runner.h"
 #include "net/base/net_errors.h"
 #include "net/disk_cache/disk_cache.h"
@@ -31,8 +33,8 @@ bool IsValidResponseForWriter(bool is_partial,
   // Return false if the response code sent by the server is garbled.
   // Both 200 and 304 are valid since concurrent writing is supported.
   if (!is_partial &&
-      (response_info->headers->response_code() != net::HTTP_OK &&
-       response_info->headers->response_code() != net::HTTP_NOT_MODIFIED)) {
+      (response_info->headers->response_code() != HTTP_OK &&
+       response_info->headers->response_code() != HTTP_NOT_MODIFIED)) {
     return false;
   }
 
@@ -74,7 +76,7 @@ int HttpCache::Writers::Read(scoped_refptr<IOBuffer> buf,
   // with the data returned from that read.
   if (next_state_ != State::NONE) {
     WaitingForRead read_info(buf, buf_len, std::move(callback));
-    waiting_for_read_.insert(std::make_pair(transaction, std::move(read_info)));
+    waiting_for_read_.emplace(transaction, std::move(read_info));
     return ERR_IO_PENDING;
   }
 
@@ -191,7 +193,7 @@ void HttpCache::Writers::EraseTransaction(Transaction* transaction,
                                           int result) {
   // The transaction should be part of all_writers.
   auto it = all_writers_.find(transaction);
-  DCHECK(it != all_writers_.end());
+  CHECK(it != all_writers_.end());
   EraseTransaction(it, result);
 }
 
@@ -269,12 +271,11 @@ void HttpCache::Writers::ProcessFailure(int error) {
 
 void HttpCache::Writers::TruncateEntry() {
   DCHECK(ShouldTruncate());
-  auto data = base::MakeRefCounted<PickledIOBuffer>();
-  response_info_truncation_.Persist(data->pickle(),
-                                    true /* skip_transient_headers*/,
-                                    true /* response_truncated */);
-  data->Done();
-  io_buf_len_ = data->pickle()->size();
+  auto data = base::MakeRefCounted<PickledIOBuffer>(
+      response_info_truncation_.MakePickle(
+          /*skip_transient_headers=*/true,
+          /*response_truncated=*/true));
+  io_buf_len_ = data->size();
   entry_->GetEntry()->WriteData(kResponseInfoIndex, 0, data.get(), io_buf_len_,
                                 base::DoNothing(), true);
 }
@@ -340,6 +341,18 @@ HttpCache::Writers::WaitingForRead::WaitingForRead(
 HttpCache::Writers::WaitingForRead::~WaitingForRead() = default;
 HttpCache::Writers::WaitingForRead::WaitingForRead(WaitingForRead&&) = default;
 
+PartialData* HttpCache::Writers::GetPartial() const {
+  // The active transaction must be alive if this is a partial request, as
+  // partial requests are exclusive and hence will always be the active
+  // transaction.
+  // TODO(shivanisha): When partial requests support parallel writing, this
+  // assumption will not be true.
+  if (active_transaction_) {
+    return all_writers_.find(active_transaction_)->second.partial;
+  }
+  return nullptr;
+}
+
 int HttpCache::Writers::DoLoop(int result) {
   DCHECK_NE(State::UNSET, next_state_);
   DCHECK_NE(State::NONE, next_state_);
@@ -364,8 +377,6 @@ int HttpCache::Writers::DoLoop(int result) {
         break;
       case State::UNSET:
         NOTREACHED() << "bad state";
-        rv = ERR_FAILED;
-        break;
       case State::NONE:
         // Do Nothing.
         break;
@@ -398,7 +409,7 @@ int HttpCache::Writers::DoNetworkRead() {
   DCHECK(network_transaction_);
   next_state_ = State::NETWORK_READ_COMPLETE;
 
-  // TODO(https://crbug.com/778641): This is a partial mitigation. When
+  // TODO(crbug.com/40089413): This is a partial mitigation. When
   // reading from the network, a valid HttpNetworkTransaction must be always
   // available.
   if (!network_transaction_) {
@@ -412,6 +423,11 @@ int HttpCache::Writers::DoNetworkRead() {
 }
 
 int HttpCache::Writers::DoNetworkReadComplete(int result) {
+  PartialData* partial = GetPartial();
+  if (result > 0 && partial && !partial->IsNetworkReadOK(result)) {
+    result = ERR_CONTENT_LENGTH_MISMATCH;
+  }
+
   if (result < 0) {
     next_state_ = State::NONE;
     OnNetworkReadFailure(result);
@@ -450,15 +466,7 @@ int HttpCache::Writers::DoCacheWriteData(int num_bytes) {
 
   int rv = 0;
 
-  PartialData* partial = nullptr;
-  // The active transaction must be alive if this is a partial request, as
-  // partial requests are exclusive and hence will always be the active
-  // transaction.
-  // TODO(shivanisha): When partial requests support parallel writing, this
-  // assumption will not be true.
-  if (active_transaction_) {
-    partial = all_writers_.find(active_transaction_)->second.partial;
-  }
+  PartialData* partial = GetPartial();
 
   if (!partial) {
     last_disk_cache_access_start_time_ = base::TimeTicks::Now();
@@ -581,8 +589,8 @@ void HttpCache::Writers::CompleteWaitingForReadTransactions(int result) {
     if (result >= 0) {  // success
       // Save the data in the waiting transaction's read buffer.
       it->second.write_len = std::min(it->second.read_buf_len, result);
-      memcpy(it->second.read_buf->data(), read_buf_->data(),
-             it->second.write_len);
+      it->second.read_buf->span().copy_prefix_from(
+          read_buf_->first(it->second.write_len));
       callback_result = it->second.write_len;
     }
 

@@ -24,6 +24,7 @@
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/blob/blob.mojom.h"
 #include "third_party/blink/public/mojom/blob/serialized_blob.mojom.h"
+#include "url/origin.h"
 
 namespace content {
 namespace background_fetch {
@@ -87,7 +88,13 @@ void MarkRequestCompleteTask::Start() {
 void MarkRequestCompleteTask::StoreResponse(base::OnceClosure done_closure) {
   response_ = blink::mojom::FetchAPIResponse::New();
   response_->url_list = request_info_->GetURLChain();
-  response_->response_type = network::mojom::FetchResponseType::kDefault;
+  if (!request_info_->GetURLChain().empty() &&
+      !url::Origin::Create(request_info_->GetURLChain().back())
+           .IsSameOriginWith(registration_id_.storage_key().origin())) {
+    response_->response_type = network::mojom::FetchResponseType::kCors;
+  } else {
+    response_->response_type = network::mojom::FetchResponseType::kDefault;
+  }
   response_->response_time = request_info_->GetResponseTime();
 
   if (request_info_->GetURLChain().empty()) {
@@ -98,7 +105,7 @@ void MarkRequestCompleteTask::StoreResponse(base::OnceClosure done_closure) {
     return;
   }
 
-  // TODO(crbug.com/884672): Move cross origin checks to when the response
+  // TODO(crbug.com/40593934): Move cross origin checks to when the response
   // headers are available.
   BackgroundFetchCrossOriginFilter filter(
       registration_id_.storage_key().origin(), *request_info_);
@@ -192,7 +199,7 @@ void MarkRequestCompleteTask::DidOpenCache(
   std::vector<blink::mojom::BatchOperationPtr> operations;
   operations.emplace_back(std::move(put));
 
-  // TODO(crbug.com/774054): The request blob stored in the cache is being
+  // TODO(crbug.com/40544433): The request blob stored in the cache is being
   // overwritten here, it should be written back.
   cache_storage_cache_remote()->Batch(
       std::move(operations), trace_id,

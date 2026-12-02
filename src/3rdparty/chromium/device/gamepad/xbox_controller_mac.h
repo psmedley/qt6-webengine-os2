@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "base/apple/scoped_cftyperef.h"
+#include "base/containers/heap_array.h"
 #include "base/mac/scoped_ioplugininterface.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -64,11 +65,17 @@ class XboxControllerMac final : public AbstractHapticGamepad {
     LED_NUM_PATTERNS
   };
 
-  enum OpenDeviceResult {
-    OPEN_SUCCEEDED = 0,
-    OPEN_FAILED,
-    OPEN_FAILED_EXCLUSIVE_ACCESS
+  // This enum is used for the Gamepad.UsbDeviceOpenMacResult histogram.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(OpenDeviceResult)
+  enum class OpenDeviceResult {
+    kOpenSucceeded = 0,
+    kOpenFailed,
+    kOpenFailedExclusiveAccess,
+    kMaxValue = kOpenFailedExclusiveAccess
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/others/enums.xml:GamepadUsbDeviceOpenMacResult)
 
   struct Data {
     bool buttons[15];
@@ -157,7 +164,10 @@ class XboxControllerMac final : public AbstractHapticGamepad {
   // Send an Xbox One rumble packet to the device, where |strong_magnitude| and
   // |weak_magnitude| are values in the range [0,255] that represent the
   // vibration intensity for the strong and weak rumble motors.
-  void WriteXboxOneRumble(uint8_t strong_magnitude, uint8_t weak_magnitude);
+  void WriteXboxOneRumble(uint8_t strong_magnitude,
+                          uint8_t weak_magnitude,
+                          uint8_t left_trigger,
+                          uint8_t right_trigger);
 
   // Send an Xbox One packet to the device acknowledging that the Xbox button
   // was pressed or released. |sequence_number| must match the value in the
@@ -183,8 +193,7 @@ class XboxControllerMac final : public AbstractHapticGamepad {
   // aren't correctly framed. The 360 controller frames its packets with a 2
   // byte header (type, total length) so we can reframe the packet data
   // ourselves.
-  uint16_t read_buffer_size_ = 0;
-  std::unique_ptr<uint8_t[]> read_buffer_;
+  base::HeapArray<uint8_t> read_buffer_;
 
   // The pattern that the LEDs on the device are currently displaying, or
   // LED_NUM_PATTERNS if unknown.

@@ -1,6 +1,7 @@
 // Copyright 2021 The Chromium Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
+/* eslint-disable rulesdir/no-imperative-dom-api */
 
 /*
  * Copyright (C) 2007, 2008 Apple Inc.  All rights reserved.
@@ -32,6 +33,8 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+import '../../ui/legacy/legacy.js';
+
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
 import * as i18n from '../../core/i18n/i18n.js';
@@ -47,7 +50,8 @@ import * as TextUtils from '../../models/text_utils/text_utils.js';
 import * as NetworkForward from '../../panels/network/forward/forward.js';
 import * as Sources from '../../panels/sources/sources.js';
 import * as Adorners from '../../ui/components/adorners/adorners.js';
-import * as Coordinator from '../../ui/components/render_coordinator/render_coordinator.js';
+import * as Buttons from '../../ui/components/buttons/buttons.js';
+import * as RenderCoordinator from '../../ui/components/render_coordinator/render_coordinator.js';
 import * as DataGrid from '../../ui/legacy/components/data_grid/data_grid.js';
 import * as PerfUI from '../../ui/legacy/components/perf_ui/perf_ui.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
@@ -82,10 +86,6 @@ const UIStrings = {
    */
   invertsFilter: 'Inverts the search filter',
   /**
-   *@description Text for everything
-   */
-  allStrings: 'All',
-  /**
    *@description Text in Network Log View of the Network panel
    */
   hideDataUrls: 'Hide data URLs',
@@ -105,26 +105,6 @@ const UIStrings = {
    *@description Aria accessible name in Network Log View of the Network panel
    */
   requestTypesToInclude: 'Request types to include',
-  /**
-   * @description Tooltip for the `Request types` dropdown in the Network Panel
-   */
-  requestTypesTooltip: 'Filter requests by type',
-  /**
-   * @description Label for the dropdown in the Network Panel
-   */
-  requestTypes: 'Request types',
-  /**
-   * @description Dynamic label for the `Request types` dropdown in the Network panel
-   * @example {Doc} PH1
-   * @example {CSS} PH2
-   */
-  twoTypesSelected: '{PH1}, {PH2}',
-  /**
-   * @description: Dynamic label for the `Request types` dropdown in the Network panel
-   * @example {Doc} PH1
-   * @example {CSS} PH2
-   */
-  overTwoTypesSelected: '{PH1}, {PH2}...',
   /**
    *@description Label for a checkbox in the Network panel. When checked, only requests with
    *             blocked response cookies are shown.
@@ -153,29 +133,52 @@ const UIStrings = {
    */
   onlyShowThirdPartyRequests: 'Show only requests with origin different from page origin',
   /**
+   *@description Label for a filter in the Network panel
+   */
+  ippRequests: 'IP Protected requests',
+  /**
+   *@description Tooltip for a filter in the Network panel
+   */
+  onlyShowIPProtectedRequests: '(Incognito Only) Show only requests sent to IP Protection proxies',
+  /**
    *@description Text that appears when user drag and drop something (for example, a file) in Network Log View of the Network panel
    */
   dropHarFilesHere: 'Drop HAR files here',
   /**
-   *@description Recording text text content in Network Log View of the Network panel
+   *@description Recording text content in Network Log View of the Network panel
    */
-  recordingNetworkActivity: 'Recording network activity…',
+  recordingNetworkActivity: 'Currently recording network activity',
   /**
-   *@description Text in Network Log View of the Network panel
-   *@example {Ctrl + R} PH1
+   *@description Shown in the Network Log View of the Network panel when the user has not yet
+   *             recorded any network activity. This is an instruction to the user to reload the page in order to
+   *             show network activity in the current UI.
+   *@example {Reload page} PH1
+   *@example {Ctrl + R} PH2
    */
-  performARequestOrHitSToRecordThe: 'Perform a request or hit {PH1} to record the reload.',
+  performARequestOrHitSToRecordThe:
+      'Perform a request or reload the page by using the "{PH1}" button or by pressing {PH2}.',
   /**
    *@description Shown in the Network Log View of the Network panel when the user has not yet
    * recorded any network activity. This is an instruction to the user to start recording in order to
    * show network activity in the current UI.
-   *@example {Ctrl + E} PH1
+   * @example {Start recording} PH1
+   * @example {Ctrl + E} PH2
    */
-  recordToDisplayNetworkActivity: 'Record network log ({PH1}) to display network activity.',
+  recordToDisplayNetworkActivity:
+      'Record network log to display network activity by using the "{PH1}" button or by pressing {PH2}.',
   /**
-   *@description Text that is usually a hyperlink to more documentation
+   *@description Label of a button in the Network Log View of the Network panel.
    */
-  learnMore: 'Learn more',
+  reloadPage: 'Reload page',
+  /**
+   *@description Label of a button in the Network Log View of the Network panel.
+   */
+  startRecording: 'Start recording',
+  /**
+   *@description Shown in the Network Log View of the Network panel when the user has not yet
+   *             recorded any network activity.
+   */
+  noNetworkActivityRecorded: 'No network activity recorded',
   /**
    *@description Text to announce to screen readers that network data is available.
    */
@@ -314,33 +317,71 @@ const UIStrings = {
    */
   copyAllURLs: 'Copy all URLs',
   /**
+   *@description A context menu command in the Network panel, for copying the URLs of all requestes
+   * (after applying the Network filter) to the clipboard.
+   */
+  copyAllListedURLs: 'Copy all listed URLs',
+  /**
    *@description Text in Network Log View of the Network panel. An action that copies a command to
-   *the clipboard. It will copy the command in the format compatible with a PowerShell script.
+   *the clipboard. It will copy the command in the format compatible with a PowerShell script to
+   *represent all network requests.
    */
   copyAllAsPowershell: 'Copy all as `PowerShell`',
   /**
    *@description Text in Network Log View of the Network panel. An action that copies a command to
+   *the clipboard. It will copy the command in the format compatible with a PowerShell script to
+   *represent all network requests (after applying the Network filter).
+   */
+  copyAllListedAsPowershell: 'Copy all listed as `PowerShell`',
+  /**
+   *@description Text in Network Log View of the Network panel. An action that copies a command to
    *the clipboard. It will copy the command in the format compatible with a 'fetch' command (fetch
-   *should not be translated).
+   *should not be translated) to represent all network requests.
    */
   copyAllAsFetch: 'Copy all as `fetch`',
   /**
    *@description Text in Network Log View of the Network panel. An action that copies a command to
+   *the clipboard. It will copy the command in the format compatible with a 'fetch' command (fetch
+   *should not be translated) to represent all network requests (after applying the Network filter).
+   */
+  copyAllListedAsFetch: 'Copy all listed as `fetch`',
+  /**
+   *@description Text in Network Log View of the Network panel. An action that copies a command to
    *the clipboard. It will copy the command in the format compatible with a Node.js 'fetch' command
-   *(fetch and Node.js should not be translated).
+   *(fetch and Node.js should not be translated) to represent all network requests.
    */
   copyAllAsNodejsFetch: 'Copy all as `fetch` (`Node.js`)',
   /**
    *@description Text in Network Log View of the Network panel. An action that copies a command to
+   *the clipboard. It will copy the command in the format compatible with a Node.js 'fetch' command
+   *(fetch and Node.js should not be translated) to represent all network requests (after applying
+   *the Network filter).
+   */
+  copyAllListedAsNodejsFetch: 'Copy all listed as `fetch` (`Node.js`)',
+  /**
+   *@description Text in Network Log View of the Network panel. An action that copies a command to
    *the clipboard. It will copy the command in the format compatible with cURL (a program, not
-   *translatable).
+   *translatable) to represent all network requests.
    */
   copyAllAsCurlCmd: 'Copy all as `cURL` (`cmd`)',
   /**
    *@description Text in Network Log View of the Network panel. An action that copies a command to
-   *the clipboard. It will copy the command in the format compatible with a Bash script.
+   *the clipboard. It will copy the command in the format compatible with cURL (a program, not
+   *translatable) to represent all network requests (after applying the Network filter).
+   */
+  copyAllListedAsCurlCmd: 'Copy all listed as `cURL` (`cmd`)',
+  /**
+   *@description Text in Network Log View of the Network panel. An action that copies a command to
+   *the clipboard. It will copy the command in the format compatible with a Bash script to represent
+   *all network requests.
    */
   copyAllAsCurlBash: 'Copy all as `cURL` (`bash`)',
+  /**
+   *@description Text in Network Log View of the Network panel. An action that copies a command to
+   *the clipboard. It will copy the command in the format compatible with a Bash script to represent
+   *all network requests (after applying the Network filter).
+   */
+  copyAllListedAsCurlBash: 'Copy all listed as `cURL` (`bash`)',
   /**
    *@description Text in Network Log View of the Network panel. An action that copies a command to
    *the clipboard. It will copy the command in the format compatible with cURL (a program, not
@@ -350,19 +391,43 @@ const UIStrings = {
   /**
    *@description Text in Network Log View of the Network panel. An action that copies a command to
    *the clipboard. It will copy the command in the format compatible with cURL (a program, not
-   *translatable).
+   *translatable) to represent all network requests.
    */
   copyAllAsCurl: 'Copy all as `cURL`',
   /**
-   * @description Text in Network Log View of the Network panel. An action that copies data to the
-   * clipboard. It will copy the data in the HAR (not translatable) format. 'all' refers to every
-   * network request that is currently shown.
+   *@description Text in Network Log View of the Network panel. An action that copies a command to
+   *the clipboard. It will copy the command in the format compatible with cURL (a program, not
+   *translatable) to represent all network requests (after applying the Network filter).
    */
-  copyAllAsHar: 'Copy all as `HAR`',
+  copyAllListedAsCurl: 'Copy all listed as `cURL`',
   /**
-   *@description A context menu item in the Network Log View of the Network panel
+   * @description Text in Network Log View of the Network panel. An action that copies data to the
+   * clipboard. It will copy the data in the HAR (not translatable) format and scrub all potentially
+   * sensitive data from the network requests. 'all' refers to every network request that is currently
+   * shown.
    */
-  saveAllAsHarWithContent: 'Save all as `HAR` with content',
+  copyAllAsHarSanitized: 'Copy all as `HAR` (sanitized)',
+  /**
+   * @description Text in Network Log View of the Network panel. An action that copies data to the
+   * clipboard. It will copy the data in the HAR (not translatable) format and include potentially
+   * sensitive data from the network requests. 'all' refers to every network request that is currently
+   * shown.
+   */
+  copyAllAsHarWithSensitiveData: 'Copy all as `HAR` (with sensitive data)',
+  /**
+   * @description Text in Network Log View of the Network panel. An action that copies data to the
+   * clipboard. It will copy the data in the HAR (not translatable) format and scrub all potentially
+   * sensitive data from the network requests. 'all' refers to every network request that is currently
+   * shown (after applying the Network filter).
+   */
+  copyAllListedAsHarSanitized: 'Copy all listed as `HAR` (sanitized)',
+  /**
+   * @description Text in Network Log View of the Network panel. An action that copies data to the
+   * clipboard. It will copy the data in the HAR (not translatable) format and include potentially
+   * sensitive data from the network requests. 'all' refers to every network request that is currently
+   * shown (after applying the Network filter).
+   */
+  copyAllListedAsHarWithSensitiveData: 'Copy all listed as `HAR` (with sensitive data)',
   /**
    *@description A context menu item in the Network Log View of the Network panel
    */
@@ -410,20 +475,33 @@ const UIStrings = {
    */
   moreFilters: 'More filters',
   /**
-   * @description Text for the Request types dropdown button tooltip
-   * @example {Media, Images} PH1
+   *@description Text of a context menu item to redirect to the AI assistance panel and to start a chat.
    */
-  showOnly: 'Show only {PH1}',
-};
+  startAChat: 'Start a chat',
+  /**
+   *@description Context menu item in Network panel to explain the purpose of a request via AI.
+   */
+  explainPurpose: 'Explain purpose',
+  /**
+   *@description Context menu item in Network panel to explain why a request is slow via AI.
+   */
+  explainSlowness: 'Explain slowness',
+  /**
+   *@description Context menu item in Network panel to explain why a request is failing via AI.
+   */
+  explainFailures: 'Explain failures',
+  /**
+   *@description Context menu item in Network panel to assess security headers of a request via AI.
+   */
+  assessSecurityHeaders: 'Assess security headers',
+} as const;
 const str_ = i18n.i18n.registerUIStrings('panels/network/NetworkLogView.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
 
 const enum FetchStyle {
-  Browser = 0,
-  NodeJs = 1,
+  BROWSER = 0,
+  NODE_JS = 1,
 }
-
-const coordinator = Coordinator.RenderCoordinator.RenderCoordinator.instance();
 
 export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, typeof UI.Widget.VBox>(UI.Widget.VBox)
     implements SDK.TargetManager.SDKModelObserver<SDK.NetworkManager.NetworkManager>, NetworkLogViewInterface {
@@ -433,8 +511,9 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   private readonly networkShowBlockedCookiesOnlySetting: Common.Settings.Setting<boolean>;
   private readonly networkOnlyBlockedRequestsSetting: Common.Settings.Setting<boolean>;
   private readonly networkOnlyThirdPartySetting: Common.Settings.Setting<boolean>;
-  private readonly networkResourceTypeFiltersSetting: Common.Settings.Setting<{[key: string]: boolean}>;
-  private rawRowHeight: number;
+  private readonly networkResourceTypeFiltersSetting: Common.Settings.Setting<Record<string, boolean>>;
+  private readonly networkShowOptionsToGenerateHarWithSensitiveData: Common.Settings.Setting<boolean>;
+  private readonly networkOnlyIPProtectedRequestsSetting: Common.Settings.Setting<boolean>;
   private readonly progressBarContainer: Element;
   private readonly networkLogLargeRowsSetting: Common.Settings.Setting<boolean>;
   private rowHeightInternal: number;
@@ -448,7 +527,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   private filters: Filter[];
   private timeFilter: Filter|null;
   private hoveredNodeInternal: NetworkNode|null;
-  private recordingHint: Element|null;
+  private recordingHint: UI.EmptyWidget.EmptyWidget|null;
   private highlightedNode: NetworkRequestNode|null;
   private readonly linkifierInternal: Components.Linkifier.Linkifier;
   private recording: boolean;
@@ -458,52 +537,52 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   private activeGroupLookup: GroupLookupInterface|null;
   private readonly textFilterUI: UI.FilterBar.TextFilterUI;
   private readonly invertFilterUI: UI.FilterBar.CheckboxFilterUI;
-  private readonly dataURLFilterUI: UI.FilterBar.CheckboxFilterUI|undefined;
   private readonly moreFiltersDropDownUI: MoreFiltersDropDownUI|undefined;
-  private readonly onlyBlockedResponseCookiesFilterUI: UI.FilterBar.CheckboxFilterUI|undefined;
-  private readonly onlyBlockedRequestsUI: UI.FilterBar.CheckboxFilterUI|undefined;
-  private readonly onlyThirdPartyFilterUI: UI.FilterBar.CheckboxFilterUI|undefined;
-  private readonly hideChromeExtensionsUI: UI.FilterBar.CheckboxFilterUI|undefined;
-  private readonly resourceCategoryFilterUI: DropDownTypesUI|UI.FilterBar.NamedBitSetFilterUI;
+  private readonly resourceCategoryFilterUI: UI.FilterBar.NamedBitSetFilterUI;
   private readonly filterParser: TextUtils.TextUtils.FilterParser;
   private readonly suggestionBuilder: UI.FilterSuggestionBuilder.FilterSuggestionBuilder;
   private dataGrid: DataGrid.SortableDataGrid.SortableDataGrid<NetworkNode>;
   private readonly summaryToolbarInternal: UI.Toolbar.Toolbar;
   private readonly filterBar: UI.FilterBar.FilterBar;
   private readonly textFilterSetting: Common.Settings.Setting<string>;
+  private networkRequestToNode: WeakMap<SDK.NetworkRequest.NetworkRequest, NetworkRequestNode>;
 
   constructor(
       filterBar: UI.FilterBar.FilterBar, progressBarContainer: Element,
       networkLogLargeRowsSetting: Common.Settings.Setting<boolean>) {
     super();
+    this.registerRequiredCSS(networkLogViewStyles);
     this.setMinimumSize(50, 64);
 
     this.element.id = 'network-container';
     this.element.classList.add('no-node-selected');
 
-    this.networkInvertFilterSetting = Common.Settings.Settings.instance().createSetting('networkInvertFilter', false);
-    this.networkHideDataURLSetting = Common.Settings.Settings.instance().createSetting('networkHideDataURL', false);
-    this.networkHideChromeExtensions =
-        Common.Settings.Settings.instance().createSetting('networkHideChromeExtensions', false);
-    this.networkShowBlockedCookiesOnlySetting =
-        Common.Settings.Settings.instance().createSetting('networkShowBlockedCookiesOnlySetting', false);
-    this.networkOnlyBlockedRequestsSetting =
-        Common.Settings.Settings.instance().createSetting('networkOnlyBlockedRequests', false);
-    this.networkOnlyThirdPartySetting =
-        Common.Settings.Settings.instance().createSetting('networkOnlyThirdPartySetting', false);
-    this.networkResourceTypeFiltersSetting =
-        Common.Settings.Settings.instance().createSetting('networkResourceTypeFilters', {});
+    this.networkRequestToNode = new WeakMap();
 
-    this.rawRowHeight = 0;
+    this.networkInvertFilterSetting = Common.Settings.Settings.instance().createSetting('network-invert-filter', false);
+    this.networkHideDataURLSetting = Common.Settings.Settings.instance().createSetting('network-hide-data-url', false);
+    this.networkHideChromeExtensions =
+        Common.Settings.Settings.instance().createSetting('network-hide-chrome-extensions', false);
+    this.networkShowBlockedCookiesOnlySetting =
+        Common.Settings.Settings.instance().createSetting('network-show-blocked-cookies-only-setting', false);
+    this.networkOnlyBlockedRequestsSetting =
+        Common.Settings.Settings.instance().createSetting('network-only-blocked-requests', false);
+    this.networkOnlyThirdPartySetting =
+        Common.Settings.Settings.instance().createSetting('network-only-third-party-setting', false);
+    this.networkOnlyIPProtectedRequestsSetting =
+        Common.Settings.Settings.instance().createSetting('network-only-ip-protected-requests', false);
+    this.networkResourceTypeFiltersSetting =
+        Common.Settings.Settings.instance().createSetting('network-resource-type-filters', {});
+    this.networkShowOptionsToGenerateHarWithSensitiveData = Common.Settings.Settings.instance().createSetting(
+        'network.show-options-to-generate-har-with-sensitive-data', false);
+
     this.progressBarContainer = progressBarContainer;
     this.networkLogLargeRowsSetting = networkLogLargeRowsSetting;
     this.networkLogLargeRowsSetting.addChangeListener(updateRowHeight.bind(this), this);
 
     function updateRowHeight(this: NetworkLogView): void {
-      this.rawRowHeight = Boolean(this.networkLogLargeRowsSetting.get()) ? 41 : 21;
-      this.rowHeightInternal = this.computeRowHeight();
+      this.rowHeightInternal = Boolean(this.networkLogLargeRowsSetting.get()) ? 41 : 21;
     }
-    this.rawRowHeight = 0;
     this.rowHeightInternal = 0;
     updateRowHeight.call(this);
 
@@ -538,83 +617,35 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     this.activeGroupLookup = null;
 
     this.textFilterUI = new UI.FilterBar.TextFilterUI();
-    this.textFilterUI.addEventListener(UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged, this);
+    this.textFilterUI.addEventListener(UI.FilterBar.FilterUIEvents.FILTER_CHANGED, this.filterChanged, this);
     filterBar.addFilter(this.textFilterUI);
 
     this.invertFilterUI = new UI.FilterBar.CheckboxFilterUI(
-        'invert-filter', i18nString(UIStrings.invertFilter), true, this.networkInvertFilterSetting, 'invert-filter');
+        i18nString(UIStrings.invertFilter), true, this.networkInvertFilterSetting, 'invert-filter');
     this.invertFilterUI.addEventListener(
-        UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged.bind(this), this);
+        UI.FilterBar.FilterUIEvents.FILTER_CHANGED, this.filterChanged.bind(this), this);
     UI.Tooltip.Tooltip.install(this.invertFilterUI.element(), i18nString(UIStrings.invertsFilter));
     filterBar.addFilter(this.invertFilterUI);
     filterBar.addDivider();
 
     const filterItems =
-        Object.values(Common.ResourceType.resourceCategories)
-            .map(
-                category =>
-                    ({name: category.title(), label: (): string => category.shortTitle(), title: category.title()}));
+        Object.entries(Common.ResourceType.resourceCategories).map(([key, category]) => ({
+                                                                     name: category.name,
+                                                                     label: () => category.shortTitle(),
+                                                                     title: category.title(),
+                                                                     jslogContext:
+                                                                         Platform.StringUtilities.toKebabCase(key),
+                                                                   }));
+    this.moreFiltersDropDownUI = new MoreFiltersDropDownUI();
+    this.moreFiltersDropDownUI.addEventListener(UI.FilterBar.FilterUIEvents.FILTER_CHANGED, this.filterChanged, this);
+    filterBar.addFilter(this.moreFiltersDropDownUI);
 
-    if (Root.Runtime.experiments.isEnabled(Root.Runtime.ExperimentName.NETWORK_PANEL_FILTER_BAR_REDESIGN)) {
-      this.resourceCategoryFilterUI = new DropDownTypesUI(filterItems, this.networkResourceTypeFiltersSetting);
-      this.resourceCategoryFilterUI.addEventListener(
-          UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged, this);
-      UI.ARIAUtils.setLabel(this.resourceCategoryFilterUI.element(), i18nString(UIStrings.requestTypesToInclude));
-      this.resourceCategoryFilterUI.addEventListener(
-          UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged.bind(this), this);
-      filterBar.addFilter(this.resourceCategoryFilterUI);
-      filterBar.addDivider();
-
-      this.moreFiltersDropDownUI = new MoreFiltersDropDownUI();
-      this.moreFiltersDropDownUI.addEventListener(UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged, this);
-      filterBar.addFilter(this.moreFiltersDropDownUI);
-    } else {
-      this.dataURLFilterUI = new UI.FilterBar.CheckboxFilterUI(
-          'hide-data-url', i18nString(UIStrings.hideDataUrls), true, this.networkHideDataURLSetting);
-      this.dataURLFilterUI.addEventListener(
-          UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged.bind(this), this);
-      UI.Tooltip.Tooltip.install(this.dataURLFilterUI.element(), i18nString(UIStrings.hidesDataAndBlobUrls));
-      filterBar.addFilter(this.dataURLFilterUI);
-
-      this.hideChromeExtensionsUI = new UI.FilterBar.CheckboxFilterUI(
-          'chrome-extension', i18nString(UIStrings.chromeExtensions), true, this.networkHideChromeExtensions);
-      this.hideChromeExtensionsUI.addEventListener(
-          UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged.bind(this), this);
-      UI.Tooltip.Tooltip.install(this.hideChromeExtensionsUI.element(), i18nString(UIStrings.hideChromeExtension));
-      filterBar.addFilter(this.hideChromeExtensionsUI);
-
-      this.resourceCategoryFilterUI =
-          new UI.FilterBar.NamedBitSetFilterUI(filterItems, this.networkResourceTypeFiltersSetting);
-      UI.ARIAUtils.setLabel(this.resourceCategoryFilterUI.element(), i18nString(UIStrings.requestTypesToInclude));
-      this.resourceCategoryFilterUI.addEventListener(
-          UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged.bind(this), this);
-      filterBar.addFilter(this.resourceCategoryFilterUI);
-
-      this.onlyBlockedResponseCookiesFilterUI = new UI.FilterBar.CheckboxFilterUI(
-          'only-show-blocked-cookies', i18nString(UIStrings.hasBlockedCookies), true,
-          this.networkShowBlockedCookiesOnlySetting);
-      this.onlyBlockedResponseCookiesFilterUI.addEventListener(
-          UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged.bind(this), this);
-      UI.Tooltip.Tooltip.install(
-          this.onlyBlockedResponseCookiesFilterUI.element(), i18nString(UIStrings.onlyShowRequestsWithBlockedCookies));
-      filterBar.addFilter(this.onlyBlockedResponseCookiesFilterUI);
-
-      this.onlyBlockedRequestsUI = new UI.FilterBar.CheckboxFilterUI(
-          'only-show-blocked-requests', i18nString(UIStrings.blockedRequests), true,
-          this.networkOnlyBlockedRequestsSetting);
-      this.onlyBlockedRequestsUI.addEventListener(
-          UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged.bind(this), this);
-      UI.Tooltip.Tooltip.install(this.onlyBlockedRequestsUI.element(), i18nString(UIStrings.onlyShowBlockedRequests));
-      filterBar.addFilter(this.onlyBlockedRequestsUI);
-
-      this.onlyThirdPartyFilterUI = new UI.FilterBar.CheckboxFilterUI(
-          'only-show-third-party', i18nString(UIStrings.thirdParty), true, this.networkOnlyThirdPartySetting);
-      this.onlyThirdPartyFilterUI.addEventListener(
-          UI.FilterBar.FilterUIEvents.FilterChanged, this.filterChanged.bind(this), this);
-      UI.Tooltip.Tooltip.install(
-          this.onlyThirdPartyFilterUI.element(), i18nString(UIStrings.onlyShowThirdPartyRequests));
-      filterBar.addFilter(this.onlyThirdPartyFilterUI);
-    }
+    this.resourceCategoryFilterUI =
+        new UI.FilterBar.NamedBitSetFilterUI(filterItems, this.networkResourceTypeFiltersSetting);
+    UI.ARIAUtils.setLabel(this.resourceCategoryFilterUI.element(), i18nString(UIStrings.requestTypesToInclude));
+    this.resourceCategoryFilterUI.addEventListener(
+        UI.FilterBar.FilterUIEvents.FILTER_CHANGED, this.filterChanged.bind(this), this);
+    filterBar.addFilter(this.resourceCategoryFilterUI);
 
     this.filterParser = new TextUtils.TextUtils.FilterParser(searchKeys);
     this.suggestionBuilder =
@@ -625,16 +656,16 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     this.setupDataGrid();
     this.columnsInternal.sortByCurrentColumn();
     filterBar.filterButton().addEventListener(
-        UI.Toolbar.ToolbarButton.Events.Click, this.dataGrid.scheduleUpdate.bind(this.dataGrid, true /* isFromUser */));
+        UI.Toolbar.ToolbarButton.Events.CLICK, this.dataGrid.scheduleUpdate.bind(this.dataGrid, true /* isFromUser */));
 
-    this.summaryToolbarInternal = new UI.Toolbar.Toolbar('network-summary-bar', this.element);
-    this.summaryToolbarInternal.element.setAttribute('role', 'status');
+    this.summaryToolbarInternal = this.element.createChild('devtools-toolbar', 'network-summary-bar');
+    this.summaryToolbarInternal.setAttribute('role', 'status');
 
     new UI.DropTarget.DropTarget(
         this.element, [UI.DropTarget.Type.File], i18nString(UIStrings.dropHarFilesHere), this.handleDrop.bind(this));
 
     Common.Settings.Settings.instance()
-        .moduleSetting('networkColorCodeResourceTypes')
+        .moduleSetting('network-color-code-resource-types')
         .addChangeListener(this.invalidateAllItems.bind(this, false), this);
 
     SDK.TargetManager.TargetManager.instance().observeModels(SDK.NetworkManager.NetworkManager, this, {scoped: true});
@@ -653,14 +684,10 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
     this.filterBar = filterBar;
 
-    this.textFilterSetting = Common.Settings.Settings.instance().createSetting('networkTextFilter', '');
+    this.textFilterSetting = Common.Settings.Settings.instance().createSetting('network-text-filter', '');
     if (this.textFilterSetting.get()) {
       this.textFilterUI.setValue(this.textFilterSetting.get());
     }
-  }
-
-  getMoreFiltersDropdown(): MoreFiltersDropDownUI|undefined {
-    return this.moreFiltersDropDownUI;
   }
 
   private updateGroupByFrame(): void {
@@ -671,8 +698,8 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   private static sortSearchValues(key: string, values: string[]): void {
     if (key === NetworkForward.UIFilter.FilterType.Priority) {
       values.sort((a, b) => {
-        const aPriority = (PerfUI.NetworkPriorities.uiLabelToNetworkPriority(a) as Protocol.Network.ResourcePriority);
-        const bPriority = (PerfUI.NetworkPriorities.uiLabelToNetworkPriority(b) as Protocol.Network.ResourcePriority);
+        const aPriority = PerfUI.NetworkPriorities.uiLabelToNetworkPriority(a);
+        const bPriority = PerfUI.NetworkPriorities.uiLabelToNetworkPriority(b);
         return PerfUI.NetworkPriorities.networkPriorityWeight(aPriority) -
             PerfUI.NetworkPriorities.networkPriorityWeight(bPriority);
       });
@@ -732,6 +759,10 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     return request.responseHeaderValue(value) !== undefined;
   }
 
+  private static requestRequestHeaderFilter(headerName: string, request: SDK.NetworkRequest.NetworkRequest): boolean {
+    return request.requestHeaders().some(header => header.name.toLowerCase() === headerName.toLowerCase());
+  }
+
   private static requestResponseHeaderSetCookieFilter(value: string, request: SDK.NetworkRequest.NetworkRequest):
       boolean {
     // Multiple Set-Cookie headers in the request are concatenated via space. Only
@@ -753,16 +784,16 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
   private static requestMixedContentFilter(
       value: NetworkForward.UIFilter.MixedContentFilterValues, request: SDK.NetworkRequest.NetworkRequest): boolean {
-    if (value === NetworkForward.UIFilter.MixedContentFilterValues.Displayed) {
+    if (value === NetworkForward.UIFilter.MixedContentFilterValues.DISPLAYED) {
       return request.mixedContentType === Protocol.Security.MixedContentType.OptionallyBlockable;
     }
-    if (value === NetworkForward.UIFilter.MixedContentFilterValues.Blocked) {
+    if (value === NetworkForward.UIFilter.MixedContentFilterValues.BLOCKED) {
       return request.mixedContentType === Protocol.Security.MixedContentType.Blockable && request.wasBlocked();
     }
-    if (value === NetworkForward.UIFilter.MixedContentFilterValues.BlockOverridden) {
+    if (value === NetworkForward.UIFilter.MixedContentFilterValues.BLOCK_OVERRIDDEN) {
       return request.mixedContentType === Protocol.Security.MixedContentType.Blockable && !request.wasBlocked();
     }
-    if (value === NetworkForward.UIFilter.MixedContentFilterValues.All) {
+    if (value === NetworkForward.UIFilter.MixedContentFilterValues.ALL) {
       return request.mixedContentType !== Protocol.Security.MixedContentType.None;
     }
 
@@ -866,9 +897,9 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   }
 
   private static async copyResponse(request: SDK.NetworkRequest.NetworkRequest): Promise<void> {
-    const contentData = await request.contentData();
+    const contentData = await request.requestContentData();
     let content: string;
-    if (SDK.ContentData.ContentData.isError(contentData)) {
+    if (TextUtils.ContentData.ContentData.isError(contentData)) {
       content = '';
     } else if (!contentData.isTextContent) {
       content = contentData.asDataUrl() ?? '';
@@ -924,12 +955,8 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     this.invalidateAllItems();
   }
 
-  private computeRowHeight(): number {
-    return Math.round(this.rawRowHeight * window.devicePixelRatio) / window.devicePixelRatio;
-  }
-
   nodeForRequest(request: SDK.NetworkRequest.NetworkRequest): NetworkRequestNode|null {
-    return networkRequestToNode.get(request) || null;
+    return this.networkRequestToNode.get(request) || null;
   }
 
   headerHeight(): number {
@@ -979,7 +1006,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       resourceTreeModel.removeEventListener(
           SDK.ResourceTreeModel.Events.DOMContentLoaded, this.domContentLoadedEventFired, this);
     }
-    const preserveLog = Common.Settings.Settings.instance().moduleSetting('network_log.preserve-log').get();
+    const preserveLog = Common.Settings.Settings.instance().moduleSetting('network-log.preserve-log').get();
     if (!preserveLog) {
       this.reset();
     }
@@ -1006,13 +1033,13 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
   private resetSuggestionBuilder(): void {
     this.suggestionBuilder.clear();
-    this.suggestionBuilder.addItem(NetworkForward.UIFilter.FilterType.Is, NetworkForward.UIFilter.IsFilterType.Running);
+    this.suggestionBuilder.addItem(NetworkForward.UIFilter.FilterType.Is, NetworkForward.UIFilter.IsFilterType.RUNNING);
     this.suggestionBuilder.addItem(
-        NetworkForward.UIFilter.FilterType.Is, NetworkForward.UIFilter.IsFilterType.FromCache);
+        NetworkForward.UIFilter.FilterType.Is, NetworkForward.UIFilter.IsFilterType.FROM_CACHE);
     this.suggestionBuilder.addItem(
-        NetworkForward.UIFilter.FilterType.Is, NetworkForward.UIFilter.IsFilterType.ServiceWorkerIntercepted);
+        NetworkForward.UIFilter.FilterType.Is, NetworkForward.UIFilter.IsFilterType.SERVICE_WORKER_INTERCEPTED);
     this.suggestionBuilder.addItem(
-        NetworkForward.UIFilter.FilterType.Is, NetworkForward.UIFilter.IsFilterType.ServiceWorkerInitiated);
+        NetworkForward.UIFilter.FilterType.Is, NetworkForward.UIFilter.IsFilterType.SERVICE_WORKER_INITIATED);
     this.suggestionBuilder.addItem(NetworkForward.UIFilter.FilterType.LargerThan, '100');
     this.suggestionBuilder.addItem(NetworkForward.UIFilter.FilterType.LargerThan, '10k');
     this.suggestionBuilder.addItem(NetworkForward.UIFilter.FilterType.LargerThan, '1M');
@@ -1030,6 +1057,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     this.textFilterSetting.set(this.textFilterUI.value());
     this.moreFiltersDropDownUI?.updateActiveFiltersCount();
     this.moreFiltersDropDownUI?.updateTooltip();
+    this.columnsInternal.filterChanged();
   }
 
   async resetFilter(): Promise<void> {
@@ -1038,52 +1066,51 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
   private showRecordingHint(): void {
     this.hideRecordingHint();
-    this.recordingHint = this.element.createChild('div', 'network-status-pane fill');
-    const hintText = this.recordingHint.createChild('div', 'recording-hint');
 
-    if (this.recording) {
-      let reloadShortcutNode: Element|null = null;
-      const reloadShortcut =
-          UI.ShortcutRegistry.ShortcutRegistry.instance().shortcutsForAction('inspector-main.reload')[0];
-      if (reloadShortcut) {
-        reloadShortcutNode = this.recordingHint.createChild('b');
-        reloadShortcutNode.textContent = reloadShortcut.title();
-      }
+    const actionRegistry = UI.ActionRegistry.ActionRegistry.instance();
+    const actionName = this.recording ? 'inspector-main.reload' : 'network.toggle-recording';
+    const action = actionRegistry.hasAction(actionName) ? actionRegistry.getAction(actionName) : null;
+    const shortcutTitle = UI.ShortcutRegistry.ShortcutRegistry.instance().shortcutTitleForAction(actionName) ?? '';
 
-      const recordingText = hintText.createChild('span');
-      recordingText.textContent = i18nString(UIStrings.recordingNetworkActivity);
-      if (reloadShortcutNode) {
-        hintText.createChild('br');
-        hintText.appendChild(i18n.i18n.getFormatLocalizedString(
-            str_, UIStrings.performARequestOrHitSToRecordThe, {PH1: reloadShortcutNode}));
-      }
-    } else {
-      const recordNode = hintText.createChild('b');
-      recordNode.textContent =
-          UI.ShortcutRegistry.ShortcutRegistry.instance().shortcutTitleForAction('network.toggle-recording') || '';
-      hintText.appendChild(
-          i18n.i18n.getFormatLocalizedString(str_, UIStrings.recordToDisplayNetworkActivity, {PH1: recordNode}));
+    const header = this.recording ? i18nString(UIStrings.recordingNetworkActivity) :
+                                    i18nString(UIStrings.noNetworkActivityRecorded);
+    const instruction =
+        this.recording ? UIStrings.performARequestOrHitSToRecordThe : UIStrings.recordToDisplayNetworkActivity;
+    const buttonText = this.recording ? i18nString(UIStrings.reloadPage) : i18nString(UIStrings.startRecording);
+    // eslint-disable-next-line rulesdir/l10n-i18nString-call-only-with-uistrings
+    const description = i18nString(instruction, {
+      PH1: buttonText,
+      PH2: shortcutTitle,
+    });
+
+    this.recordingHint = new UI.EmptyWidget.EmptyWidget(header, shortcutTitle ? description : '');
+    this.recordingHint.element.classList.add('network-status-pane');
+    this.recordingHint.link = 'https://developer.chrome.com/docs/devtools/network/' as Platform.DevToolsPath.UrlString;
+    if (shortcutTitle && action) {
+      const button = UI.UIUtils.createTextButton(buttonText, () => action.execute(), {
+        jslogContext: actionName,
+        variant: Buttons.Button.Variant.TONAL,
+      });
+      this.recordingHint.contentElement.appendChild(button);
     }
-    hintText.createChild('br');
-    hintText.appendChild(UI.XLink.XLink.create(
-        'https://developer.chrome.com/docs/devtools/network/?utm_source=devtools&utm_campaign=2019Q1',
-        i18nString(UIStrings.learnMore), undefined, undefined, 'learn-more'));
 
+    this.recordingHint.show(this.element);
     this.setHidden(true);
   }
 
   private hideRecordingHint(): void {
     this.setHidden(false);
     if (this.recordingHint) {
-      this.recordingHint.remove();
+      this.recordingHint.detach();
+      this.recordingHint = null;
     }
-    UI.ARIAUtils.alert(i18nString(UIStrings.networkDataAvailable));
-    this.recordingHint = null;
+    UI.ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.networkDataAvailable));
   }
 
   private setHidden(value: boolean): void {
     this.columnsInternal.setHidden(value);
-    UI.ARIAUtils.setHidden(this.summaryToolbarInternal.element, value);
+    this.dataGrid.setInert(value);
+    UI.ARIAUtils.setHidden(this.summaryToolbarInternal, value);
   }
 
   override elementsToRestoreScrollPositionsFor(): Element[] {
@@ -1105,16 +1132,16 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
         this.handleContextMenuForRequest(contextMenu, request);
       }
     });
-    this.dataGrid.setStickToBottom(true);
-    this.dataGrid.setName('networkLog');
-    this.dataGrid.setResizeMethod(DataGrid.DataGrid.ResizeMethod.Last);
+    this.dataGrid.setEnableAutoScrollToBottom(true);
+    this.dataGrid.setName('network-log');
+    this.dataGrid.setResizeMethod(DataGrid.DataGrid.ResizeMethod.LAST);
     this.dataGrid.element.classList.add('network-log-grid');
     this.dataGrid.element.addEventListener('mousedown', this.dataGridMouseDown.bind(this), true);
     this.dataGrid.element.addEventListener('mousemove', this.dataGridMouseMove.bind(this), true);
     this.dataGrid.element.addEventListener('mouseleave', () => this.setHoveredNode(null), true);
     this.dataGrid.element.addEventListener('keydown', event => {
       if (event.key === 'ArrowRight' && this.dataGrid.selectedNode) {
-        const initiatorLink = this.dataGrid.selectedNode.element().querySelector('span.devtools-link');
+        const initiatorLink = this.dataGrid.selectedNode.element().querySelector('button.devtools-link');
         if (initiatorLink) {
           (initiatorLink as HTMLElement).focus();
         }
@@ -1134,6 +1161,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
         if (SDK.NetworkManager.NetworkManager.canReplayRequest(request)) {
           SDK.NetworkManager.NetworkManager.replayRequest(request);
+          void VisualLogging.logKeyDown(this.dataGrid.selectedNode.element(), event, 'replay-xhr');
         }
       }
     });
@@ -1183,7 +1211,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
     let nodeCount = 0;
     for (const request of Logs.NetworkLog.NetworkLog.instance().requests()) {
-      const node = networkRequestToNode.get(request);
+      const node = this.networkRequestToNode.get(request);
       if (!node) {
         continue;
       }
@@ -1202,8 +1230,12 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       // inspected url.
       if (networkManager && request.url() === networkManager.target().inspectedURL() &&
           request.resourceType() === Common.ResourceType.resourceTypes.Document &&
-          networkManager.target().parentTarget()?.type() !== SDK.Target.Type.Frame) {
-        baseTime = request.startTime;
+          networkManager.target().parentTarget()?.type() !== SDK.Target.Type.FRAME) {
+        // If the primary main frame's document was fetched from the prefetch cache,
+        // we should use the issueTime (i.e. when the navigation request was about to start)
+        // instead of startTime, which is when the prefetch network request started
+        // (which is typically well before the navigation starts).
+        baseTime = request.fromPrefetchCache() ? request.issueTime() : request.startTime;
       }
       if (request.endTime > maxTime) {
         maxTime = request.endTime;
@@ -1228,26 +1260,26 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       this.summaryToolbarInternal.appendSeparator();
       appendChunk(
           i18nString(UIStrings.sSTransferred, {
-            PH1: Platform.NumberUtilities.bytesToString(selectedTransferSize),
-            PH2: Platform.NumberUtilities.bytesToString(transferSize),
+            PH1: i18n.ByteUtilities.formatBytesToKb(selectedTransferSize),
+            PH2: i18n.ByteUtilities.formatBytesToKb(transferSize),
           }),
           i18nString(UIStrings.sBSBTransferredOverNetwork, {PH1: selectedTransferSize, PH2: transferSize}));
       this.summaryToolbarInternal.appendSeparator();
       appendChunk(
           i18nString(UIStrings.sSResources, {
-            PH1: Platform.NumberUtilities.bytesToString(selectedResourceSize),
-            PH2: Platform.NumberUtilities.bytesToString(resourceSize),
+            PH1: i18n.ByteUtilities.formatBytesToKb(selectedResourceSize),
+            PH2: i18n.ByteUtilities.formatBytesToKb(resourceSize),
           }),
           i18nString(UIStrings.sBSBResourcesLoadedByThePage, {PH1: selectedResourceSize, PH2: resourceSize}));
     } else {
       appendChunk(i18nString(UIStrings.sRequests, {PH1: nodeCount}));
       this.summaryToolbarInternal.appendSeparator();
       appendChunk(
-          i18nString(UIStrings.sTransferred, {PH1: Platform.NumberUtilities.bytesToString(transferSize)}),
+          i18nString(UIStrings.sTransferred, {PH1: i18n.ByteUtilities.bytesToString(transferSize)}),
           i18nString(UIStrings.sBTransferredOverNetwork, {PH1: transferSize}));
       this.summaryToolbarInternal.appendSeparator();
       appendChunk(
-          i18nString(UIStrings.sResources, {PH1: Platform.NumberUtilities.bytesToString(resourceSize)}),
+          i18nString(UIStrings.sResources, {PH1: i18n.ByteUtilities.bytesToString(resourceSize)}),
           i18nString(UIStrings.sBResourcesLoadedByThePage, {PH1: resourceSize}));
     }
 
@@ -1278,7 +1310,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     this.needsRefresh = true;
 
     if (this.isShowing()) {
-      void coordinator.write('NetworkLogView.render', this.refresh.bind(this));
+      void RenderCoordinator.write('NetworkLogView.render', this.refresh.bind(this));
     }
   }
 
@@ -1363,17 +1395,13 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   }
 
   override wasShown(): void {
+    super.wasShown();
     this.refreshIfNeeded();
-    this.registerCSSFiles([networkLogViewStyles]);
     this.columnsInternal.wasShown();
   }
 
   override willHide(): void {
     this.columnsInternal.willHide();
-  }
-
-  override onResize(): void {
-    this.rowHeightInternal = this.computeRowHeight();
   }
 
   flatNodesList(): NetworkNode[] {
@@ -1447,9 +1475,9 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     // While creating nodes it may add more entries into staleRequests because redirect request nodes update the parent
     // node so we loop until we have no more stale requests.
     while (this.staleRequests.size) {
-      const request = this.staleRequests.values().next().value;
+      const request = this.staleRequests.values().next().value as SDK.NetworkRequest.NetworkRequest;
       this.staleRequests.delete(request);
-      let node = networkRequestToNode.get(request);
+      let node = this.networkRequestToNode.get(request);
       if (!node) {
         node = this.createNodeForRequest(request);
       }
@@ -1457,15 +1485,16 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     }
 
     for (const node of staleNodes) {
-      const isFilteredOut = !this.applyFilter(node);
-      if (isFilteredOut && node === this.hoveredNodeInternal) {
-        this.setHoveredNode(null);
-      }
-
-      if (!isFilteredOut) {
+      const request = node.request();
+      const isFilteredOut = !this.applyFilter(request);
+      if (isFilteredOut) {
+        if (node === this.hoveredNodeInternal) {
+          this.setHoveredNode(null);
+        }
+        node.selected = false;
+      } else {
         nodesToRefresh.push(node);
       }
-      const request = node.request();
       this.timeCalculatorInternal.updateBoundaries(request);
       this.durationCalculator.updateBoundaries(request);
       const newParent = this.parentNodeForInsert(node);
@@ -1548,34 +1577,28 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     this.mainRequestLoadTime = -1;
     this.mainRequestDOMContentLoadedTime = -1;
 
+    this.networkRequestToNode = new WeakMap();
+
     this.dataGrid.rootNode().removeChildren();
     this.updateSummaryBar();
-    this.dataGrid.setStickToBottom(true);
     this.scheduleRefresh();
   }
 
   // TODO(crbug.com/1477668)
   setTextFilterValue(filterString: string): void {
     this.textFilterUI.setValue(filterString);
-    if (Root.Runtime.experiments.isEnabled(Root.Runtime.ExperimentName.NETWORK_PANEL_FILTER_BAR_REDESIGN)) {
-      this.networkHideDataURLSetting.set(false);
-      this.networkShowBlockedCookiesOnlySetting.set(false);
-      this.networkOnlyBlockedRequestsSetting.set(false);
-      this.networkOnlyThirdPartySetting.set(false);
-      this.networkHideChromeExtensions.set(false);
-    } else {
-      this.dataURLFilterUI?.setChecked(false);
-      this.onlyBlockedResponseCookiesFilterUI?.setChecked(false);
-      this.onlyBlockedRequestsUI?.setChecked(false);
-      this.onlyThirdPartyFilterUI?.setChecked(false);
-      this.hideChromeExtensionsUI?.setChecked(false);
-    }
+    this.networkHideDataURLSetting.set(false);
+    this.networkShowBlockedCookiesOnlySetting.set(false);
+    this.networkOnlyBlockedRequestsSetting.set(false);
+    this.networkOnlyThirdPartySetting.set(false);
+    this.networkHideChromeExtensions.set(false);
+    this.networkOnlyIPProtectedRequestsSetting.set(false);
     this.resourceCategoryFilterUI.reset();
   }
 
   private createNodeForRequest(request: SDK.NetworkRequest.NetworkRequest): NetworkRequestNode {
     const node = new NetworkRequestNode(this, request);
-    networkRequestToNode.set(request, node);
+    this.networkRequestToNode.set(request, node);
     filteredNetworkRequests.add(node);
 
     for (let redirect = request.redirectSource(); redirect; redirect = redirect.redirectSource()) {
@@ -1602,7 +1625,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       void {
     const {request} = event.data;
     this.staleRequests.delete(request);
-    const node = networkRequestToNode.get(request);
+    const node = this.networkRequestToNode.get(request);
     if (node) {
       this.removeNodeAndMaybeAncestors(node);
     }
@@ -1627,17 +1650,17 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
     if (request.mixedContentType !== Protocol.Security.MixedContentType.None) {
       this.suggestionBuilder.addItem(
-          NetworkForward.UIFilter.FilterType.MixedContent, NetworkForward.UIFilter.MixedContentFilterValues.All);
+          NetworkForward.UIFilter.FilterType.MixedContent, NetworkForward.UIFilter.MixedContentFilterValues.ALL);
     }
 
     if (request.mixedContentType === Protocol.Security.MixedContentType.OptionallyBlockable) {
       this.suggestionBuilder.addItem(
-          NetworkForward.UIFilter.FilterType.MixedContent, NetworkForward.UIFilter.MixedContentFilterValues.Displayed);
+          NetworkForward.UIFilter.FilterType.MixedContent, NetworkForward.UIFilter.MixedContentFilterValues.DISPLAYED);
     }
 
     if (request.mixedContentType === Protocol.Security.MixedContentType.Blockable) {
-      const suggestion = request.wasBlocked() ? NetworkForward.UIFilter.MixedContentFilterValues.Blocked :
-                                                NetworkForward.UIFilter.MixedContentFilterValues.BlockOverridden;
+      const suggestion = request.wasBlocked() ? NetworkForward.UIFilter.MixedContentFilterValues.BLOCKED :
+                                                NetworkForward.UIFilter.MixedContentFilterValues.BLOCK_OVERRIDDEN;
       this.suggestionBuilder.addItem(NetworkForward.UIFilter.FilterType.MixedContent, suggestion);
     }
 
@@ -1647,6 +1670,10 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       if (responseHeader.name === 'Set-Cookie') {
         this.suggestionBuilder.addItem(NetworkForward.UIFilter.FilterType.ResponseHeaderValueSetCookie);
       }
+    }
+
+    for (const header of request.requestHeaders()) {
+      this.suggestionBuilder.addItem(NetworkForward.UIFilter.FilterType.HasRequestHeader, header.name);
     }
 
     for (const cookie of request.responseCookies) {
@@ -1677,26 +1704,69 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   handleContextMenuForRequest(contextMenu: UI.ContextMenu.ContextMenu, request: SDK.NetworkRequest.NetworkRequest):
       void {
     contextMenu.appendApplicableItems(request);
-    const copyMenu = contextMenu.clipboardSection().appendSubMenuItem(i18nString(UIStrings.copy));
+    const filtered = this.filterBar.hasActiveFilter();
+    const copyMenu = contextMenu.clipboardSection().appendSubMenuItem(i18nString(UIStrings.copy), false, 'copy');
     if (request) {
+      const openAiAssistanceId = 'drjones.network-panel-context';
+      if (UI.ActionRegistry.ActionRegistry.instance().hasAction(openAiAssistanceId)) {
+        function appendSubmenuPromptAction(
+            submenu: UI.ContextMenu.SubMenu, action: UI.ActionRegistration.Action,
+            label: Common.UIString.LocalizedString, prompt: string, jslogContext: string): void {
+          submenu.defaultSection().appendItem(
+              label, () => action.execute({prompt}), {disabled: !action.enabled(), jslogContext});
+        }
+
+        UI.Context.Context.instance().setFlavor(SDK.NetworkRequest.NetworkRequest, request);
+        if (Root.Runtime.hostConfig.devToolsAiSubmenuPrompts?.enabled) {
+          const action = UI.ActionRegistry.ActionRegistry.instance().getAction(openAiAssistanceId);
+          const submenu = contextMenu.footerSection().appendSubMenuItem(
+              action.title(), false, openAiAssistanceId,
+              Root.Runtime.hostConfig.devToolsAiAssistanceNetworkAgent?.featureName);
+          submenu.defaultSection().appendAction(openAiAssistanceId, i18nString(UIStrings.startAChat));
+          appendSubmenuPromptAction(
+              submenu, action, i18nString(UIStrings.explainPurpose), 'What is the purpose of this request?',
+              openAiAssistanceId + '.purpose');
+          appendSubmenuPromptAction(
+              submenu, action, i18nString(UIStrings.explainSlowness), 'Why is this request taking so long?',
+              openAiAssistanceId + '.slowness');
+          appendSubmenuPromptAction(
+              submenu, action, i18nString(UIStrings.explainFailures), 'Why is the request failing?',
+              openAiAssistanceId + '.failures');
+          appendSubmenuPromptAction(
+              submenu, action, i18nString(UIStrings.assessSecurityHeaders), 'Are there any security headers present?',
+              openAiAssistanceId + '.security');
+        } else if (Root.Runtime.hostConfig.devToolsAiDebugWithAi?.enabled) {
+          contextMenu.footerSection().appendAction(
+              openAiAssistanceId, undefined, false, undefined,
+              Root.Runtime.hostConfig.devToolsAiAssistanceNetworkAgent?.featureName);
+        } else {
+          contextMenu.footerSection().appendAction(openAiAssistanceId);
+        }
+      }
       copyMenu.defaultSection().appendItem(
           i18nString(UIStrings.copyURL),
           Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText.bind(
-              Host.InspectorFrontendHost.InspectorFrontendHostInstance, request.contentURL()));
-      copyMenu.footerSection().appendItem(i18nString(UIStrings.copyAllURLs), this.copyAllURLs.bind(this));
+              Host.InspectorFrontendHost.InspectorFrontendHostInstance, request.contentURL()),
+          {jslogContext: 'copy-url'});
+      copyMenu.footerSection().appendItem(
+          filtered ? i18nString(UIStrings.copyAllListedURLs) : i18nString(UIStrings.copyAllURLs),
+          this.copyAllURLs.bind(this), {jslogContext: 'copy-all-urls'});
       if (request.requestHeadersText()) {
         copyMenu.saveSection().appendItem(
-            i18nString(UIStrings.copyRequestHeaders), NetworkLogView.copyRequestHeaders.bind(null, request));
+            i18nString(UIStrings.copyRequestHeaders), NetworkLogView.copyRequestHeaders.bind(null, request),
+            {jslogContext: 'copy-request-headers'});
       }
 
       if (request.responseHeadersText) {
         copyMenu.saveSection().appendItem(
-            i18nString(UIStrings.copyResponseHeaders), NetworkLogView.copyResponseHeaders.bind(null, request));
+            i18nString(UIStrings.copyResponseHeaders), NetworkLogView.copyResponseHeaders.bind(null, request),
+            {jslogContext: 'copy-response-headers'});
       }
 
       if (request.finished) {
         copyMenu.saveSection().appendItem(
-            i18nString(UIStrings.copyResponse), NetworkLogView.copyResponse.bind(null, request));
+            i18nString(UIStrings.copyResponse), NetworkLogView.copyResponse.bind(null, request),
+            {jslogContext: 'copy-response'});
       }
 
       const initiator = request.initiator();
@@ -1711,7 +1781,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
           if (stackTraceText !== '') {
             copyMenu.saveSection().appendItem(i18nString(UIStrings.copyStacktrace), () => {
               Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(stackTraceText);
-            });
+            }, {jslogContext: 'copy-stacktrace'});
           }
         }
       }
@@ -1720,50 +1790,70 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       if (Host.Platform.isWin()) {
         copyMenu.defaultSection().appendItem(
             i18nString(UIStrings.copyAsCurlCmd), this.copyCurlCommand.bind(this, request, 'win'),
-            {disabled: disableIfBlob});
+            {disabled: disableIfBlob, jslogContext: 'copy-as-curl-cmd'});
         copyMenu.defaultSection().appendItem(
             i18nString(UIStrings.copyAsCurlBash), this.copyCurlCommand.bind(this, request, 'unix'),
-            {disabled: disableIfBlob});
+            {disabled: disableIfBlob, jslogContext: 'copy-as-curl-bash'});
       } else {
         copyMenu.defaultSection().appendItem(
             i18nString(UIStrings.copyAsCurl), this.copyCurlCommand.bind(this, request, 'unix'),
-            {disabled: disableIfBlob});
+            {disabled: disableIfBlob, jslogContext: 'copy-as-curl'});
       }
       copyMenu.defaultSection().appendItem(
           i18nString(UIStrings.copyAsPowershell), this.copyPowerShellCommand.bind(this, request),
-          {disabled: disableIfBlob});
+          {disabled: disableIfBlob, jslogContext: 'copy-as-powershell'});
       copyMenu.defaultSection().appendItem(
-          i18nString(UIStrings.copyAsFetch), this.copyFetchCall.bind(this, request, FetchStyle.Browser),
-          {disabled: disableIfBlob});
+          i18nString(UIStrings.copyAsFetch), this.copyFetchCall.bind(this, request, FetchStyle.BROWSER),
+          {disabled: disableIfBlob, jslogContext: 'copy-as-fetch'});
       copyMenu.defaultSection().appendItem(
-          i18nString(UIStrings.copyAsNodejsFetch), this.copyFetchCall.bind(this, request, FetchStyle.NodeJs),
-          {disabled: disableIfBlob});
+          i18nString(UIStrings.copyAsNodejsFetch), this.copyFetchCall.bind(this, request, FetchStyle.NODE_JS),
+          {disabled: disableIfBlob, jslogContext: 'copy-as-nodejs-fetch'});
 
       if (Host.Platform.isWin()) {
         copyMenu.footerSection().appendItem(
-            i18nString(UIStrings.copyAllAsCurlCmd), this.copyAllCurlCommand.bind(this, 'win'));
+            filtered ? i18nString(UIStrings.copyAllListedAsCurlCmd) : i18nString(UIStrings.copyAllAsCurlCmd),
+            this.copyAllCurlCommand.bind(this, 'win'), {jslogContext: 'copy-all-as-curl-cmd'});
         copyMenu.footerSection().appendItem(
-            i18nString(UIStrings.copyAllAsCurlBash), this.copyAllCurlCommand.bind(this, 'unix'));
+            filtered ? i18nString(UIStrings.copyAllListedAsCurlBash) : i18nString(UIStrings.copyAllAsCurlBash),
+            this.copyAllCurlCommand.bind(this, 'unix'), {jslogContext: 'copy-all-as-curl-bash'});
       } else {
         copyMenu.footerSection().appendItem(
-            i18nString(UIStrings.copyAllAsCurl), this.copyAllCurlCommand.bind(this, 'unix'));
+            filtered ? i18nString(UIStrings.copyAllListedAsCurl) : i18nString(UIStrings.copyAllAsCurl),
+            this.copyAllCurlCommand.bind(this, 'unix'), {jslogContext: 'copy-all-as-curl'});
       }
       copyMenu.footerSection().appendItem(
-          i18nString(UIStrings.copyAllAsPowershell), this.copyAllPowerShellCommand.bind(this));
+          filtered ? i18nString(UIStrings.copyAllListedAsPowershell) : i18nString(UIStrings.copyAllAsPowershell),
+          this.copyAllPowerShellCommand.bind(this), {jslogContext: 'copy-all-as-powershell'});
       copyMenu.footerSection().appendItem(
-          i18nString(UIStrings.copyAllAsFetch), this.copyAllFetchCall.bind(this, FetchStyle.Browser));
+          filtered ? i18nString(UIStrings.copyAllListedAsFetch) : i18nString(UIStrings.copyAllAsFetch),
+          this.copyAllFetchCall.bind(this, FetchStyle.BROWSER), {jslogContext: 'copy-all-as-fetch'});
       copyMenu.footerSection().appendItem(
-          i18nString(UIStrings.copyAllAsNodejsFetch), this.copyAllFetchCall.bind(this, FetchStyle.NodeJs));
+          filtered ? i18nString(UIStrings.copyAllListedAsNodejsFetch) : i18nString(UIStrings.copyAllAsNodejsFetch),
+          this.copyAllFetchCall.bind(this, FetchStyle.NODE_JS), {jslogContext: 'copy-all-as-nodejs-fetch'});
     }
-    copyMenu.footerSection().appendItem(i18nString(UIStrings.copyAllAsHar), this.copyAllAsHAR.bind(this));
+    copyMenu.footerSection().appendItem(
+        filtered ? i18nString(UIStrings.copyAllListedAsHarSanitized) : i18nString(UIStrings.copyAllAsHarSanitized),
+        this.copyAllAsHAR.bind(this, {sanitize: true}), {jslogContext: 'copy-all-as-har'});
+    if (this.networkShowOptionsToGenerateHarWithSensitiveData.get()) {
+      copyMenu.footerSection().appendItem(
+          filtered ? i18nString(UIStrings.copyAllListedAsHarWithSensitiveData) :
+                     i18nString(UIStrings.copyAllAsHarWithSensitiveData),
+          this.copyAllAsHAR.bind(this, {sanitize: false}), {jslogContext: 'copy-all-as-har-with-sensitive-data'});
+    }
 
-    contextMenu.saveSection().appendItem(i18nString(UIStrings.saveAllAsHarWithContent), this.exportAll.bind(this));
     contextMenu.overrideSection().appendItem(
-        i18nString(UIStrings.overrideHeaders), this.#handleCreateResponseHeaderOverrideClick.bind(this, request));
+        i18nString(UIStrings.overrideHeaders), this.#handleCreateResponseHeaderOverrideClick.bind(this, request), {
+          disabled:
+              Persistence.NetworkPersistenceManager.NetworkPersistenceManager.isForbiddenNetworkUrl(request.url()),
+          jslogContext: 'override-headers',
+        });
 
-    contextMenu.editSection().appendItem(i18nString(UIStrings.clearBrowserCache), this.clearBrowserCache.bind(this));
     contextMenu.editSection().appendItem(
-        i18nString(UIStrings.clearBrowserCookies), this.clearBrowserCookies.bind(this));
+        i18nString(UIStrings.clearBrowserCache), this.clearBrowserCache.bind(this),
+        {jslogContext: 'clear-browser-cache'});
+    contextMenu.editSection().appendItem(
+        i18nString(UIStrings.clearBrowserCookies), this.clearBrowserCookies.bind(this),
+        {jslogContext: 'clear-browser-cookies'});
 
     if (request) {
       const maxBlockedURLLength = 20;
@@ -1786,47 +1876,51 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       const urlWithoutScheme = request.parsedURL.urlWithoutScheme();
       if (urlWithoutScheme && !patterns.find(pattern => pattern.url === urlWithoutScheme)) {
         contextMenu.debugSection().appendItem(
-            i18nString(UIStrings.blockRequestUrl), addBlockedURL.bind(null, urlWithoutScheme));
+            i18nString(UIStrings.blockRequestUrl), addBlockedURL.bind(null, urlWithoutScheme),
+            {jslogContext: 'block-request-url'});
       } else if (urlWithoutScheme) {
         const croppedURL = Platform.StringUtilities.trimMiddle(urlWithoutScheme, maxBlockedURLLength);
         contextMenu.debugSection().appendItem(
-            i18nString(UIStrings.unblockS, {PH1: croppedURL}), removeBlockedURL.bind(null, urlWithoutScheme));
+            i18nString(UIStrings.unblockS, {PH1: croppedURL}), removeBlockedURL.bind(null, urlWithoutScheme),
+            {jslogContext: 'unblock'});
       }
 
       const domain = request.parsedURL.domain();
       if (domain && !patterns.find(pattern => pattern.url === domain)) {
         contextMenu.debugSection().appendItem(
-            i18nString(UIStrings.blockRequestDomain), addBlockedURL.bind(null, domain));
+            i18nString(UIStrings.blockRequestDomain), addBlockedURL.bind(null, domain),
+            {jslogContext: 'block-request-domain'});
       } else if (domain) {
         const croppedDomain = Platform.StringUtilities.trimMiddle(domain, maxBlockedURLLength);
         contextMenu.debugSection().appendItem(
-            i18nString(UIStrings.unblockS, {PH1: croppedDomain}), removeBlockedURL.bind(null, domain));
+            i18nString(UIStrings.unblockS, {PH1: croppedDomain}), removeBlockedURL.bind(null, domain),
+            {jslogContext: 'unblock'});
       }
 
       if (SDK.NetworkManager.NetworkManager.canReplayRequest(request)) {
         contextMenu.debugSection().appendItem(
-            i18nString(UIStrings.replayXhr), SDK.NetworkManager.NetworkManager.replayRequest.bind(null, request));
+            i18nString(UIStrings.replayXhr), SDK.NetworkManager.NetworkManager.replayRequest.bind(null, request),
+            {jslogContext: 'replay-xhr'});
       }
     }
   }
 
   private harRequests(): SDK.NetworkRequest.NetworkRequest[] {
-    return Logs.NetworkLog.NetworkLog.instance()
-        .requests()
-        .filter(NetworkLogView.getHTTPRequestsFilter)
-        .filter(request => {
-          return request.finished ||
-              (request.resourceType() === Common.ResourceType.resourceTypes.WebSocket && request.responseReceivedTime);
-        });
+    const requests = Logs.NetworkLog.NetworkLog.instance().requests().filter(request => this.applyFilter(request));
+    return requests.filter(NetworkLogView.getHTTPRequestsFilter).filter(request => {
+      return request.finished ||
+          (request.resourceType() === Common.ResourceType.resourceTypes.WebSocket && request.responseReceivedTime);
+    });
   }
 
-  private async copyAllAsHAR(): Promise<void> {
-    const harArchive = {log: await HAR.Log.Log.build(this.harRequests())};
+  private async copyAllAsHAR(options: HAR.Log.BuildOptions): Promise<void> {
+    const harArchive = {log: await HAR.Log.Log.build(this.harRequests(), options)};
     Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(JSON.stringify(harArchive, null, 2));
   }
 
   private copyAllURLs(): void {
-    const nonBlobRequests = this.filterOutBlobRequests(Logs.NetworkLog.NetworkLog.instance().requests());
+    const requests = Logs.NetworkLog.NetworkLog.instance().requests().filter(request => this.applyFilter(request));
+    const nonBlobRequests = this.filterOutBlobRequests(requests);
     const urls = nonBlobRequests.map(request => request.url());
     Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(urls.join('\n'));
   }
@@ -1837,7 +1931,8 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   }
 
   private async copyAllCurlCommand(platform: 'unix'|'win'): Promise<void> {
-    const commands = await this.generateAllCurlCommand(Logs.NetworkLog.NetworkLog.instance().requests(), platform);
+    const requests = Logs.NetworkLog.NetworkLog.instance().requests().filter(request => this.applyFilter(request));
+    const commands = await this.generateAllCurlCommand(requests, platform);
     Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(commands);
   }
 
@@ -1847,7 +1942,8 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   }
 
   private async copyAllFetchCall(style: FetchStyle): Promise<void> {
-    const commands = await this.generateAllFetchCall(Logs.NetworkLog.NetworkLog.instance().requests(), style);
+    const requests = Logs.NetworkLog.NetworkLog.instance().requests().filter(request => this.applyFilter(request));
+    const commands = await this.generateAllFetchCall(requests, style);
     Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(commands);
   }
 
@@ -1857,11 +1953,12 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   }
 
   private async copyAllPowerShellCommand(): Promise<void> {
-    const commands = await this.generateAllPowerShellCommand(Logs.NetworkLog.NetworkLog.instance().requests());
+    const requests = Logs.NetworkLog.NetworkLog.instance().requests().filter(request => this.applyFilter(request));
+    const commands = await this.generateAllPowerShellCommand(requests);
     Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(commands);
   }
 
-  async exportAll(): Promise<void> {
+  async exportAll(options: HAR.Log.BuildOptions): Promise<void> {
     const mainTarget = SDK.TargetManager.TargetManager.instance().scopeTarget();
     if (!mainTarget) {
       return;
@@ -1877,7 +1974,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
     const progressIndicator = new UI.ProgressIndicator.ProgressIndicator();
     this.progressBarContainer.appendChild(progressIndicator.element);
-    await HAR.Writer.Writer.write(stream, this.harRequests(), progressIndicator);
+    await HAR.Writer.Writer.write(stream, this.harRequests(), options, progressIndicator);
     progressIndicator.done();
     void stream.close();
   }
@@ -1885,15 +1982,15 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   async #handleCreateResponseHeaderOverrideClick(request: SDK.NetworkRequest.NetworkRequest): Promise<void> {
     const requestLocation =
         NetworkForward.UIRequestLocation.UIRequestLocation.responseHeaderMatch(request, {name: '', value: ''});
-    const networkPersistanceManager = Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance();
-    if (networkPersistanceManager.project()) {
-      Common.Settings.Settings.instance().moduleSetting('persistenceNetworkOverridesEnabled').set(true);
-      await networkPersistanceManager.getOrCreateHeadersUISourceCodeFromUrl(request.url());
+    const networkPersistenceManager = Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance();
+    if (networkPersistenceManager.project()) {
+      Common.Settings.Settings.instance().moduleSetting('persistence-network-overrides-enabled').set(true);
+      await networkPersistenceManager.getOrCreateHeadersUISourceCodeFromUrl(request.url());
       await Common.Revealer.reveal(requestLocation);
     } else {  // If folder for local overrides has not been provided yet
-      UI.InspectorView.InspectorView.instance().displaySelectOverrideFolderInfobar(async(): Promise<void> => {
+      UI.InspectorView.InspectorView.instance().displaySelectOverrideFolderInfobar(async () => {
         await Sources.SourcesNavigator.OverridesNavigatorView.instance().setupNewWorkspace();
-        await networkPersistanceManager.getOrCreateHeadersUISourceCodeFromUrl(request.url());
+        await networkPersistenceManager.getOrCreateHeadersUISourceCodeFromUrl(request.url());
         await Common.Revealer.reveal(requestLocation);
       });
     }
@@ -1911,35 +2008,25 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     }
   }
 
-  private removeAllHighlights(): void {
-    this.removeAllNodeHighlights();
-  }
-
-  private applyFilter(node: NetworkRequestNode): boolean {
-    const request = node.request();
+  private applyFilter(request: SDK.NetworkRequest.NetworkRequest): boolean {
     if (this.timeFilter && !this.timeFilter(request)) {
       return false;
     }
-    const categoryName = request.resourceType().category().title();
+    const categoryName = request.resourceType().category().name;
     if (!this.resourceCategoryFilterUI.accept(categoryName)) {
       return false;
     }
-    const [hideDataURL, blockedCookies, blockedRequests, thirdParty, hideExtensionURL] =
-        Root.Runtime.experiments.isEnabled(Root.Runtime.ExperimentName.NETWORK_PANEL_FILTER_BAR_REDESIGN) ?
-        [
-          this.networkHideDataURLSetting.get(),
-          this.networkShowBlockedCookiesOnlySetting.get(),
-          this.networkOnlyBlockedRequestsSetting.get(),
-          this.networkOnlyThirdPartySetting.get(),
-          this.networkHideChromeExtensions.get(),
-        ] :
-        [
-          this.dataURLFilterUI?.checked(),
-          this.onlyBlockedResponseCookiesFilterUI?.checked(),
-          this.onlyBlockedRequestsUI?.checked(),
-          this.onlyThirdPartyFilterUI?.checked(),
-          this.hideChromeExtensionsUI?.checked(),
-        ];
+    const [hideDataURL, blockedCookies, blockedRequests, thirdParty, hideExtensionURL, ippRequests] = [
+      this.networkHideDataURLSetting.get(),
+      this.networkShowBlockedCookiesOnlySetting.get(),
+      this.networkOnlyBlockedRequestsSetting.get(),
+      this.networkOnlyThirdPartySetting.get(),
+      this.networkHideChromeExtensions.get(),
+      // TODO(crbug.com/425645896): Remove this guard once IP Protection is fully launched.
+      Root.Runtime.hostConfig.devToolsIpProtectionInDevTools?.enabled ?
+          this.networkOnlyIPProtectedRequestsSetting.get() :
+          false,
+    ];
 
     if (hideDataURL && (request.parsedURL.isDataURL() || request.parsedURL.isBlobURL())) {
       return false;
@@ -1956,6 +2043,12 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     if (hideExtensionURL && request.scheme === 'chrome-extension') {
       return false;
     }
+    // TODO(crbug.com/425645896): Remove this guard once IP Protection is fully launched.
+    if (Root.Runtime.hostConfig.devToolsIpProtectionInDevTools?.enabled) {
+      if (ippRequests && !request.isIpProtectionUsed()) {
+        return false;
+      }
+    }
     for (let i = 0; i < this.filters.length; ++i) {
       if (!this.filters[i](request)) {
         return false;
@@ -1968,7 +2061,7 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     try {
       new URL(url);
       return true;
-    } catch (e) {
+    } catch {
       return false;
     }
   }
@@ -2014,17 +2107,20 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       case NetworkForward.UIFilter.FilterType.ResponseHeaderValueSetCookie:
         return NetworkLogView.requestResponseHeaderSetCookieFilter.bind(null, value);
 
+      case NetworkForward.UIFilter.FilterType.HasRequestHeader:
+        return NetworkLogView.requestRequestHeaderFilter.bind(null, value);
+
       case NetworkForward.UIFilter.FilterType.Is:
-        if (value.toLowerCase() === NetworkForward.UIFilter.IsFilterType.Running) {
+        if (value.toLowerCase() === NetworkForward.UIFilter.IsFilterType.RUNNING) {
           return NetworkLogView.runningRequestFilter;
         }
-        if (value.toLowerCase() === NetworkForward.UIFilter.IsFilterType.FromCache) {
+        if (value.toLowerCase() === NetworkForward.UIFilter.IsFilterType.FROM_CACHE) {
           return NetworkLogView.fromCacheRequestFilter;
         }
-        if (value.toLowerCase() === NetworkForward.UIFilter.IsFilterType.ServiceWorkerIntercepted) {
+        if (value.toLowerCase() === NetworkForward.UIFilter.IsFilterType.SERVICE_WORKER_INTERCEPTED) {
           return NetworkLogView.interceptedByServiceWorkerFilter;
         }
-        if (value.toLowerCase() === NetworkForward.UIFilter.IsFilterType.ServiceWorkerInitiated) {
+        if (value.toLowerCase() === NetworkForward.UIFilter.IsFilterType.SERVICE_WORKER_INITIATED) {
           return NetworkLogView.initiatedByServiceWorkerFilter;
         }
         break;
@@ -2102,14 +2198,14 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   }
 
   private filterRequests(): void {
-    this.removeAllHighlights();
+    this.removeAllNodeHighlights();
     this.invalidateAllItems();
   }
 
   private reveal(request: SDK.NetworkRequest.NetworkRequest): NetworkRequestNode|null {
     this.removeAllNodeHighlights();
-    const node = networkRequestToNode.get(request);
-    if (!node || !node.dataGrid) {
+    const node = this.networkRequestToNode.get(request);
+    if (!node?.dataGrid) {
       return null;
     }
     // Viewport datagrid nodes do not reveal if not in the root node
@@ -2229,20 +2325,17 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
 
     const referrer = referrerHeader ? referrerHeader.value : void 0;
 
-    const referrerPolicy = request.referrerPolicy() || void 0;
-
     const requestBody = await request.requestFormData();
 
     const fetchOptions: RequestInit = {
       headers: Object.keys(headers).length ? headers : void 0,
       referrer,
-      referrerPolicy,
       body: requestBody,
       method: request.requestMethod,
       mode: 'cors',
     };
 
-    if (style === FetchStyle.NodeJs) {
+    if (style === FetchStyle.NODE_JS) {
       const cookieHeader = requestHeaders.find(header => header.name.toLowerCase() === 'cookie');
       const extraHeaders: HeadersInit = {};
       // According to https://www.npmjs.com/package/node-fetch#class-request the
@@ -2254,10 +2347,6 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       if (referrer) {
         delete fetchOptions.referrer;
         extraHeaders['Referer'] = referrer;
-      }
-      if (referrer) {
-        delete fetchOptions.referrerPolicy;
-        extraHeaders['Referrer-Policy'] = referrerPolicy as string;
       }
       if (Object.keys(extraHeaders).length) {
         fetchOptions.headers = {
@@ -2285,7 +2374,8 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
     let command: string[] = [];
     // Most of these headers are derived from the URL and are automatically added by cURL.
     // The |Accept-Encoding| header is ignored to prevent decompression errors. crbug.com/1015321
-    const ignoredHeaders = new Set<string>(['accept-encoding', 'host', 'method', 'path', 'scheme', 'version']);
+    const ignoredHeaders =
+        new Set<string>(['accept-encoding', 'host', 'method', 'path', 'scheme', 'version', 'authority', 'protocol']);
 
     function escapeStringWin(str: string): string {
       /* Always escape the " characters so that we can use caret escaping.
@@ -2320,7 +2410,8 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
               .replace(/"/g, '\\"')
               .replace(/[^a-zA-Z0-9\s_\-:=+~'\/.',?;()*`]/g, '^$&')
               .replace(/%(?=[a-zA-Z0-9_])/g, '%^')
-              .replace(/\r?\n/g, '^\n\n') +
+              .replace(/[^\S \r\n]/g, '^$&')
+              .replace(/\r?\n|\r/g, '^\n\n') +
           encapsChars;
     }
 
@@ -2379,13 +2470,16 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
       if (ignoredHeaders.has(name.toLowerCase())) {
         continue;
       }
-      if (header.value.trim()) {
-        command.push('-H ' + escapeString(name + ': ' + header.value));
-      } else {
+      const value = header.value;
+      if (!value.trim()) {
         // A header passed with -H with no value or only whitespace as its
         // value tells curl to not set the header at all. To post an empty
         // header, you have to terminate it with a semicolon.
         command.push('-H ' + escapeString(name + ';'));
+      } else if (name.toLowerCase() === 'cookie') {
+        command.push('-b ' + escapeString(value));
+      } else {
+        command.push('-H ' + escapeString(name + ': ' + value));
       }
     }
     command = command.concat(data);
@@ -2439,10 +2533,10 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
         props.push(`$session.UserAgent = ${escapeString(userAgentHeader.value)}`);
       }
 
-      for (const cookie of request.includedRequestCookies()) {
-        const name = escapeString(cookie.name());
-        const value = escapeString(cookie.value());
-        const domain = escapeString(cookie.domain());
+      for (const includedCookie of request.includedRequestCookies()) {
+        const name = escapeString(includedCookie.cookie.name());
+        const value = escapeString(includedCookie.cookie.value());
+        const domain = escapeString(includedCookie.cookie.domain());
         props.push(`$session.Cookies.Add((New-Object System.Net.Cookie(${name}, ${value}, "/", ${domain})))`);
       }
 
@@ -2506,11 +2600,11 @@ export class NetworkLogView extends Common.ObjectWrapper.eventMixin<EventTypes, 
   }
 
   static getDCLEventColor(): string {
-    return '--sys-color-token-attribute-value';
+    return '--sys-color-blue';
   }
 
   static getLoadEventColor(): string {
-    return '--sys-color-token-property-special';
+    return '--sys-color-error';
   }
 }
 
@@ -2527,17 +2621,16 @@ export function computeStackTraceText(stackTrace: Protocol.Runtime.StackTrace): 
 }
 
 const filteredNetworkRequests = new WeakSet<NetworkRequestNode>();
-const networkRequestToNode = new WeakMap<SDK.NetworkRequest.NetworkRequest, NetworkRequestNode>();
 
 export function isRequestFilteredOut(request: NetworkRequestNode): boolean {
   return filteredNetworkRequests.has(request);
 }
 
 export const HTTPSchemas = {
-  'http': true,
-  'https': true,
-  'ws': true,
-  'wss': true,
+  http: true,
+  https: true,
+  ws: true,
+  wss: true,
 };
 
 const searchKeys: string[] = Object.values(NetworkForward.UIFilter.FilterType);
@@ -2556,250 +2649,37 @@ export const overrideFilter = {
 
 export type Filter = (request: SDK.NetworkRequest.NetworkRequest) => boolean;
 
-export class DropDownTypesUI extends Common.ObjectWrapper.ObjectWrapper<UI.FilterBar.FilterUIEventTypes> implements
-    UI.FilterBar.FilterUI {
+export class MoreFiltersDropDownUI extends Common.ObjectWrapper.ObjectWrapper<UI.FilterBar.FilterUIEventTypes>
+    implements UI.FilterBar.FilterUI {
   private readonly filterElement: HTMLDivElement;
-  private readonly dropDownButton: UI.Toolbar.ToolbarButton;
-  private displayedTypes: Set<string>;
-  private readonly setting: Common.Settings.Setting<{[key: string]: boolean}>;
-  private readonly items: UI.FilterBar.Item[];
-  private contextMenu?: UI.ContextMenu.ContextMenu;
-  private selectedTypesCount: HTMLElement;
-  private typesCountAdorner: Adorners.Adorner.Adorner;
-  private hasChanged = false;
-
-  constructor(items: UI.FilterBar.Item[], setting: Common.Settings.Setting<{[key: string]: boolean}>) {
-    super();
-    this.items = items;
-
-    this.filterElement = document.createElement('div');
-    this.filterElement.setAttribute(
-        'jslog', `${VisualLogging.dropDown().track({click: true}).context('request-types')}`);
-
-    this.typesCountAdorner = new Adorners.Adorner.Adorner();
-    this.selectedTypesCount = document.createElement('span');
-    this.typesCountAdorner.data = {
-      name: 'countWrapper',
-      content: this.selectedTypesCount,
-    };
-    this.typesCountAdorner.classList.add('active-filters-count');
-
-    this.dropDownButton =
-        new UI.Toolbar.ToolbarButton(i18nString(UIStrings.requestTypesTooltip), this.typesCountAdorner);
-    this.dropDownButton.setText(i18nString(UIStrings.requestTypes));
-    this.filterElement.appendChild(this.dropDownButton.element);
-    this.dropDownButton.turnIntoSelect();
-    this.dropDownButton.element.classList.add('dropdown-filterbar');
-
-    this.dropDownButton.addEventListener(UI.Toolbar.ToolbarButton.Events.Click, this.showContextMenu.bind(this));
-    UI.ARIAUtils.markAsMenuButton(this.dropDownButton.element);
-
-    this.displayedTypes = new Set();
-
-    this.setting = setting;
-    setting.addChangeListener(this.settingChanged.bind(this));
-    this.setting.addChangeListener(this.filterChanged.bind(this));
-    this.settingChanged();
-  }
-
-  discard(): void {
-    this.contextMenu?.discard();
-  }
-
-  emitUMA(): void {
-    if (this.hasChanged) {
-      Host.userMetrics.resourceTypeFilterNumberOfSelectedChanged(this.displayedTypes.size);
-      for (const displayedType of this.displayedTypes) {
-        Host.userMetrics.resourceTypeFilterItemSelected(displayedType);
-      }
-    }
-  }
-
-  showContextMenu(event: Common.EventTarget.EventTargetEvent<Event>): void {
-    const mouseEvent = event.data;
-    this.hasChanged = false;
-    this.contextMenu = new UI.ContextMenu.ContextMenu(mouseEvent, {
-      useSoftMenu: true,
-      keepOpen: true,
-      x: this.dropDownButton.element.getBoundingClientRect().left,
-      y: this.dropDownButton.element.getBoundingClientRect().top +
-          (this.dropDownButton.element as HTMLElement).offsetHeight,
-      onSoftMenuClosed: this.emitUMA.bind(this),
-    });
-
-    this.addRequestType(this.contextMenu, DropDownTypesUI.ALL_TYPES, i18nString(UIStrings.allStrings));
-    this.contextMenu.defaultSection().appendSeparator();
-
-    for (const item of this.items) {
-      this.addRequestType(this.contextMenu, item.name, item.name);
-    }
-
-    this.update();
-    void this.contextMenu.show();
-  }
-
-  private addRequestType(contextMenu: UI.ContextMenu.ContextMenu, name: string, label: string): void {
-    const jslogContext = name.toLowerCase().replace(/\s/g, '-');
-    contextMenu.defaultSection().appendCheckboxItem(label, () => {
-      this.setting.get()[name] = !this.setting.get()[name];
-      this.toggleTypeFilter(name);
-    }, this.setting.get()[name], undefined, undefined, undefined, jslogContext);
-  }
-
-  private toggleTypeFilter(typeName: string): void {
-    if (typeName !== DropDownTypesUI.ALL_TYPES) {
-      this.displayedTypes.delete(DropDownTypesUI.ALL_TYPES);
-    } else {
-      this.displayedTypes = new Set();
-    }
-
-    if (this.displayedTypes.has(typeName)) {
-      this.displayedTypes.delete(typeName);
-    } else {
-      this.displayedTypes.add(typeName);
-    }
-
-    if (this.displayedTypes.size === 0) {
-      this.displayedTypes.add(DropDownTypesUI.ALL_TYPES);
-    }
-
-    // Settings do not support `Sets` so convert it back to the Map-like object.
-    const updatedSetting = {} as {[key: string]: boolean};
-    for (const type of this.displayedTypes) {
-      updatedSetting[type] = true;
-    }
-
-    this.setting.set(updatedSetting);
-
-    // For the feature of keeping the dropdown open while choosing its options:
-    // this code provides the dinamic changes of the checkboxes' state in this dropdown
-    const menuItems = this.contextMenu?.getItems() || [];
-    for (const i of menuItems) {
-      if (i.label) {
-        this.contextMenu?.setChecked(i, this.displayedTypes.has(i.label));
-      }
-    }
-    this.contextMenu?.setChecked(menuItems[0], this.displayedTypes.has('all'));
-  }
-
-  private filterChanged(): void {
-    this.dispatchEventToListeners(UI.FilterBar.FilterUIEvents.FilterChanged);
-  }
-
-  private settingChanged(): void {
-    this.hasChanged = true;
-    this.displayedTypes = new Set();
-
-    for (const s in this.setting.get()) {
-      this.displayedTypes.add(s);
-    }
-    this.update();
-  }
-
-  private update(): void {
-    if (this.displayedTypes.size === 0 || this.displayedTypes.has(DropDownTypesUI.ALL_TYPES)) {
-      this.displayedTypes = new Set();
-      this.displayedTypes.add(DropDownTypesUI.ALL_TYPES);
-    }
-    this.updateSelectedTypesCount();
-    this.updateLabel();
-    this.updateTooltip();
-  }
-
-  updateSelectedTypesCount(): void {
-    if (!this.displayedTypes.has(DropDownTypesUI.ALL_TYPES)) {
-      this.selectedTypesCount.textContent = this.displayedTypes.size.toString();
-      this.typesCountAdorner.classList.remove('hidden');
-    } else {
-      this.typesCountAdorner.classList.add('hidden');
-    }
-  }
-
-  updateLabel(): void {
-    if (this.displayedTypes.has(DropDownTypesUI.ALL_TYPES)) {
-      this.dropDownButton.setText(i18nString(UIStrings.requestTypes));
-      return;
-    }
-
-    let newLabel;
-    if (this.displayedTypes.size === 1) {
-      const type = this.displayedTypes.values().next().value;
-      newLabel = Common.ResourceType.ResourceCategory.categoryByTitle(type)?.shortTitle() || '';
-    } else {
-      // show up to two last selected types
-      const twoLastSelected = [...this.displayedTypes].slice(-2).reverse();
-      const shortNames =
-          twoLastSelected.map(type => Common.ResourceType.ResourceCategory.categoryByTitle(type)?.shortTitle() || '');
-      const valuesToDisplay = {PH1: shortNames[0], PH2: shortNames[1]};
-      newLabel = this.displayedTypes.size === 2 ? i18nString(UIStrings.twoTypesSelected, valuesToDisplay) :
-                                                  i18nString(UIStrings.overTwoTypesSelected, valuesToDisplay);
-    }
-    this.dropDownButton.setText(newLabel);
-  }
-
-  updateTooltip(): void {
-    let tooltipText = i18nString(UIStrings.requestTypesTooltip);
-    if (!this.displayedTypes.has(DropDownTypesUI.ALL_TYPES)) {
-      // reverse the order to match the button label
-      const selectedTypes = [...this.displayedTypes].reverse();
-      const localized =
-          selectedTypes.map(type => Common.ResourceType.ResourceCategory.categoryByTitle(type)?.title() || '')
-              .join(', ');
-      tooltipText = i18nString(UIStrings.showOnly, {PH1: localized});
-    }
-    this.dropDownButton.setTitle(tooltipText);
-  }
-
-  isActive(): boolean {
-    return !this.displayedTypes.has(DropDownTypesUI.ALL_TYPES);
-  }
-
-  element(): HTMLDivElement {
-    return this.filterElement;
-  }
-
-  reset(): void {
-    this.toggleTypeFilter(DropDownTypesUI.ALL_TYPES);
-  }
-
-  accept(typeName: string): boolean {
-    return this.displayedTypes.has(DropDownTypesUI.ALL_TYPES) || this.displayedTypes.has(typeName);
-  }
-
-  static readonly ALL_TYPES = 'all';
-}
-
-export class MoreFiltersDropDownUI extends
-    Common.ObjectWrapper.ObjectWrapper<UI.FilterBar.FilterUIEventTypes> implements UI.FilterBar.FilterUI {
-  private readonly filterElement: HTMLDivElement;
-  private readonly dropDownButton: UI.Toolbar.ToolbarButton;
+  private readonly dropDownButton: UI.Toolbar.ToolbarMenuButton;
   private networkHideDataURLSetting: Common.Settings.Setting<boolean>;
   private networkHideChromeExtensionsSetting: Common.Settings.Setting<boolean>;
   private networkShowBlockedCookiesOnlySetting: Common.Settings.Setting<boolean>;
   private networkOnlyBlockedRequestsSetting: Common.Settings.Setting<boolean>;
   private networkOnlyThirdPartySetting: Common.Settings.Setting<boolean>;
-  private contextMenu?: UI.ContextMenu.ContextMenu;
+  private networkOnlyIPProtectedRequestsSetting: Common.Settings.Setting<boolean>;
   private activeFiltersCount: HTMLElement;
   private activeFiltersCountAdorner: Adorners.Adorner.Adorner;
-  private hasChanged = false;
 
   constructor() {
     super();
 
-    this.networkHideDataURLSetting = Common.Settings.Settings.instance().createSetting('networkHideDataURL', false);
+    this.networkHideDataURLSetting = Common.Settings.Settings.instance().createSetting('network-hide-data-url', false);
     this.networkHideChromeExtensionsSetting =
-        Common.Settings.Settings.instance().createSetting('networkHideChromeExtensions', false);
+        Common.Settings.Settings.instance().createSetting('network-hide-chrome-extensions', false);
     this.networkShowBlockedCookiesOnlySetting =
-        Common.Settings.Settings.instance().createSetting('networkShowBlockedCookiesOnlySetting', false);
+        Common.Settings.Settings.instance().createSetting('network-show-blocked-cookies-only-setting', false);
     this.networkOnlyBlockedRequestsSetting =
-        Common.Settings.Settings.instance().createSetting('networkOnlyBlockedRequests', false);
+        Common.Settings.Settings.instance().createSetting('network-only-blocked-requests', false);
     this.networkOnlyThirdPartySetting =
-        Common.Settings.Settings.instance().createSetting('networkOnlyThirdPartySetting', false);
+        Common.Settings.Settings.instance().createSetting('network-only-third-party-setting', false);
+    this.networkOnlyIPProtectedRequestsSetting =
+        Common.Settings.Settings.instance().createSetting('network-only-ip-protected-requests', false);
 
     this.filterElement = document.createElement('div');
     this.filterElement.setAttribute('aria-label', 'Show only/hide requests dropdown');
-    this.filterElement.setAttribute(
-        'jslog', `${VisualLogging.dropDown().track({click: true}).context('more-filters')}`);
+    this.filterElement.setAttribute('jslog', `${VisualLogging.dropDown('more-filters').track({click: true})}`);
 
     this.activeFiltersCountAdorner = new Adorners.Adorner.Adorner();
     this.activeFiltersCount = document.createElement('span');
@@ -2810,79 +2690,82 @@ export class MoreFiltersDropDownUI extends
     this.activeFiltersCountAdorner.classList.add('active-filters-count');
     this.updateActiveFiltersCount();
 
-    this.dropDownButton = new UI.Toolbar.ToolbarButton(
-        i18nString(UIStrings.showOnlyHideRequests), this.activeFiltersCountAdorner, i18nString(UIStrings.moreFilters));
+    this.dropDownButton = new UI.Toolbar.ToolbarMenuButton(
+        this.showMoreFiltersContextMenu.bind(this), /* isIconDropdown=*/ false, /* useSoftMenu=*/ true,
+        /* jslogContext=*/ undefined, /* iconName=*/ undefined,
+        /* keepOpen=*/ true);
+    this.dropDownButton.setTitle(i18nString(UIStrings.showOnlyHideRequests));
+    this.dropDownButton.setText(i18nString(UIStrings.moreFilters));
+    this.dropDownButton.setAdorner(this.activeFiltersCountAdorner);
     this.filterElement.appendChild(this.dropDownButton.element);
-    this.dropDownButton.turnIntoSelect();
     this.dropDownButton.element.classList.add('dropdown-filterbar');
-    this.dropDownButton.addEventListener(
-        UI.Toolbar.ToolbarButton.Events.Click, this.showMoreFiltersContextMenu.bind(this));
-    UI.ARIAUtils.markAsMenuButton(this.dropDownButton.element);
     this.updateTooltip();
   }
 
-  emitUMA(): void {
-    if (this.hasChanged) {
-      const selectedFilters = this.selectedFilters();
-      Host.userMetrics.networkPanelMoreFiltersNumberOfSelectedChanged(selectedFilters.length);
-      for (const selectedFilter of selectedFilters) {
-        Host.userMetrics.networkPanelMoreFiltersItemSelected(selectedFilter);
-      }
-    }
-  }
-
   #onSettingChanged(): void {
-    this.hasChanged = true;
-    this.dispatchEventToListeners(UI.FilterBar.FilterUIEvents.FilterChanged);
+    this.dispatchEventToListeners(UI.FilterBar.FilterUIEvents.FILTER_CHANGED);
   }
 
-  showMoreFiltersContextMenu(event: Common.EventTarget.EventTargetEvent<Event>): void {
-    const mouseEvent = event.data;
-    this.hasChanged = false;
-
+  showMoreFiltersContextMenu(contextMenu: UI.ContextMenu.ContextMenu): void {
     this.networkHideDataURLSetting.addChangeListener(this.#onSettingChanged.bind(this));
     this.networkHideChromeExtensionsSetting.addChangeListener(this.#onSettingChanged.bind(this));
     this.networkShowBlockedCookiesOnlySetting.addChangeListener(this.#onSettingChanged.bind(this));
     this.networkOnlyBlockedRequestsSetting.addChangeListener(this.#onSettingChanged.bind(this));
     this.networkOnlyThirdPartySetting.addChangeListener(this.#onSettingChanged.bind(this));
-    this.contextMenu = new UI.ContextMenu.ContextMenu(mouseEvent, {
-      useSoftMenu: true,
-      keepOpen: true,
-      x: this.dropDownButton.element.getBoundingClientRect().left,
-      y: this.dropDownButton.element.getBoundingClientRect().top +
-          (this.dropDownButton.element as HTMLElement).offsetHeight,
-      onSoftMenuClosed: this.emitUMA.bind(this),
-    });
+    // TODO(crbug.com/425645896): Remove this guard once IP Protection is fully launched.
+    if (Root.Runtime.hostConfig.devToolsIpProtectionInDevTools?.enabled) {
+      this.networkOnlyIPProtectedRequestsSetting.addChangeListener(this.#onSettingChanged.bind(this));
+    }
 
-    this.contextMenu.defaultSection().appendCheckboxItem(
+    contextMenu.defaultSection().appendCheckboxItem(
         i18nString(UIStrings.hideDataUrls),
-        () => this.networkHideDataURLSetting.set(!this.networkHideDataURLSetting.get()),
-        this.networkHideDataURLSetting.get(), undefined, undefined, i18nString(UIStrings.hidesDataAndBlobUrls),
-        'hide-data-urls');
-    this.contextMenu.defaultSection().appendCheckboxItem(
+        () => this.networkHideDataURLSetting.set(!this.networkHideDataURLSetting.get()), {
+          checked: this.networkHideDataURLSetting.get(),
+          tooltip: i18nString(UIStrings.hidesDataAndBlobUrls),
+          jslogContext: 'hide-data-urls',
+        });
+    contextMenu.defaultSection().appendCheckboxItem(
         i18nString(UIStrings.chromeExtensions),
-        () => this.networkHideChromeExtensionsSetting.set(!this.networkHideChromeExtensionsSetting.get()),
-        this.networkHideChromeExtensionsSetting.get(), undefined, undefined, i18nString(UIStrings.hideChromeExtension),
-        'hide-extension-urls');
-    this.contextMenu.defaultSection().appendSeparator();
+        () => this.networkHideChromeExtensionsSetting.set(!this.networkHideChromeExtensionsSetting.get()), {
+          checked: this.networkHideChromeExtensionsSetting.get(),
+          tooltip: i18nString(UIStrings.hideChromeExtension),
+          jslogContext: 'hide-extension-urls',
+        });
+    contextMenu.defaultSection().appendSeparator();
 
-    this.contextMenu.defaultSection().appendCheckboxItem(
+    contextMenu.defaultSection().appendCheckboxItem(
         i18nString(UIStrings.hasBlockedCookies),
-        () => this.networkShowBlockedCookiesOnlySetting.set(!this.networkShowBlockedCookiesOnlySetting.get()),
-        this.networkShowBlockedCookiesOnlySetting.get(), undefined, undefined,
-        i18nString(UIStrings.onlyShowRequestsWithBlockedCookies), 'only-blocked-response-cookies');
-    this.contextMenu.defaultSection().appendCheckboxItem(
+        () => this.networkShowBlockedCookiesOnlySetting.set(!this.networkShowBlockedCookiesOnlySetting.get()), {
+          checked: this.networkShowBlockedCookiesOnlySetting.get(),
+          tooltip: i18nString(UIStrings.onlyShowRequestsWithBlockedCookies),
+          jslogContext: 'only-blocked-response-cookies',
+        });
+    contextMenu.defaultSection().appendCheckboxItem(
         i18nString(UIStrings.blockedRequests),
-        () => this.networkOnlyBlockedRequestsSetting.set(!this.networkOnlyBlockedRequestsSetting.get()),
-        this.networkOnlyBlockedRequestsSetting.get(), undefined, undefined,
-        i18nString(UIStrings.onlyShowBlockedRequests), 'only-blocked-requests');
-    this.contextMenu.defaultSection().appendCheckboxItem(
+        () => this.networkOnlyBlockedRequestsSetting.set(!this.networkOnlyBlockedRequestsSetting.get()), {
+          checked: this.networkOnlyBlockedRequestsSetting.get(),
+          tooltip: i18nString(UIStrings.onlyShowBlockedRequests),
+          jslogContext: 'only-blocked-requests',
+        });
+    // Disable this filter if in regular browsing, as IP Protection is only available in incognito mode.
+    // TODO(crbug.com/425645896): Remove this guard once IP Protection is fully launched.
+    if (Root.Runtime.hostConfig.devToolsIpProtectionInDevTools?.enabled) {
+      contextMenu.defaultSection().appendCheckboxItem(
+          i18nString(UIStrings.ippRequests),
+          () => this.networkOnlyIPProtectedRequestsSetting.set(!this.networkOnlyIPProtectedRequestsSetting.get()), {
+            checked: this.networkOnlyIPProtectedRequestsSetting.get(),
+            disabled: !Root.Runtime.hostConfig.isOffTheRecord,
+            tooltip: i18nString(UIStrings.onlyShowIPProtectedRequests),
+            jslogContext: 'only-ip-protected-requests',
+          });
+    }
+    contextMenu.defaultSection().appendCheckboxItem(
         i18nString(UIStrings.thirdParty),
-        () => this.networkOnlyThirdPartySetting.set(!this.networkOnlyThirdPartySetting.get()),
-        this.networkOnlyThirdPartySetting.get(), undefined, undefined, i18nString(UIStrings.onlyShowThirdPartyRequests),
-        'only-3rd-party-requests');
-
-    void this.contextMenu.show();
+        () => this.networkOnlyThirdPartySetting.set(!this.networkOnlyThirdPartySetting.get()), {
+          checked: this.networkOnlyThirdPartySetting.get(),
+          tooltip: i18nString(UIStrings.onlyShowThirdPartyRequests),
+          jslogContext: 'only-3rd-party-requests',
+        });
   }
 
   selectedFilters(): string[] {
@@ -2892,6 +2775,10 @@ export class MoreFiltersDropDownUI extends
       ...this.networkShowBlockedCookiesOnlySetting.get() ? [i18nString(UIStrings.hasBlockedCookies)] : [],
       ...this.networkOnlyBlockedRequestsSetting.get() ? [i18nString(UIStrings.blockedRequests)] : [],
       ...this.networkOnlyThirdPartySetting.get() ? [i18nString(UIStrings.thirdParty)] : [],
+      ...Root.Runtime.hostConfig.devToolsIpProtectionInDevTools?.enabled &&
+              this.networkOnlyIPProtectedRequestsSetting.get() ?
+          [i18nString(UIStrings.ippRequests)] :
+          [],
     ];
     return filters;
   }
@@ -2907,13 +2794,7 @@ export class MoreFiltersDropDownUI extends
     if (this.selectedFilters().length) {
       this.dropDownButton.setTitle(this.selectedFilters().join(', '));
     } else {
-      this.dropDownButton.setTitle(UIStrings.showOnlyHideRequests);
-    }
-  }
-
-  discard(): void {
-    if (this.contextMenu) {
-      this.contextMenu.discard();
+      this.dropDownButton.setTitle(i18nString(UIStrings.showOnlyHideRequests));
     }
   }
 

@@ -30,12 +30,13 @@
 #include "libavutil/bswap.h"
 #include "libavutil/common.h"
 #include "libavutil/eval.h"
+#include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
 #include "avfilter.h"
 #include "drawutils.h"
+#include "filters.h"
 #include "formats.h"
-#include "internal.h"
 #include "video.h"
 
 static const char *const var_names[] = {
@@ -144,14 +145,16 @@ static const enum AVPixelFormat yuv_pix_fmts[] = { YUV_FORMATS, AV_PIX_FMT_NONE 
 static const enum AVPixelFormat rgb_pix_fmts[] = { RGB_FORMATS, AV_PIX_FMT_NONE };
 static const enum AVPixelFormat all_pix_fmts[] = { RGB_FORMATS, YUV_FORMATS, GRAY_FORMATS, AV_PIX_FMT_NONE };
 
-static int query_formats(AVFilterContext *ctx)
+static int query_formats(const AVFilterContext *ctx,
+                         AVFilterFormatsConfig **cfg_in,
+                         AVFilterFormatsConfig **cfg_out)
 {
-    LutContext *s = ctx->priv;
+    const LutContext *s = ctx->priv;
 
     const enum AVPixelFormat *pix_fmts = s->is_rgb ? rgb_pix_fmts :
                                                      s->is_yuv ? yuv_pix_fmts :
                                                                  all_pix_fmts;
-    return ff_set_common_formats_from_list(ctx, pix_fmts);
+    return ff_set_pixel_formats_from_list2(ctx, cfg_in, cfg_out, pix_fmts);
 }
 
 /**
@@ -282,8 +285,8 @@ static int config_props(AVFilterLink *inlink)
 
     s->is_yuv = s->is_rgb = 0;
     s->is_planar = desc->flags & AV_PIX_FMT_FLAG_PLANAR;
-    if      (ff_fmt_is_in(inlink->format, yuv_pix_fmts)) s->is_yuv = 1;
-    else if (ff_fmt_is_in(inlink->format, rgb_pix_fmts)) s->is_rgb = 1;
+    if      (ff_pixfmt_is_in(inlink->format, yuv_pix_fmts)) s->is_yuv = 1;
+    else if (ff_pixfmt_is_in(inlink->format, rgb_pix_fmts)) s->is_rgb = 1;
 
     if (s->is_rgb) {
         ff_fill_rgba_map(rgba_map, inlink->format);
@@ -355,8 +358,8 @@ struct thread_data {
     const uint16_t (*tab)[256*256] = (const uint16_t (*)[256*256])s->lut;\
     const int step = s->step;\
 \
-    const int slice_start = (h *  jobnr   ) / nb_jobs;\
-    const int slice_end   = (h * (jobnr+1)) / nb_jobs;\
+    const int slice_start = ff_slice_pos(h, jobnr, nb_jobs); \
+    const int slice_end   = ff_slice_pos(h, jobnr + 1, nb_jobs); \
 
 /* packed, 16-bit */
 static int lut_packed_16bits(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs)
@@ -376,14 +379,14 @@ static int lut_packed_16bits(AVFilterContext *ctx, void *arg, int jobnr, int nb_
 
             switch (step) {
 #if HAVE_BIGENDIAN
-            case 4:  outrow[3] = av_bswap16(tab[3][av_bswap16(inrow[3])]); // Fall-through
-            case 3:  outrow[2] = av_bswap16(tab[2][av_bswap16(inrow[2])]); // Fall-through
-            case 2:  outrow[1] = av_bswap16(tab[1][av_bswap16(inrow[1])]); // Fall-through
+            case 4:  outrow[3] = av_bswap16(tab[3][av_bswap16(inrow[3])]); av_fallthrough;
+            case 3:  outrow[2] = av_bswap16(tab[2][av_bswap16(inrow[2])]); av_fallthrough;
+            case 2:  outrow[1] = av_bswap16(tab[1][av_bswap16(inrow[1])]); av_fallthrough;
             default: outrow[0] = av_bswap16(tab[0][av_bswap16(inrow[0])]);
 #else
-            case 4:  outrow[3] = tab[3][inrow[3]]; // Fall-through
-            case 3:  outrow[2] = tab[2][inrow[2]]; // Fall-through
-            case 2:  outrow[1] = tab[1][inrow[1]]; // Fall-through
+            case 4:  outrow[3] = tab[3][inrow[3]]; av_fallthrough;
+            case 3:  outrow[2] = tab[2][inrow[2]]; av_fallthrough;
+            case 2:  outrow[1] = tab[1][inrow[1]]; av_fallthrough;
             default: outrow[0] = tab[0][inrow[0]];
 #endif
             }
@@ -411,9 +414,9 @@ static int lut_packed_8bits(AVFilterContext *ctx, void *arg, int jobnr, int nb_j
         outrow = outrow0 + i * out_linesize;
         for (j = 0; j < w; j++) {
             switch (step) {
-            case 4:  outrow[3] = tab[3][inrow[3]]; // Fall-through
-            case 3:  outrow[2] = tab[2][inrow[2]]; // Fall-through
-            case 2:  outrow[1] = tab[1][inrow[1]]; // Fall-through
+            case 4:  outrow[3] = tab[3][inrow[3]]; av_fallthrough;
+            case 3:  outrow[2] = tab[2][inrow[2]]; av_fallthrough;
+            case 2:  outrow[1] = tab[1][inrow[1]]; av_fallthrough;
             default: outrow[0] = tab[0][inrow[0]];
             }
             outrow += step;
@@ -438,8 +441,8 @@ static int lut_packed_8bits(AVFilterContext *ctx, void *arg, int jobnr, int nb_j
         int w = AV_CEIL_RSHIFT(td->w, hsub);\
         const uint16_t *tab = s->lut[plane];\
 \
-        const int slice_start = (h *  jobnr   ) / nb_jobs;\
-        const int slice_end   = (h * (jobnr+1)) / nb_jobs;\
+        const int slice_start = ff_slice_pos(h, jobnr, nb_jobs); \
+        const int slice_end   = ff_slice_pos(h, jobnr + 1, nb_jobs); \
 
 /* planar >8 bit depth */
 static int lut_planar_16bits(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs)
@@ -536,6 +539,9 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *in)
         av_frame_copy_props(out, in);
     }
 
+    av_frame_side_data_remove_by_props(&out->side_data, &out->nb_side_data,
+                                       AV_SIDE_DATA_PROP_COLOR_DEPENDENT);
+
     if (s->is_rgb && s->is_16bit && !s->is_planar) {
         /* packed, 16-bit */
         PACKED_THREAD_DATA
@@ -584,18 +590,18 @@ static const AVFilterPad inputs[] = {
 };
 
 #define DEFINE_LUT_FILTER(name_, description_, priv_class_)             \
-    const AVFilter ff_vf_##name_ = {                                    \
-        .name          = #name_,                                        \
-        .description   = NULL_IF_CONFIG_SMALL(description_),            \
-        .priv_class    = &priv_class_ ## _class,                        \
+    const FFFilter ff_vf_##name_ = {                                    \
+        .p.name        = #name_,                                        \
+        .p.description = NULL_IF_CONFIG_SMALL(description_),            \
+        .p.priv_class  = &priv_class_ ## _class,                        \
+        .p.flags       = AVFILTER_FLAG_SUPPORT_TIMELINE_GENERIC |       \
+                         AVFILTER_FLAG_SLICE_THREADS,                   \
         .priv_size     = sizeof(LutContext),                            \
         .init          = name_##_init,                                  \
         .uninit        = uninit,                                        \
         FILTER_INPUTS(inputs),                                          \
         FILTER_OUTPUTS(ff_video_default_filterpad),                     \
-        FILTER_QUERY_FUNC(query_formats),                               \
-        .flags         = AVFILTER_FLAG_SUPPORT_TIMELINE_GENERIC |       \
-                         AVFILTER_FLAG_SLICE_THREADS,                   \
+        FILTER_QUERY_FUNC2(query_formats),                              \
         .process_command = process_command,                             \
     }
 

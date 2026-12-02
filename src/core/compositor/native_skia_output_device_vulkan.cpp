@@ -9,24 +9,48 @@
 
 #include <QtGui/qvulkaninstance.h>
 #include <QtGui/qvulkanfunctions.h>
+#include <QtGui/rhi/qrhi.h>
 #include <QtQuick/qquickwindow.h>
 #include <QtQuick/qsgtexture.h>
 
-#if defined(USE_OZONE)
+#if BUILDFLAG(IS_OZONE)
+#include "ozone/ozone_util_qt.h"
+
 #if BUILDFLAG(IS_OZONE_X11)
 // We need to define USE_VULKAN_XCB for proper vulkan function pointers.
 // Avoiding it may lead to call wrong vulkan functions.
 // This is originally defined in chromium/gpu/vulkan/BUILD.gn.
+#if !defined(USE_VULKAN_XCB)
 #define USE_VULKAN_XCB
+#endif
 #endif // BUILDFLAG(IS_OZONE_X11)
 #include "gpu/vulkan/vulkan_function_pointers.h"
 #include "components/viz/common/gpu/vulkan_context_provider.h"
 #include "gpu/vulkan/vulkan_device_queue.h"
-#include "third_party/skia/include/gpu/vk/GrVkTypes.h"
+#include "third_party/skia/include/gpu/ganesh/vk/GrVkTypes.h"
 #include "third_party/skia/include/gpu/ganesh/vk/GrVkBackendSurface.h"
-#endif // defined(USE_OZONE)
+
+#include "ozone/gl_ozone_qt.h"
+#endif // BUILDFLAG(IS_OZONE)
 
 namespace QtWebEngineCore {
+
+namespace {
+
+static inline QRhiTexture::Format toRhiTextureFormat(VkFormat format)
+{
+    switch (format) {
+    case VK_FORMAT_R8G8B8A8_UNORM:
+        return QRhiTexture::RGBA8;
+    case VK_FORMAT_B8G8R8A8_UNORM:
+        return QRhiTexture::BGRA8;
+    default:
+        qWarning("VULKAN: Unsupported VkFormat: %d. Falling back to QRhiTexture::RGBA8.", format);
+        return QRhiTexture::RGBA8;
+    }
+}
+
+} // namespace
 
 NativeSkiaOutputDeviceVulkan::NativeSkiaOutputDeviceVulkan(
         scoped_refptr<gpu::SharedContextState> contextState, bool requiresAlpha,
@@ -41,10 +65,15 @@ NativeSkiaOutputDeviceVulkan::NativeSkiaOutputDeviceVulkan(
     qCDebug(lcWebEngineCompositor, "Native Skia Output Device: Vulkan");
 
     SkColorType skColorType = kRGBA_8888_SkColorType;
-    capabilities_.sk_color_types[static_cast<int>(gfx::BufferFormat::RGBA_8888)] = skColorType;
-    capabilities_.sk_color_types[static_cast<int>(gfx::BufferFormat::RGBX_8888)] = skColorType;
-    capabilities_.sk_color_types[static_cast<int>(gfx::BufferFormat::BGRA_8888)] = skColorType;
-    capabilities_.sk_color_types[static_cast<int>(gfx::BufferFormat::BGRX_8888)] = skColorType;
+#if BUILDFLAG(IS_OZONE)
+    if (ui::GLOzoneQt::getNativePixmapSupportType() == ui::NativePixmapSupportType::kX11Pixmap)
+        skColorType = kBGRA_8888_SkColorType;
+#endif
+
+    capabilities_.sk_color_type_map[viz::SinglePlaneFormat::kRGBA_8888] = skColorType;
+    capabilities_.sk_color_type_map[viz::SinglePlaneFormat::kRGBX_8888] = skColorType;
+    capabilities_.sk_color_type_map[viz::SinglePlaneFormat::kBGRA_8888] = skColorType;
+    capabilities_.sk_color_type_map[viz::SinglePlaneFormat::kBGRX_8888] = skColorType;
 }
 
 NativeSkiaOutputDeviceVulkan::~NativeSkiaOutputDeviceVulkan() { }
@@ -54,14 +83,14 @@ QSGTexture *NativeSkiaOutputDeviceVulkan::texture(QQuickWindow *win, uint32_t te
     if (!m_frontBuffer || !m_readyWithTexture)
         return nullptr;
 
-#if defined(USE_OZONE)
+#if BUILDFLAG(IS_OZONE)
     Q_ASSERT(m_contextState->gr_context_type() == gpu::GrContextType::kVulkan);
 
     GrVkImageInfo vkImageInfo;
     scoped_refptr<gfx::NativePixmap> nativePixmap = m_frontBuffer->nativePixmap();
     if (!nativePixmap) {
         if (m_isNativeBufferSupported) {
-            qWarning("VULKAN: No NativePixmap.");
+            qWarning("VULKAN: Failed to get native pixmap despite dma_buf support.");
             return nullptr;
         }
 
@@ -98,7 +127,7 @@ QSGTexture *NativeSkiaOutputDeviceVulkan::texture(QQuickWindow *win, uint32_t te
 #elif defined(Q_OS_WIN)
     Q_ASSERT(m_contextState->gr_context_type() == gpu::GrContextType::kGL);
 
-    absl::optional<gl::DCLayerOverlayImage> overlayImage = m_frontBuffer->overlayImage();
+    std::optional<gl::DCLayerOverlayImage> overlayImage = m_frontBuffer->overlayImage();
     if (!overlayImage) {
         qWarning("No overlay image.");
         return nullptr;
@@ -118,7 +147,7 @@ QSGTexture *NativeSkiaOutputDeviceVulkan::texture(QQuickWindow *win, uint32_t te
         .pNext = nullptr,
         .handleTypes = 0,
     };
-#if defined(USE_OZONE)
+#if BUILDFLAG(IS_OZONE)
     base::ScopedFD scopedFd;
 
     VkSubresourceLayout planeLayout = {
@@ -141,16 +170,20 @@ QSGTexture *NativeSkiaOutputDeviceVulkan::texture(QQuickWindow *win, uint32_t te
     if (nativePixmap) {
         qCDebug(lcWebEngineCompositor, "VULKAN: Importing NativePixmap into VkImage.");
         gfx::NativePixmapHandle nativePixmapHandle = nativePixmap->ExportHandle();
-        qCDebug(lcWebEngineCompositor, "  DRM Format Modifier: 0x%lx", nativePixmapHandle.modifier);
+        const uint64_t modifier = nativePixmapHandle.modifier;
+        qCDebug(lcWebEngineCompositor, "  DRM Format Modifier: %s",
+                OzoneUtilQt::drmFormatModifierToString(modifier).c_str());
 
-        if (nativePixmapHandle.modifier != gfx::NativePixmapHandle::kNoModifier) {
+        if (nativePixmapHandle.planes.size() != 1) {
+            qFatal("VULKAN: Importing multiple planes is not supported: %zu",
+                   nativePixmapHandle.planes.size());
+        }
+
+        if (modifier != gfx::NativePixmapHandle::kNoModifier) {
             usingDrmModifier = true;
-            if (nativePixmapHandle.planes.size() != 1)
-                qFatal("VULKAN: Multiple planes are not supported.");
-
             planeLayout.offset = nativePixmapHandle.planes[0].offset;
             planeLayout.rowPitch = nativePixmapHandle.planes[0].stride;
-            modifierInfo.drmFormatModifier = nativePixmapHandle.modifier;
+            modifierInfo.drmFormatModifier = modifier;
 
             externalMemoryImageCreateInfo.pNext = &modifierInfo;
         }
@@ -187,8 +220,8 @@ QSGTexture *NativeSkiaOutputDeviceVulkan::texture(QQuickWindow *win, uint32_t te
     qCDebug(lcWebEngineCompositor, "VULKAN: Importing DXGI Resource into VkImage.");
     externalMemoryImageCreateInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
 
-    Q_ASSERT(overlayImage->type() == gl::DCLayerOverlayType::kNV12Texture);
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> chromeTexture = overlayImage->nv12_texture();
+    Q_ASSERT(overlayImage->type() == gl::DCLayerOverlayType::kD3D11Texture);
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> chromeTexture = overlayImage->d3d11_video_texture();
     if (!chromeTexture) {
         qWarning("VULKAN: No D3D texture.");
         return nullptr;
@@ -231,7 +264,7 @@ QSGTexture *NativeSkiaOutputDeviceVulkan::texture(QQuickWindow *win, uint32_t te
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
 
-#if defined(USE_OZONE)
+#if BUILDFLAG(IS_OZONE)
     if (usingDrmModifier)
         importedImageCreateInfo.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
     else if (vkImageInfo.fAlloc.fMemory != VK_NULL_HANDLE)
@@ -245,7 +278,7 @@ QSGTexture *NativeSkiaOutputDeviceVulkan::texture(QQuickWindow *win, uint32_t te
     if (result != VK_SUCCESS)
         qFatal("VULKAN: vkCreateImage failed result: %d", static_cast<int>(result));
 
-#if defined(USE_OZONE)
+#if BUILDFLAG(IS_OZONE)
     VkImportMemoryFdInfoKHR importMemoryHandleInfo = {
         .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
         .pNext = nullptr,
@@ -308,9 +341,19 @@ QSGTexture *NativeSkiaOutputDeviceVulkan::texture(QQuickWindow *win, uint32_t te
 
     df->vkBindImageMemory(qtVulkanDevice, importedImage, importedImageMemory, 0);
 
-    QQuickWindow::CreateTextureOptions texOpts(textureOptions);
-    QSGTexture *texture = QNativeInterface::QSGVulkanTexture::fromNative(
-            importedImage, importedImageCreateInfo.initialLayout, win, size(), texOpts);
+    QRhiTexture::NativeTexture nativeTexture = {
+        .object = quint64(importedImage),
+        .layout = importedImageCreateInfo.initialLayout,
+    };
+
+    QSGTexture *texture = nullptr;
+    QRhiTexture *rhiTexture =
+            win->rhi()->newTexture(toRhiTextureFormat(importedImageCreateInfo.format), size());
+    if (rhiTexture->createFrom(nativeTexture)) {
+        QQuickWindow::CreateTextureOptions texOpts(textureOptions);
+        texture = win->createTextureFromRhiTexture(rhiTexture, texOpts);
+    } else
+        qWarning("VULKAN: Failed to create QRhiTexture from VkImage.");
 
     m_frontBuffer->textureCleanupCallback = [=]() {
         df->vkDestroyImage(qtVulkanDevice, importedImage, nullptr);

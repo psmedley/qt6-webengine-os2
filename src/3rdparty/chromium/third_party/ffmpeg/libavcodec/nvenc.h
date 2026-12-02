@@ -39,48 +39,46 @@ typedef void ID3D11Device;
 #include "avcodec.h"
 
 #define MAX_REGISTERED_FRAMES 64
-#define RC_MODE_DEPRECATED 0x800000
-#define RCD(rc_mode) ((rc_mode) | RC_MODE_DEPRECATED)
 
 #define NVENCAPI_CHECK_VERSION(major, minor) \
     ((major) < NVENCAPI_MAJOR_VERSION || ((major) == NVENCAPI_MAJOR_VERSION && (minor) <= NVENCAPI_MINOR_VERSION))
 
-// SDK 8.1 compile time feature checks
-#if NVENCAPI_CHECK_VERSION(8, 1)
-#define NVENC_HAVE_BFRAME_REF_MODE
-#define NVENC_HAVE_QP_MAP_MODE
-#endif
-
-// SDK 9.0 compile time feature checks
-#if NVENCAPI_CHECK_VERSION(9, 0)
-#define NVENC_HAVE_HEVC_BFRAME_REF_MODE
-#endif
-
-// SDK 9.1 compile time feature checks
-#if NVENCAPI_CHECK_VERSION(9, 1)
-#define NVENC_HAVE_MULTIPLE_REF_FRAMES
-#define NVENC_HAVE_CUSTREAM_PTR
-#define NVENC_HAVE_GETLASTERRORSTRING
-#endif
-
-// SDK 10.0 compile time feature checks
-#if NVENCAPI_CHECK_VERSION(10, 0)
-#define NVENC_HAVE_NEW_PRESETS
-#define NVENC_HAVE_MULTIPASS
-#define NVENC_HAVE_LDKFS
-#define NVENC_HAVE_H264_LVL6
-#define NVENC_HAVE_HEVC_CONSTRAINED_ENCODING
-#endif
-
-// SDK 11.1 compile time feature checks
-#if NVENCAPI_CHECK_VERSION(11, 1)
-#define NVENC_HAVE_QP_CHROMA_OFFSETS
-#define NVENC_HAVE_SINGLE_SLICE_INTRA_REFRESH
+// SDK 12.0 compile time feature checks
+#if NVENCAPI_CHECK_VERSION(12, 0)
+#define NVENC_HAVE_HEVC_OUTPUT_RECOVERY_POINT_SEI
 #endif
 
 // SDK 12.1 compile time feature checks
 #if NVENCAPI_CHECK_VERSION(12, 1)
-#define NVENC_NO_DEPRECATED_RC
+#define NVENC_HAVE_SPLIT_FRAME_ENCODING
+#endif
+
+// SDK 12.2 compile time feature checks
+#if NVENCAPI_CHECK_VERSION(12, 2)
+#define NVENC_HAVE_NEW_BIT_DEPTH_API
+#define NVENC_HAVE_TEMPORAL_FILTER
+#define NVENC_HAVE_LOOKAHEAD_LEVEL
+#define NVENC_HAVE_UHQ_TUNING
+#define NVENC_HAVE_UNIDIR_B
+#define NVENC_HAVE_TIME_CODE // added in 12.0, but incomplete until 12.2
+#endif
+
+// SDK 13.0 compile time feature checks
+#if NVENCAPI_CHECK_VERSION(13, 0)
+#define NVENC_HAVE_H264_10BIT_SUPPORT
+#define NVENC_HAVE_422_SUPPORT
+#define NVENC_HAVE_SFE_FOUR_WAYS_SUPPORT
+#define NVENC_HAVE_AV1_UHQ_TUNING
+#define NVENC_HAVE_H264_AND_AV1_TEMPORAL_FILTER
+#define NVENC_HAVE_HEVC_AND_AV1_MASTERING_METADATA
+#define NVENC_HAVE_MVHEVC
+#endif
+
+// SDK 13.1 compile time feature checks
+#if NVENCAPI_CHECK_VERSION(13, 1)
+#define NVENC_NEW_COUNTING_TYPE
+#define NVENC_HAVE_AV1_HGOP_SUPPORT
+#define NVENC_HAVE_CUDA_ARRAY_INPUT_SUPPORT
 #endif
 
 typedef struct NvencSurface
@@ -100,10 +98,6 @@ typedef struct NvencFrameData
 {
     int64_t duration;
 
-#if FF_API_REORDERED_OPAQUE
-    int64_t reordered_opaque;
-#endif
-
     void        *frame_opaque;
     AVBufferRef *frame_opaque_ref;
 } NvencFrameData;
@@ -118,19 +112,9 @@ typedef struct NvencDynLoadFunctions
 } NvencDynLoadFunctions;
 
 enum {
-    PRESET_DEFAULT = 0,
-    PRESET_SLOW,
+    PRESET_SLOW = 0,
     PRESET_MEDIUM,
     PRESET_FAST,
-    PRESET_HP,
-    PRESET_HQ,
-    PRESET_BD ,
-    PRESET_LOW_LATENCY_DEFAULT ,
-    PRESET_LOW_LATENCY_HQ ,
-    PRESET_LOW_LATENCY_HP,
-    PRESET_LOSSLESS_DEFAULT,
-    PRESET_LOSSLESS_HP,
-#ifdef NVENC_HAVE_NEW_PRESETS
     PRESET_P1,
     PRESET_P2,
     PRESET_P3,
@@ -138,13 +122,18 @@ enum {
     PRESET_P5,
     PRESET_P6,
     PRESET_P7,
-#endif
 };
 
 enum {
     NV_ENC_H264_PROFILE_BASELINE,
     NV_ENC_H264_PROFILE_MAIN,
     NV_ENC_H264_PROFILE_HIGH,
+#ifdef NVENC_HAVE_H264_10BIT_SUPPORT
+    NV_ENC_H264_PROFILE_HIGH_10,
+#endif
+#ifdef NVENC_HAVE_422_SUPPORT
+    NV_ENC_H264_PROFILE_HIGH_422,
+#endif
     NV_ENC_H264_PROFILE_HIGH_444P,
 };
 
@@ -152,6 +141,11 @@ enum {
     NV_ENC_HEVC_PROFILE_MAIN,
     NV_ENC_HEVC_PROFILE_MAIN_10,
     NV_ENC_HEVC_PROFILE_REXT,
+#ifdef NVENC_HAVE_MVHEVC
+    NV_ENC_HEVC_PROFILE_MULTIVIEW_MAIN,
+#endif
+
+    NV_ENC_HEVC_PROFILE_COUNT
 };
 
 enum {
@@ -159,8 +153,6 @@ enum {
     NVENC_LOSSLESS   = 2,
     NVENC_ONE_PASS   = 4,
     NVENC_TWO_PASSES = 8,
-
-    NVENC_DEPRECATED_PRESET = 0x8000,
 };
 
 enum {
@@ -200,6 +192,9 @@ typedef struct NvencContext
     AVFifo *output_surface_queue;
     AVFifo *output_surface_ready_queue;
     AVFifo *timestamp_list;
+    // This is for DTS calculating, reset after flush
+    uint64_t output_frame_num;
+    int64_t initial_delay_time;
 
     NV_ENC_SEI_PAYLOAD *sei_data;
     int sei_data_size;
@@ -221,15 +216,16 @@ typedef struct NvencContext
 
     void *nvencoder;
 
+    uint32_t frame_idx_counter;
+    uint32_t next_view_id;
+
     int preset;
     int profile;
     int level;
     int tier;
     int rc;
-    int cbr;
     int tile_rows;
     int tile_cols;
-    int twopass;
     int device;
     int flags;
     int async_depth;
@@ -246,6 +242,8 @@ typedef struct NvencContext
     float quality;
     int aud;
     int bluray_compat;
+    int qmin;
+    int qmax;
     int init_qp_p;
     int init_qp_b;
     int init_qp_i;
@@ -270,6 +268,14 @@ typedef struct NvencContext
     int highbitdepth;
     int max_slice_size;
     int rgb_mode;
+    int tf_level;
+    int lookahead_level;
+    int unidir_b;
+    int split_encode_mode;
+    int mdm, cll;
+    int cbr_padding;
+    int multiview, multiview_supported;
+    int display_sei_sent;
 } NvencContext;
 
 int ff_nvenc_encode_init(AVCodecContext *avctx);

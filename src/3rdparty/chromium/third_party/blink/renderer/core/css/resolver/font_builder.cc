@@ -53,12 +53,16 @@ void FontBuilder::DidChangeWritingMode() {
   Set(PropertySetFlag::kWritingMode);
 }
 
+void FontBuilder::DidChangeTextSizeAdjust() {
+  // text-size-adjust affects font-size during style building, and needs to
+  // invalidate the font description.
+  Set(PropertySetFlag::kTextSizeAdjust);
+}
+
 FontFamily FontBuilder::StandardFontFamily() const {
-  FontFamily family;
   const AtomicString& standard_font_family = StandardFontFamilyName();
-  family.SetFamily(standard_font_family,
-                   FontFamily::InferredTypeFor(standard_font_family));
-  return family;
+  return FontFamily(standard_font_family,
+                    FontFamily::InferredTypeFor(standard_font_family));
 }
 
 AtomicString FontBuilder::StandardFontFamilyName() const {
@@ -74,9 +78,6 @@ AtomicString FontBuilder::StandardFontFamilyName() const {
 AtomicString FontBuilder::GenericFontFamilyName(
     FontDescription::GenericFamilyType generic_family) const {
   switch (generic_family) {
-    default:
-      NOTREACHED();
-      [[fallthrough]];
     case FontDescription::kNoFamily:
       return AtomicString();
     // While the intention is to phase out kWebkitBodyFamily, it should still
@@ -93,6 +94,8 @@ AtomicString FontBuilder::GenericFontFamilyName(
       return font_family_names::kCursive;
     case FontDescription::kFantasyFamily:
       return font_family_names::kFantasy;
+    default:
+      NOTREACHED();
   }
 }
 
@@ -214,15 +217,15 @@ void FontBuilder::SetFontOpticalSizing(OpticalSizing font_optical_sizing) {
   font_description_.SetFontOpticalSizing(font_optical_sizing);
 }
 
-void FontBuilder::SetFontPalette(scoped_refptr<FontPalette> palette) {
+void FontBuilder::SetFontPalette(scoped_refptr<const FontPalette> palette) {
   Set(PropertySetFlag::kFontPalette);
-  font_description_.SetFontPalette(palette);
+  font_description_.SetFontPalette(std::move(palette));
 }
 
 void FontBuilder::SetFontVariantAlternates(
-    scoped_refptr<FontVariantAlternates> variant_alternates) {
+    scoped_refptr<const FontVariantAlternates> variant_alternates) {
   Set(PropertySetFlag::kFontVariantAlternates);
-  font_description_.SetFontVariantAlternates(variant_alternates);
+  font_description_.SetFontVariantAlternates(std::move(variant_alternates));
 }
 
 void FontBuilder::SetFontSmoothing(FontSmoothingMode font_smoothing_mode) {
@@ -231,13 +234,13 @@ void FontBuilder::SetFontSmoothing(FontSmoothingMode font_smoothing_mode) {
 }
 
 void FontBuilder::SetFeatureSettings(
-    scoped_refptr<FontFeatureSettings> settings) {
+    scoped_refptr<const FontFeatureSettings> settings) {
   Set(PropertySetFlag::kFeatureSettings);
   font_description_.SetFeatureSettings(std::move(settings));
 }
 
 void FontBuilder::SetVariationSettings(
-    scoped_refptr<FontVariationSettings> settings) {
+    scoped_refptr<const FontVariationSettings> settings) {
   Set(PropertySetFlag::kVariationSettings);
   font_description_.SetVariationSettings(std::move(settings));
 }
@@ -282,16 +285,29 @@ void FontBuilder::SetVariantPosition(
   font_description_.SetVariantPosition(variant_position);
 }
 
+void FontBuilder::SetVariantEmoji(FontVariantEmoji variant_emoji) {
+  Set(PropertySetFlag::kVariantEmoji);
+
+  font_description_.SetVariantEmoji(variant_emoji);
+}
+
 float FontBuilder::GetComputedSizeFromSpecifiedSize(
-    FontDescription& font_description,
-    float effective_zoom,
+    const FontDescription& font_description,
+    const ComputedStyleBuilder& builder,
     float specified_size) {
   DCHECK(document_);
-  float zoom_factor = effective_zoom;
+  float zoom_factor = builder.EffectiveZoom();
   // Apply the text zoom factor preference. The preference is exposed in
   // accessibility settings in Chrome for Android to improve readability.
   if (LocalFrame* frame = document_->GetFrame()) {
     zoom_factor *= frame->TextZoomFactor();
+  }
+
+  if (!builder.GetTextSizeAdjust().IsAuto()) {
+    Settings* settings = document_->GetSettings();
+    if (settings && settings->GetTextAutosizingEnabled()) {
+      zoom_factor *= builder.GetTextSizeAdjust().Multiplier();
+    }
   }
 
   return FontSizeFunctions::GetComputedSizeFromSpecifiedSize(
@@ -308,12 +324,6 @@ void FontBuilder::CheckForGenericFamilyChange(
   }
 
   if (new_description.IsMonospace() == parent_description.IsMonospace()) {
-    return;
-  }
-
-  // For now, lump all families but monospace together.
-  if (new_description.GenericFamily() != FontDescription::kMonospaceFamily &&
-      parent_description.GenericFamily() != FontDescription::kMonospaceFamily) {
     return;
   }
 
@@ -382,7 +392,7 @@ void FontBuilder::UpdateAdjustedSize(FontDescription& font_description,
   FontSizeAdjust size_adjust = font_description.SizeAdjust();
   if (size_adjust.IsFromFont() &&
       size_adjust.Value() == FontSizeAdjust::kFontSizeAdjustNone) {
-    absl::optional<float> aspect_value = FontSizeFunctions::FontAspectValue(
+    std::optional<float> aspect_value = FontSizeFunctions::FontAspectValue(
         font_data, size_adjust.GetMetric(), font_description.ComputedSize());
     font_description.SetSizeAdjust(FontSizeAdjust(
         aspect_value.has_value() ? aspect_value.value()
@@ -399,8 +409,7 @@ void FontBuilder::UpdateAdjustedSize(FontDescription& font_description,
 void FontBuilder::UpdateComputedSize(FontDescription& font_description,
                                      const ComputedStyleBuilder& builder) {
   float computed_size = GetComputedSizeFromSpecifiedSize(
-      font_description, builder.EffectiveZoom(),
-      font_description.SpecifiedSize());
+      font_description, builder, font_description.SpecifiedSize());
   computed_size = TextAutosizer::ComputeAutosizedFontSize(
       computed_size, builder.TextAutosizingMultiplier(),
       builder.EffectiveZoom());
@@ -581,7 +590,14 @@ bool FontBuilder::UpdateFontDescription(FontDescription& description,
       description.SetVariantPosition(font_description_.VariantPosition());
     }
   }
-  if (!modified && !IsSet(PropertySetFlag::kEffectiveZoom)) {
+  if (IsSet(PropertySetFlag::kVariantEmoji)) {
+    if (description.VariantEmoji() != font_description_.VariantEmoji()) {
+      modified = true;
+      description.SetVariantEmoji(font_description_.VariantEmoji());
+    }
+  }
+  if (!modified && !IsSet(PropertySetFlag::kEffectiveZoom) &&
+      !IsSet(PropertySetFlag::kTextSizeAdjust)) {
     return false;
   }
 

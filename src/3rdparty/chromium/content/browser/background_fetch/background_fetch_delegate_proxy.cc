@@ -19,6 +19,7 @@
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/download_manager_delegate.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "third_party/blink/public/mojom/blob/serialized_blob.mojom.h"
@@ -77,8 +78,9 @@ void BackgroundFetchDelegateProxy::GetPermissionForOrigin(
         ->GetDelegate()
         ->CheckDownloadAllowed(
             std::move(web_contents_getter), origin.GetURL(), "GET",
-            std::nullopt, false /* from_download_cross_origin_redirect */,
-            true /* content_initiated */,
+            std::nullopt, /* from_download_cross_origin_redirect= */ false,
+            /* content_initiated= */ true, /* mime_type= */ std::string(),
+            /* page_transition= */ std::nullopt,
             base::BindOnce(&BackgroundFetchDelegateProxy::
                                DidGetPermissionFromDownloadRequestLimiter,
                            weak_ptr_factory_.GetWeakPtr(),
@@ -91,13 +93,16 @@ void BackgroundFetchDelegateProxy::GetPermissionForOrigin(
   if (auto* controller = GetPermissionController()) {
     blink::mojom::PermissionStatus permission_status =
         blink::mojom::PermissionStatus::DENIED;
+    const auto descriptor = content::PermissionDescriptorUtil::
+        CreatePermissionDescriptorForPermissionType(
+            blink::PermissionType::BACKGROUND_FETCH);
     if (rfh) {
       DCHECK(origin == rfh->GetLastCommittedOrigin());
-      permission_status = controller->GetPermissionStatusForCurrentDocument(
-          blink::PermissionType::BACKGROUND_FETCH, rfh);
+      permission_status =
+          controller->GetPermissionStatusForCurrentDocument(descriptor, rfh);
     } else if (rph) {
-      permission_status = controller->GetPermissionStatusForWorker(
-          blink::PermissionType::BACKGROUND_FETCH, rph, origin);
+      permission_status =
+          controller->GetPermissionStatusForWorker(descriptor, rph, origin);
     }
     switch (permission_status) {
       case blink::mojom::PermissionStatus::GRANTED:
@@ -192,10 +197,13 @@ void BackgroundFetchDelegateProxy::StartRequest(
     headers.SetHeader("Origin", origin.Serialize());
   }
 
+  CHECK(fetch_request->mode != network::mojom::RequestMode::kNoCors &&
+        fetch_request->mode != network::mojom::RequestMode::kNavigate);
+
   delegate->DownloadUrl(
       job_unique_id, request->download_guid(), fetch_request->method,
-      fetch_request->url, fetch_request->credentials_mode, traffic_annotation,
-      headers,
+      fetch_request->url, fetch_request->credentials_mode, fetch_request->mode,
+      traffic_annotation, headers,
       /* has_request_body= */ request->request_body_size() > 0u);
 }
 

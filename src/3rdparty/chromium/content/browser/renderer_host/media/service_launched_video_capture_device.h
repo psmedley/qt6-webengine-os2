@@ -43,6 +43,7 @@ class ServiceLaunchedVideoCaptureDevice : public LaunchedVideoCaptureDevice {
       base::OnceCallback<void(media::mojom::ApplySubCaptureTargetResult)>
           callback) override;
   void RequestRefreshFrame() override;
+  void InvalidateBuffers() override;
 
   void SetDesktopCaptureWindowIdAsync(gfx::NativeViewId window_id,
                                       base::OnceClosure done_cb) override;
@@ -65,8 +66,6 @@ class ServiceLaunchedVideoCaptureDevice : public LaunchedVideoCaptureDevice {
   mojo::Remote<video_capture::mojom::PushVideoStreamSubscription> subscription_;
   base::OnceClosure connection_lost_cb_;
   SEQUENCE_CHECKER(sequence_checker_);
-
-  media::VideoCaptureFeedback last_feedback_;
 };
 
 }  // namespace content

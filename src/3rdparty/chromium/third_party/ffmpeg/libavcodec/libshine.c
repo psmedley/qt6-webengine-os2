@@ -66,7 +66,7 @@ static int libshine_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
                                  const AVFrame *frame, int *got_packet_ptr)
 {
     SHINEContext *s = avctx->priv_data;
-    MPADecodeHeader hdr;
+    MPADecodeHeader2 hdr;
     unsigned char *data;
     int written;
     int ret, len;
@@ -92,7 +92,7 @@ static int libshine_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
 
     if (s->buffer_index < 4 || !s->afq.frame_count)
         return 0;
-    if (avpriv_mpegaudio_decode_header(&hdr, AV_RB32(s->buffer))) {
+    if (ff_mpegaudio_decode_header(&hdr, AV_RB32(s->buffer))) {
         av_log(avctx, AV_LOG_ERROR, "free format output not supported\n");
         return -1;
     }
@@ -105,8 +105,9 @@ static int libshine_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
         s->buffer_index -= len;
         memmove(s->buffer, s->buffer + len, s->buffer_index);
 
-        ff_af_queue_remove(&s->afq, avctx->frame_size, &avpkt->pts,
-                           &avpkt->duration);
+        ret = ff_af_queue_remove(&s->afq, avctx->frame_size, avpkt);
+        if (ret < 0)
+            return ret;
 
         *got_packet_ptr = 1;
     }
@@ -137,13 +138,8 @@ const FFCodec ff_libshine_encoder = {
     .init                  = libshine_encode_init,
     FF_CODEC_ENCODE_CB(libshine_encode_frame),
     .close                 = libshine_encode_close,
-    .p.sample_fmts         = (const enum AVSampleFormat[]){ AV_SAMPLE_FMT_S16P,
-                                                            AV_SAMPLE_FMT_NONE },
-    .p.supported_samplerates = libshine_sample_rates,
-    CODEC_OLD_CHANNEL_LAYOUTS(AV_CH_LAYOUT_MONO, AV_CH_LAYOUT_STEREO)
-    .p.ch_layouts          = (const AVChannelLayout[]) { AV_CHANNEL_LAYOUT_MONO,
-                                                         AV_CHANNEL_LAYOUT_STEREO,
-                                                         { 0 },
-    },
+    CODEC_SAMPLEFMTS(AV_SAMPLE_FMT_S16P),
+    CODEC_SAMPLERATES_ARRAY(libshine_sample_rates),
+    CODEC_CH_LAYOUTS(AV_CHANNEL_LAYOUT_MONO, AV_CHANNEL_LAYOUT_STEREO),
     .p.wrapper_name        = "libshine",
 };

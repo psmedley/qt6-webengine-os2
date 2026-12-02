@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "qquickwebengineprofile.h"
 #include "qquickwebengineprofile_p.h"
@@ -23,8 +24,13 @@
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
 #include <QtQml/qqmlengine.h>
+#include <QtQml/qqmlinfo.h>
 
 using QtWebEngineCore::ProfileAdapter;
+
+#if QT_CONFIG(webengine_extensions)
+#include <QtWebEngineCore/qwebengineextensionmanager.h>
+#endif
 
 QT_BEGIN_NAMESPACE
 
@@ -75,7 +81,7 @@ QT_BEGIN_NAMESPACE
     \c off-the-record is set.
     \value DiskHttpCache Use a disk cache. This is the default if \c off-the-record
     is not set. Falls back to \c MemoryHttpCache if \c off-the-record is set.
-    \value NoCache Disable both in-memory and disk caching. (Added in Qt 5.7)
+    \value NoCache Disable both in-memory and disk caching.
 */
 
 /*!
@@ -89,6 +95,9 @@ QT_BEGIN_NAMESPACE
     \value  AllowPersistentCookies
             Cookies marked persistent are saved to and restored from disk, whereas session cookies
             are only stored to disk for crash recovery. This is the default setting.
+    \value [since 6.11] OnlyPersistentCookies
+            Cookies marked persistent are saved to and restored from disk, whereas session cookies
+            are never stored to disk, even for crash recovery.
     \value  ForcePersistentCookies
             Both session and persistent cookies are saved to and restored from disk.
 */
@@ -359,6 +368,9 @@ QQuickWebEngineScriptCollection *QQuickWebEngineProfilePrivate::getUserScripts()
 
     Each web engine view has an associated profile. Views that do not have a specific profile set
     share a common one, which is off-the-record by default.
+
+    \note It is recommended to use the new \l {WebEngineProfilePrototype} for profile creation
+    from 6.9
 */
 
 /*!
@@ -407,6 +419,27 @@ QQuickWebEngineScriptCollection *QQuickWebEngineProfilePrivate::getUserScripts()
 QQuickWebEngineProfile::QQuickWebEngineProfile(QObject *parent)
     : QObject(parent),
       d_ptr(new QQuickWebEngineProfilePrivate(new QtWebEngineCore::ProfileAdapter()))
+{
+    qmlWarning(this) << QStringLiteral(
+            "Please use WebEngineProfilePrototype for profile creation from 6.9, as this function "
+            "will be deprecated in the future releases");
+    d_ptr->q_ptr = this;
+}
+
+/*!
+    Constructs a new profile with the storage name \a storageName and parent \a parent.
+
+    The storage name must be unique.
+
+    A disk-based QQuickWebEngineProfile should be destroyed on or before application exit, otherwise the cache
+    and persistent data may not be fully flushed to disk.
+
+    \since QtWebEngine 6.9
+    \sa storageName()
+*/
+QQuickWebEngineProfile::QQuickWebEngineProfile(const QString &storageName, QObject *parent)
+    : QObject(parent)
+    , d_ptr(new QQuickWebEngineProfilePrivate(new QtWebEngineCore::ProfileAdapter(storageName)))
 {
     d_ptr->q_ptr = this;
 }
@@ -541,7 +574,7 @@ void QQuickWebEngineProfile::setOffTheRecord(bool offTheRecord)
 /*!
     \qmlproperty string WebEngineProfile::persistentStoragePath
 
-    The path to the location where the persistent data for the browser and web content are
+    The path to the location where the persistent data for web content is
     stored. Persistent data includes persistent cookies, HTML5 local storage, and visited links.
 
     By default, the storage is located below
@@ -552,7 +585,7 @@ void QQuickWebEngineProfile::setOffTheRecord(bool offTheRecord)
 /*!
     \property QQuickWebEngineProfile::persistentStoragePath
 
-    The path to the location where the persistent data for the browser and web content are
+    The path to the location where the persistent data for web content is
     stored. Persistent data includes persistent cookies, HTML5 local storage, and visited links.
 
     By default, the storage is located below
@@ -613,7 +646,7 @@ void QQuickWebEngineProfile::setCachePath(const QString &path)
 /*!
     \qmlproperty string WebEngineProfile::httpUserAgent
 
-    The user-agent string sent with HTTP to identify the browser.
+    The user-agent string sent with HTTP to identify the application.
 
     \note On Windows 8.1 and newer, the default user agent will always report
     "Windows NT 6.2" (Windows 8), unless the application does contain a manifest
@@ -623,7 +656,7 @@ void QQuickWebEngineProfile::setCachePath(const QString &path)
 /*!
     \property QQuickWebEngineProfile::httpUserAgent
 
-    The user-agent string sent with HTTP to identify the browser.
+    The user-agent string sent with HTTP to identify the application.
 */
 
 QString QQuickWebEngineProfile::httpUserAgent() const
@@ -691,6 +724,9 @@ void QQuickWebEngineProfile::setHttpCacheType(QQuickWebEngineProfile::HttpCacheT
             Cookies marked persistent are saved to and restored from disk, whereas session cookies
             are only stored to disk for crash recovery.
             This is the default value for non off-the-record profile with storageName.
+    \value  WebEngineProfile.OnlyPersistentCookies
+            Cookies marked persistent are saved to and restored from disk, whereas session cookies
+            are never stored to disk, even for crash recovery.
     \value WebEngineProfile.ForcePersistentCookies
             Both session and persistent cookies are saved to and restored from disk.
 */
@@ -958,7 +994,7 @@ QString QQuickWebEngineProfile::downloadPath() const
 
     Whether the push messaging service is enabled.
     \note By default the push messaging service is disabled.
-    \note \QWE uses the \l {https://firebase.google.com}{Firebase Cloud Messaging (FCM)} as a browser push service.
+    \note \QWE uses the \l {https://firebase.google.com}{Firebase Cloud Messaging (FCM)} as a notification push service.
     Therefore, all push messages will go through the Google push service and its respective servers.
 */
 
@@ -968,7 +1004,7 @@ QString QQuickWebEngineProfile::downloadPath() const
 
     Whether the push messaging service is enabled.
     \note By default the push messaging service is disabled.
-    \note \QWE uses the \l {https://firebase.google.com}{Firebase Cloud Messaging (FCM)} as a browser push service.
+    \note \QWE uses the \l {https://firebase.google.com}{Firebase Cloud Messaging (FCM)} as a notification push service.
     Therefore, all push messages will go through the Google push service and its respective servers.
 */
 
@@ -1100,10 +1136,15 @@ QQuickWebEngineSettings *QQuickWebEngineProfile::settings() const
 }
 
 /*!
+    \property QQuickWebEngineProfile::userScripts
+
+    \brief The collection of QWebEngineScript objects that are injected into
+    all pages that share this profile.
+*/
+/*!
     \qmlproperty WebEngineScriptCollection WebEngineProfile::userScripts
     \since 1.5
-
-    Returns the collection of WebEngineScript objects that are injected into
+    \brief The collection of WebEngineScript objects that are injected into
     all pages that share this profile.
 */
 
@@ -1128,7 +1169,8 @@ QWebEngineClientCertificateStore *QQuickWebEngineProfile::clientCertificateStore
 }
 
 /*!
-    Return the Client Hints settings associated with this browsing context.
+    \property QQuickWebEngineProfile::clientHints
+    \brief The Client Hints settings associated with this browsing context.
 
     \since 6.8
     \sa QWebEngineClientHints
@@ -1137,6 +1179,23 @@ QWebEngineClientHints *QQuickWebEngineProfile::clientHints() const
 {
     Q_D(const QQuickWebEngineProfile);
     return d->m_clientHints.data();
+}
+
+/*!
+    \property QQuickWebEngineProfile::extensionManager
+    \brief The extension manager associated with this profile.
+
+    \since 6.10
+    \sa QWebEngineExtensionManager
+*/
+QWebEngineExtensionManager *QQuickWebEngineProfile::extensionManager()
+{
+#if QT_CONFIG(webengine_extensions)
+    Q_D(QQuickWebEngineProfile);
+    return d->profileAdapter()->extensionManager();
+#else
+    return nullptr;
+#endif
 }
 
 /*!
@@ -1178,7 +1237,7 @@ QWebEnginePermission QQuickWebEngineProfile::queryPermission(const QUrl &securit
         return QWebEnginePermission(new QWebEnginePermissionPrivate());
     }
 
-    auto *pvt = new QWebEnginePermissionPrivate(securityOrigin, permissionType, nullptr, d->profileAdapter());
+    auto *pvt = new QWebEnginePermissionPrivate(securityOrigin, permissionType, d->profileAdapter());
     return QWebEnginePermission(pvt);
 }
 

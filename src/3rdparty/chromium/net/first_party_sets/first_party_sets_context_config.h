@@ -5,12 +5,12 @@
 #ifndef NET_FIRST_PARTY_SETS_FIRST_PARTY_SETS_CONTEXT_CONFIG_H_
 #define NET_FIRST_PARTY_SETS_FIRST_PARTY_SETS_CONTEXT_CONFIG_H_
 
-#include "build/build_config.h"
+#include <optional>
+
 #include "base/containers/flat_map.h"
 #include "base/functional/function_ref.h"
 #include "net/base/schemeful_site.h"
 #include "net/first_party_sets/first_party_set_entry_override.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
 
 namespace mojo {
 template <typename DataViewType, typename T>
@@ -27,8 +27,12 @@ namespace net {
 class NET_EXPORT FirstPartySetsContextConfig {
  public:
   FirstPartySetsContextConfig();
-  explicit FirstPartySetsContextConfig(
-      base::flat_map<SchemefulSite, FirstPartySetEntryOverride> customizations);
+
+  // Factory method that validates all preconditions, returning `std::nullopt`
+  // if any are violated.
+  static std::optional<FirstPartySetsContextConfig> Create(
+      base::flat_map<SchemefulSite, FirstPartySetEntryOverride> customizations,
+      base::flat_map<SchemefulSite, SchemefulSite> aliases = {});
 
   FirstPartySetsContextConfig(FirstPartySetsContextConfig&& other);
   FirstPartySetsContextConfig& operator=(FirstPartySetsContextConfig&& other);
@@ -37,11 +41,7 @@ class NET_EXPORT FirstPartySetsContextConfig {
 
   FirstPartySetsContextConfig Clone() const;
 
-#if BUILDFLAG(IS_MAC_13)
-  bool operator==(const FirstPartySetsContextConfig& other) const = default;
-#else
   bool operator==(const FirstPartySetsContextConfig& other) const;
-#endif
 
   bool empty() const { return customizations_.empty(); }
 
@@ -49,7 +49,7 @@ class NET_EXPORT FirstPartySetsContextConfig {
   // - nullopt if no override was found.
   // - optional(override) if an override was found. The override may be a
   //     deletion or a modification/addition.
-  absl::optional<FirstPartySetEntryOverride> FindOverride(
+  std::optional<FirstPartySetEntryOverride> FindOverride(
       const SchemefulSite& site) const;
 
   // Returns whether an override can be found for the given site in this
@@ -66,13 +66,26 @@ class NET_EXPORT FirstPartySetsContextConfig {
       base::FunctionRef<bool(const SchemefulSite&,
                              const FirstPartySetEntryOverride&)> f) const;
 
+  // Synchronously iterates over all the aliases, calling `f` on each pair of
+  // (alias, canonical site).
+  void ForEachAlias(base::FunctionRef<void(const SchemefulSite&,
+                                           const SchemefulSite&)> f) const;
+
  private:
   // mojo (de)serialization needs access to private details.
   friend struct mojo::StructTraits<
       network::mojom::FirstPartySetsContextConfigDataView,
       FirstPartySetsContextConfig>;
 
+  FirstPartySetsContextConfig(
+      base::flat_map<SchemefulSite, FirstPartySetEntryOverride> customizations,
+      base::flat_map<SchemefulSite, SchemefulSite> aliases);
+
+  // All custom entries, including aliases.
   base::flat_map<SchemefulSite, FirstPartySetEntryOverride> customizations_;
+
+  // The alias customizations.
+  base::flat_map<SchemefulSite, SchemefulSite> aliases_;
 };
 
 }  // namespace net

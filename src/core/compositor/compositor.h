@@ -31,11 +31,7 @@ class Q_WEBENGINECORE_EXPORT Compositor
 
 public:
     // Identifies the implementation type.
-    enum class Type {
-        Software,
-        OpenGL, // TODO: Legacy, remove it with DisplaySkiaOutputDevice!
-        Native
-    };
+    enum class Type { Software, Native };
 
     // Identifies a compositor.
     //
@@ -90,6 +86,8 @@ public:
 
         // There's a new frame ready, time to swapFrame().
         virtual void readyToSwap() = 0;
+        void lockForRelease();
+        void unlockForRelease();
 
     protected:
         Observer() = default;
@@ -106,8 +104,8 @@ public:
     void bind(Id id);
     void unbind();
 
-    // Observer if bound.
-    Handle<Observer> observer();
+    // Tell observer ready to swap
+    void readyToSwap();
 
     // Update to next frame if possible.
     virtual void swapFrame() = 0;

@@ -8,6 +8,11 @@
 
 #include "compiler/translator/tree_ops/RewriteStructSamplers.h"
 
+#include "GLSLANG/ShaderVars.h"
+#include "common/hash_containers.h"
+#include "common/span.h"
+#include "compiler/translator/Compiler.h"
+#include "compiler/translator/ImmutableString.h"
 #include "compiler/translator/ImmutableStringBuilder.h"
 #include "compiler/translator/SymbolTable.h"
 #include "compiler/translator/tree_util/IntermNode_util.h"
@@ -15,9 +20,10 @@
 
 namespace sh
 {
+const char kExtractedSamplerNamePrefix[] = "extractedSampler";
+
 namespace
 {
-
 // Used to map one structure type to another (one where the samplers are removed).
 struct StructureData
 {
@@ -47,14 +53,23 @@ TIntermTyped *RewriteExpressionVisitBinaryHelper(TCompiler *compiler,
                                                  const StructureUniformMap &structureUniformMap,
                                                  const ExtractedSamplerMap &extractedSamplers)
 {
-    // Only interested in EOpIndexDirectStruct binary nodes.
-    if (node->getOp() != EOpIndexDirectStruct)
+    // Only interested in EOpIndex* binary nodes.
+    switch (node->getOp())
     {
-        return nullptr;
+        case EOpIndexDirectInterfaceBlock:
+        case EOpIndexIndirect:
+        case EOpIndexDirect:
+        case EOpIndexDirectStruct:
+            break;
+        default:
+            return nullptr;
     }
 
     const TStructure *structure = node->getLeft()->getType().getStruct();
-    ASSERT(structure);
+    if (structure == nullptr)
+    {
+        return nullptr;
+    }
 
     // If the result of the index is not a sampler and the struct is not replaced, there's nothing
     // to do.
@@ -172,12 +187,10 @@ TIntermTyped *RewriteModifiedStructFieldSelectionExpression(
     const StructureUniformMap &structureUniformMap,
     const ExtractedSamplerMap &extractedSamplers)
 {
-    ASSERT(node->getOp() == EOpIndexDirectStruct);
-
     const bool isSampler = node->getType().isSampler();
 
     TIntermSymbol *baseUniform = nullptr;
-    std::string samplerName;
+    std::string samplerPath;
 
     TVector<TIntermBinary *> indexNodeStack;
 
@@ -194,15 +207,15 @@ TIntermTyped *RewriteModifiedStructFieldSelectionExpression(
             {
                 // When indexed into a struct, get the field name instead and construct the sampler
                 // name.
-                samplerName.insert(0, iter->getIndexStructFieldName().data());
-                samplerName.insert(0, "_");
+                samplerPath.insert(0, iter->getIndexStructFieldName().data());
+                samplerPath.insert(0, ".");
             }
 
             if (baseUniform)
             {
                 // If left is a symbol, we have reached the end of the chain.  Use the struct name
                 // to finish building the name of the sampler.
-                samplerName.insert(0, baseUniform->variable().name().data());
+                samplerPath.insert(0, baseUniform->variable().name().data());
             }
         }
 
@@ -213,8 +226,8 @@ TIntermTyped *RewriteModifiedStructFieldSelectionExpression(
 
     if (isSampler)
     {
-        ASSERT(extractedSamplers.find(samplerName) != extractedSamplers.end());
-        rewritten = new TIntermSymbol(extractedSamplers.at(samplerName));
+        ASSERT(extractedSamplers.find(samplerPath) != extractedSamplers.end());
+        rewritten = new TIntermSymbol(extractedSamplers.at(samplerPath));
     }
     else
     {
@@ -349,10 +362,32 @@ class RewriteStructSamplersTraverser final : public TIntermTraverser
     // Same implementation as in RewriteExpressionTraverser.  That traverser cannot replace root.
     void visitSymbol(TIntermSymbol *node) override
     {
-        ASSERT(mStructureUniformMap.find(&node->variable()) == mStructureUniformMap.end());
+        auto replacement = mStructureUniformMap.find(&node->variable());
+        if (replacement != mStructureUniformMap.end())
+        {
+            // This is a reference to the whole struct, just replace it with its replacement.
+            queueReplacement(new TIntermSymbol(replacement->second), OriginalNode::IS_DROPPED);
+        }
     }
 
   private:
+    bool isActiveUniform(const ImmutableString &rootStructureName)
+    {
+        if (!mActiveUniforms)
+        {
+            mActiveUniforms = new TSet<ImmutableString>();
+            for (const ShaderVariable &uniform : mCompiler->getUniforms())
+            {
+                if (uniform.active)
+                {
+                    mActiveUniforms->insert(uniform.name);
+                }
+            }
+        }
+
+        return mActiveUniforms->count(rootStructureName) > 0;
+    }
+
     // Removes all samplers from a struct specifier.
     void stripStructSpecifierSamplers(const TStructure *structure, TIntermSequence *newSequence)
     {
@@ -455,7 +490,8 @@ class RewriteStructSamplersTraverser final : public TIntermTraverser
 
         for (const TField *field : structure->fields())
         {
-            extractFieldSamplers(variable.name().data(), field, newSequence);
+            extractFieldSamplers(isActiveUniform(variable.name()), variable.name().data(), field,
+                                 newSequence);
         }
 
         // If there's a replacement structure (because there are non-sampler fields in the struct),
@@ -489,18 +525,22 @@ class RewriteStructSamplersTraverser final : public TIntermTraverser
     }
 
     // Extracts samplers from a field of a struct. Works with nested structs and arrays.
-    void extractFieldSamplers(const std::string &prefix,
+    void extractFieldSamplers(bool inActiveUniform,
+                              const std::string &prefix,
                               const TField *field,
                               TIntermSequence *newSequence)
     {
         const TType &fieldType = *field->type();
         if (fieldType.isSampler() || fieldType.isStructureContainingSamplers())
         {
-            std::string newPrefix = prefix + "_" + field->name().data();
+            std::string newPrefix = prefix + "." + field->name().data();
 
             if (fieldType.isSampler())
             {
-                extractSampler(newPrefix, fieldType, newSequence);
+                if (inActiveUniform)
+                {
+                    extractSampler(newPrefix, fieldType, newSequence);
+                }
             }
             else
             {
@@ -508,7 +548,7 @@ class RewriteStructSamplersTraverser final : public TIntermTraverser
                 const TStructure *structure = fieldType.getStruct();
                 for (const TField *nestedField : structure->fields())
                 {
-                    extractFieldSamplers(newPrefix, nestedField, newSequence);
+                    extractFieldSamplers(inActiveUniform, newPrefix, nestedField, newSequence);
                 }
                 exitArray(fieldType);
             }
@@ -526,7 +566,7 @@ class RewriteStructSamplersTraverser final : public TIntermTraverser
     }
 
     // Extracts a sampler from a struct. Declares the new extracted sampler.
-    void extractSampler(const std::string &newName,
+    void extractSampler(const std::string &path,
                         const TType &fieldType,
                         TIntermSequence *newSequence)
     {
@@ -541,6 +581,10 @@ class RewriteStructSamplersTraverser final : public TIntermTraverser
         GenerateArraySizesFromStack(&parentArraySizes);
         newType->makeArrays(parentArraySizes);
 
+        std::ostringstream newNameBuilder;
+        newNameBuilder << kExtractedSamplerNamePrefix << mExtractedSamplers.size();
+        const std::string newName = newNameBuilder.str();
+
         ImmutableStringBuilder nameBuilder(newName.size() + 1);
         nameBuilder << newName;
 
@@ -554,17 +598,13 @@ class RewriteStructSamplersTraverser final : public TIntermTraverser
 
         newSequence->push_back(samplerDecl);
 
-        // TODO: Use a temp name instead of generating a name as currently done.  There is no
-        // guarantee that these generated names cannot clash.  Create a mapping from the previous
-        // name to the name assigned to the temp variable so ShaderVariable::mappedName can be
-        // updated post-transformation.  http://anglebug.com/4301
-        ASSERT(mExtractedSamplers.find(newName) == mExtractedSamplers.end());
-        mExtractedSamplers[newName] = newVariable;
+        ASSERT(mExtractedSamplers.find(path) == mExtractedSamplers.end());
+        mExtractedSamplers[path] = newVariable;
     }
 
     void enterArray(const TType &arrayType)
     {
-        const TSpan<const unsigned int> &arraySizes = arrayType.getArraySizes();
+        const angle::Span<const unsigned int> &arraySizes = arrayType.getArraySizes();
         for (auto it = arraySizes.rbegin(); it != arraySizes.rend(); ++it)
         {
             unsigned int arraySize = *it;
@@ -593,6 +633,9 @@ class RewriteStructSamplersTraverser final : public TIntermTraverser
     // A stack of array sizes.  Used to figure out the array dimensions of the extracted sampler,
     // for example when it's nested in an array of structs in an array of structs.
     TVector<unsigned int> mArraySizeStack;
+
+    // Caches the names of all inactive uniforms.
+    TSet<ImmutableString> *mActiveUniforms = nullptr;
 };
 }  // anonymous namespace
 

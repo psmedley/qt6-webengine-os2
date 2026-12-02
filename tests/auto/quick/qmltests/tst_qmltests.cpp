@@ -29,19 +29,6 @@
 #include <unistd.h>
 #endif
 
-class Setup : public QObject
-{
-    Q_OBJECT
-public:
-    Setup() { }
-
-public slots:
-    void qmlEngineAvailable(QQmlEngine *engine)
-    {
-        engine->addImportPath(QDir(QT_TESTCASE_SOURCEDIR).canonicalPath() + "/mock-delegates");
-    }
-};
-
 #if defined(Q_OS_LINUX) && defined(QT_DEBUG)
 static bool debuggerPresent()
 {
@@ -170,6 +157,23 @@ private:
     bool m_visible = false;
 };
 
+class PopupWindowUtil : public QObject {
+    Q_OBJECT
+
+public:
+    Q_INVOKABLE static QQuickWindow *getActivePopupWindow() {
+        QWindowList allWindows = QGuiApplication::allWindows();
+
+        for (auto *win : allWindows) {
+            if (win->type() == Qt::ToolTip
+                    && win->transientParent() != nullptr) {
+                return static_cast<QQuickWindow *>(win);
+            }
+        }
+        return nullptr;
+    }
+};
+
 QT_BEGIN_NAMESPACE
 namespace QTest {
     int Q_TESTLIB_EXPORT defaultMouseDelay();
@@ -247,7 +251,7 @@ int main(int argc, char **argv)
 
     sigaction(SIGSEGV, &sigAction, 0);
 #endif
-    QtWebEngineQuick::initialize();
+    qputenv("QTWEBENGINE_UI_DELEGATE_MODULE", "QtWebEngine.TestMockDelegates");
     // Force to use English language for testing due to error message checks
     QLocale::setDefault(QLocale("en"));
 
@@ -262,6 +266,7 @@ int main(int argc, char **argv)
     qmlRegisterType<TempDir>("Test.util", 1, 0, "TempDir");
     qmlRegisterType<TestInputContext>("Test.util", 1, 0, "TestInputContext");
     qmlRegisterType<TestInputEvent>("Test.util", 1, 0, "TestInputEvent");
+    qmlRegisterType<PopupWindowUtil>("Test.util", 1, 0, "PopupWindowUtil");
 
     QTEST_SET_MAIN_SOURCE_PATH
     qmlRegisterSingletonType<TestEnvironment>(
@@ -281,10 +286,9 @@ int main(int argc, char **argv)
                 return new HttpsServer(":/resources/server.pem", ":/resources/server.key", "");
             });
 #endif
-    Setup setup;
-    int i = quick_test_main_with_setup(
+    int i = quick_test_main(
             argc, argv, "qmltests",
-            qPrintable(QT_TESTCASE_BUILDDIR + QLatin1String("/webengine.qmltests")), &setup);
+            qPrintable(QT_TESTCASE_BUILDDIR + QLatin1String("/webengine.qmltests")));
     return i;
 }
 

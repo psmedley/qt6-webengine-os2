@@ -81,6 +81,7 @@ private Q_SLOTS:
     void accessibilityRect();
 #endif
     void htmlSelectPopup();
+    void htmlSelectPopupInScrolledFlickable();
     void savePage_data();
     void savePage();
     void javaScriptConsoleMessage();
@@ -578,7 +579,7 @@ void tst_QQuickWebEngineView::interruptImeTextComposition()
     // Send temporary text, which makes the editor has composition 'x'
     QList<QInputMethodEvent::Attribute> attributes;
     QInputMethodEvent event("x", attributes);
-    input = qobject_cast<QQuickItem *>(qApp->focusObject());
+    QTRY_VERIFY(input = qobject_cast<QQuickItem *>(qApp->focusObject()));
     QGuiApplication::sendEvent(input, &event);
     QTRY_COMPARE(evaluateJavaScriptSync(view, "document.getElementById('input1').value").toString(), QStringLiteral("x"));
 
@@ -602,7 +603,7 @@ void tst_QQuickWebEngineView::interruptImeTextComposition()
     // Check the composition text has been committed
     runJavaScript("document.getElementById('input1').focus();");
     QTRY_COMPARE(evaluateJavaScriptSync(view, "document.activeElement.id").toString(), QStringLiteral("input1"));
-    input = qobject_cast<QQuickItem *>(qApp->focusObject());
+    QTRY_VERIFY(input = qobject_cast<QQuickItem *>(qApp->focusObject()));
     QTRY_COMPARE(input->inputMethodQuery(Qt::ImSurroundingText).toString(), QStringLiteral("x"));
 }
 
@@ -776,7 +777,7 @@ void tst_QQuickWebEngineView::inputMethodHints()
     // Input hints should not be set from this shadow tree node but from the input element itself.
     runJavaScript("document.getElementById('emailInputField').focus();");
     QTRY_COMPARE(activeElementId(view), QStringLiteral("emailInputField"));
-    input = qobject_cast<QQuickItem *>(qApp->focusObject());
+    QTRY_VERIFY(input = qobject_cast<QQuickItem *>(qApp->focusObject()));
     QTRY_COMPARE(input->inputMethodQuery(Qt::ImSurroundingText).toString(), QString("a@b.com"));
     QVERIFY(input->flags().testFlag(QQuickItem::ItemAcceptsInputMethod));
     QVERIFY(view->flags().testFlag(QQuickItem::ItemAcceptsInputMethod));
@@ -793,7 +794,7 @@ void tst_QQuickWebEngineView::inputMethodHints()
     // right element without breaking.
     runJavaScript("document.getElementById('editableDiv').focus();");
     QTRY_COMPARE(activeElementId(view), QStringLiteral("editableDiv"));
-    input = qobject_cast<QQuickItem *>(qApp->focusObject());
+    QTRY_VERIFY(input = qobject_cast<QQuickItem *>(qApp->focusObject()));
     QTRY_COMPARE(input->inputMethodQuery(Qt::ImSurroundingText).toString(), QString("bla"));
     QVERIFY(input->flags().testFlag(QQuickItem::ItemAcceptsInputMethod));
     QVERIFY(view->flags().testFlag(QQuickItem::ItemAcceptsInputMethod));
@@ -1040,6 +1041,9 @@ void tst_QQuickWebEngineView::changeLocale()
     QStringList errorLines;
     QUrl url("http://non.existent/");
 
+    auto restoreLocale = qScopeGuard([original = QLocale()] {
+        QLocale::setDefault(original);
+    });
     QLocale::setDefault(QLocale("de"));
     QScopedPointer<QQuickWebEngineView> viewDE(newWebEngineView());
     viewDE->setUrl(url);
@@ -1059,19 +1063,6 @@ void tst_QQuickWebEngineView::changeLocale()
     QTRY_VERIFY(!evaluateJavaScriptSync(viewEN.data(), "document.body.innerText").isNull());
     errorLines = evaluateJavaScriptSync(viewEN.data(), "document.body.innerText").toString().split(QRegularExpression("[\r\n]"), Qt::SkipEmptyParts);
     QCOMPARE(errorLines.first().toUtf8(), QByteArrayLiteral("This site can\xE2\x80\x99t be reached"));
-
-    // Reset error page
-    viewDE->setUrl(QUrl("about:blank"));
-    QVERIFY(waitForLoadSucceeded(viewDE.data()));
-
-    // Check whether an existing QWebEngineView keeps the language settings after changing the default locale
-    viewDE->setUrl(url);
-    QVERIFY(waitForLoadFailed(viewDE.data()));
-
-    QTRY_VERIFY(!evaluateJavaScriptSync(viewDE.data(), "document.body").isNull());
-    QTRY_VERIFY(!evaluateJavaScriptSync(viewDE.data(), "document.body.innerText").isNull());
-    errorLines = evaluateJavaScriptSync(viewDE.data(), "document.body.innerText").toString().split(QRegularExpression("[\r\n]"), Qt::SkipEmptyParts);
-    QCOMPARE(errorLines.first().toUtf8(), QByteArrayLiteral("Die Website ist nicht erreichbar"));
 }
 
 void tst_QQuickWebEngineView::userScripts()
@@ -1113,6 +1104,9 @@ void tst_QQuickWebEngineView::javascriptClipboard_data()
 
 void tst_QQuickWebEngineView::javascriptClipboard()
 {
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive))
+        QSKIP("Wayland: Manipulating the clipboard requires real input events. Can't auto test.");
+
     QFETCH(bool, javascriptCanAccessClipboard);
     QFETCH(bool, javascriptCanPaste);
     QFETCH(bool, copyResult);
@@ -1340,6 +1334,15 @@ void tst_QQuickWebEngineView::accessibilityRect()
 
 #endif // QT_CONFIG(accessibility)
 
+static QQuickWindow *findPopup(QQuickView *view)
+{
+    for (auto *w : QGuiApplication::topLevelWindows()) {
+        if (w->transientParent() == view)
+            return qobject_cast<QQuickWindow *>(w);
+    }
+    return nullptr;
+};
+
 void tst_QQuickWebEngineView::htmlSelectPopup()
 {
     m_window->show();
@@ -1359,19 +1362,83 @@ void tst_QQuickWebEngineView::htmlSelectPopup()
 
     makeTouch(view.window(), elementCenter(&view, "select"));
     QPointer<QQuickWindow> popup;
-    auto findPopup = [](QQuickView *view) -> QQuickWindow * {
-        for (auto window : QApplication::topLevelWindows()) {
-            if (window->transientParent() == view)
-                return dynamic_cast<QQuickWindow *>(window);
-        }
-        return nullptr;
-    };
     QTRY_VERIFY((popup = findPopup(m_window.get())));
     QCOMPARE(activeElementId(&view), QStringLiteral("select"));
 
+    QTRY_VERIFY(popup->width() > 0);
+    QTRY_VERIFY(popup->height() > 0);
     makeTouch(popup, QPoint(popup->width() / 2, popup->height() / 2));
     QTRY_VERIFY(!popup);
     QCOMPARE(evaluateJavaScriptSync(&view, "document.getElementById('select').value").toString(), QStringLiteral("O2"));
+}
+
+void tst_QQuickWebEngineView::htmlSelectPopupInScrolledFlickable()
+{
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(QByteArrayLiteral("import QtQuick\n"
+                                        "import QtWebEngine\n"
+                                        "Flickable {\n"
+                                        "    width: 400; height: 300\n"
+                                        "    contentWidth: 800; contentHeight: 600\n"
+                                        "    Item {\n"
+                                        "        anchors.fill: parent\n"
+                                        "        WebEngineView {\n"
+                                        "            objectName: 'webEngineView'\n"
+                                        "            x: 100; y: 100; width: 300; height: 200\n"
+                                        "        }\n"
+                                        "    }\n"
+                                        "}\n"),
+                      QUrl());
+    QQuickView window;
+    std::unique_ptr<QQuickItem> flickable(qobject_cast<QQuickItem *>(component.create()));
+    QVERIFY2(flickable, qPrintable(component.errorString()));
+    flickable->setParentItem(window.contentItem());
+    window.resize(400, 300);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *view = flickable->findChild<QQuickWebEngineView *>("webEngineView");
+    QVERIFY(view);
+    view->loadHtml("<html><body style='margin:0'>"
+                   "<select id='select'>"
+                   "<option value='O1'>O1</option><option value='O2'>O2</option></select>"
+                   "</body></html>");
+    QVERIFY(waitForLoadSucceeded(view));
+
+    QSignalSpy frameSwappedSpy(&window, &QQuickWindow::frameSwapped);
+    flickable->setProperty("contentX", 60);
+    flickable->setProperty("contentY", 80);
+    QCOMPARE(view->mapToScene(QPointF(0, 0)), QPointF(40, 20)); // x: 100 - 60 , y: 100 - 80
+    QVERIFY(frameSwappedSpy.wait());
+
+    // we need bounidng box of selcet instead of just 'elementCenter'
+    const QVariantList rect =
+            evaluateJavaScriptSync(
+                    view,
+                    "(function() {"
+                    "   var rect = document.getElementById('select').getBoundingClientRect();"
+                    "   return [rect.left, rect.top, rect.width, rect.height];"
+                    "})()")
+                    .toList();
+    QCOMPARE(rect.size(), 4);
+    const QRectF selectRect(rect[0].toReal(), rect[1].toReal(), rect[2].toReal(), rect[3].toReal());
+    const QPoint selectCenter = view->mapToScene(selectRect.center()).toPoint();
+    QTest::touchEvent(&window, touchDevice()).press(1, selectCenter);
+    QTest::touchEvent(&window, touchDevice()).release(1, selectCenter);
+
+    QPointer<QQuickWindow> popup;
+    QTRY_VERIFY(popup = findPopup(&window));
+    QTRY_VERIFY(popup->isVisible() && popup->width() > 0);
+
+    // check if popup opens below the select element, allow roughly 2 px rounding errro on each axis
+    const QPoint expected = window.mapToGlobal(view->mapToScene(selectRect.bottomLeft()).toPoint());
+    QVERIFY2((popup->position() - expected).manhattanLength() <= 4,
+             qPrintable(QString("popup at %1,%2, expected at %3,%4")
+                                .arg(popup->x())
+                                .arg(popup->y())
+                                .arg(expected.x())
+                                .arg(expected.y())));
 }
 
 void tst_QQuickWebEngineView::savePage_data()

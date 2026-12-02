@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2016, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -118,7 +119,7 @@ static const arg_def_t *all_args[] = {
 
 #if CONFIG_LIBYUV
 // Returns 0 on success and returns -1 on failure.
-static INLINE int libyuv_scale(const aom_image_t *src, aom_image_t *dst,
+static inline int libyuv_scale(const aom_image_t *src, aom_image_t *dst,
                                FilterModeEnum mode) {
   if (src->fmt != dst->fmt) {
     fprintf(stderr,
@@ -235,9 +236,10 @@ static int raw_read_frame(struct AvxInputContext *input_ctx, uint8_t **buffer,
       return 1;
     }
     *bytes_read = frame_size;
+    return 0;
   }
 
-  return 0;
+  return 1;
 }
 
 static int read_frame(struct AvxDecInputContext *input, uint8_t **buf,
@@ -611,24 +613,26 @@ static int main_loop(int argc, const char **argv_) {
     fprintf(stderr, "No input file specified!\n");
     usage_exit();
   }
-
-  const bool using_file = strcmp(fn, "-") != 0;
-  /* Open file */
-  infile = using_file ? fopen(fn, "rb") : set_binary_mode(stdin);
-
-  if (!infile) {
-    fatal("Failed to open input file '%s'", using_file ? fn : "stdin");
-  }
 #if CONFIG_OS_SUPPORT
   /* Make sure we don't dump to the terminal, unless forced to with -o - */
   if (!outfile_pattern && isatty(STDOUT_FILENO) && !do_md5 && !noblit) {
     fprintf(stderr,
             "Not dumping raw video to your terminal. Use '-o -' to "
             "override.\n");
+    if (framestats_file) fclose(framestats_file);
     free(argv);
     return EXIT_FAILURE;
   }
 #endif
+
+  const bool using_file = strcmp(fn, "-") != 0;
+  /* Open file */
+  infile = using_file ? fopen(fn, "rb") : set_binary_mode(stdin);
+
+  if (!infile) {
+    if (framestats_file) fclose(framestats_file);
+    fatal("Failed to open input file '%s'", using_file ? fn : "stdin");
+  }
   input.aom_input_ctx->filename = fn;
   input.aom_input_ctx->file = infile;
 
@@ -687,7 +691,7 @@ static int main_loop(int argc, const char **argv_) {
         fprintf(stderr,
                 "Failed to guess framerate -- error parsing "
                 "webm file?\n");
-        return EXIT_FAILURE;
+        goto fail2;
       }
     }
 #endif

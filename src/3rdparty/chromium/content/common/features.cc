@@ -6,6 +6,7 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
+#include "third_party/blink/public/common/features.h"
 
 namespace features {
 
@@ -24,11 +25,49 @@ BASE_FEATURE(kAndroidDownloadableFontsMatching,
              "AndroidDownloadableFontsMatching",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enables exposure of the Cross App Web Attribution Reporting in the renderer
-// without an origin trial token.
-BASE_FEATURE(kAttributionReportingCrossAppWebOverride,
-             "AttributionReportingCrossAppWebOverride",
+// Adds OOPIF support for android drag and drop.
+BASE_FEATURE(kAndroidDragDropOopif,
+             "AndroidDragDropOopif",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Synchronously continuing with navigation can lead to trying to start another
+// navigation synchronously while the first navigation is still being processed
+// on the stack. This results in re-entrancy which is unsafe and triggers a
+// CHECK.
+//
+// Embedders like Android WebView cannot guarantee that re-entrancy would never
+// occur - in particular, there are existing Android WebView apps that do the
+// problematic sync navigation. Hence Android WebView entirely disables this
+// feature via
+// ContentBrowserClient::SupportsAvoidUnnecessaryBeforeUnloadCheckSync().
+//
+// The eventual goal of this feature flag is to make it possible to continue
+// navigation synchronously for some platforms
+// (See: https://crbug.com/396998476).
+//
+// There are several modes that are described in the
+// AvoidUnnecessaryBeforeUnloadCheckSyncMode enum in the header file.
+BASE_FEATURE(kAvoidUnnecessaryBeforeUnloadCheckSync,
+             "AvoidUnnecessaryBeforeUnloadCheckSync",
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+constexpr base::FeatureParam<AvoidUnnecessaryBeforeUnloadCheckSyncMode>::Option
+    kAvoidUnnecessaryBeforeUnloadCheckSyncModeOption[] = {
+        {AvoidUnnecessaryBeforeUnloadCheckSyncMode::kDumpWithoutCrashing,
+         "DumpWithoutCrashing"},
+        {AvoidUnnecessaryBeforeUnloadCheckSyncMode::kWithSendBeforeUnload,
+         "WithSendBeforeUnload"},
+        {AvoidUnnecessaryBeforeUnloadCheckSyncMode::kWithoutSendBeforeUnload,
+         "WithoutSendBeforeUnload"},
+};
+
+BASE_FEATURE_ENUM_PARAM(
+    AvoidUnnecessaryBeforeUnloadCheckSyncMode,
+    kAvoidUnnecessaryBeforeUnloadCheckSyncMode,
+    &kAvoidUnnecessaryBeforeUnloadCheckSync,
+    "AvoidUnnecessaryBeforeUnloadCheckSyncMode",
+    AvoidUnnecessaryBeforeUnloadCheckSyncMode::kDumpWithoutCrashing,
+    &kAvoidUnnecessaryBeforeUnloadCheckSyncModeOption);
 
 // Enables controlling the time to live for pages in the BackForwardCache.
 // The time to live is defined by the param 'time_to_live_seconds'; if this
@@ -60,20 +99,22 @@ BASE_FEATURE(kBlockInsecurePrivateNetworkRequestsFromUnknown,
              "BlockInsecurePrivateNetworkRequestsFromUnknown",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// The fix to crbug.com/1248529 will be behind this default-enabled flag, in
-// case it breaks any applications in the wild.
-BASE_FEATURE(kHistoryInterventionSameDocumentFix,
-             "HistoryInterventionSameDocumentFix",
+#if BUILDFLAG(IS_ANDROID)
+// Whether to hide paste popup on GestureScrollBegin or GestureScrollUpdate.
+BASE_FEATURE(kHidePastePopupOnGSB,
+             "HidePastePopupOnGSB",
              base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
 
-// When enabled, keyboard user activation will be verified by the browser side.
-BASE_FEATURE(kBrowserVerifiedUserActivationKeyboard,
-             "BrowserVerifiedUserActivationKeyboard",
+// Holdback the removal of debug reason strings in crrev.com/c/6312375
+// to measure the impact.
+BASE_FEATURE(kHoldbackDebugReasonStringRemoval,
+             "HoldbackDebugReasonStringRemoval",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // If Canvas2D Image Chromium is allowed, this feature controls whether it is
 // enabled.
-#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_CHROMEOS_LACROS)
+#if BUILDFLAG(IS_APPLE)
 BASE_FEATURE(kCanvas2DImageChromium,
              "Canvas2DImageChromium",
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -82,28 +123,35 @@ BASE_FEATURE(kCanvas2DImageChromium,
              "Canvas2DImageChromium",
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
+
+// When enabled, CDP method Page.captureScreenshot will increment
+// the LocalSurfaceId instead of waiting for ForceRedraw to complete.
+// This should avoid a possible stall due to frames not being presented.
+BASE_FEATURE(kCDPScreenshotNewSurface,
+             "CDPScreenshotNewSurface",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, code cache does not use a browsing_data filter for deletions.
 BASE_FEATURE(kCodeCacheDeletionWithoutFilter,
              "CodeCacheDeletionWithoutFilter",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// When enabled, when creating new proxies for all nodes in a `FrameTree`, one
-// IPC is sent to create all child frame proxies instead of sending one IPC per
-// proxy.
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kConsolidatedIPCForProxyCreation,
-             "ConsolidatedIPCForProxyCreation",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#else
-BASE_FEATURE(kConsolidatedIPCForProxyCreation,
-             "ConsolidatedIPCForProxyCreation",
+// Turn on enforcements based on tracking the list of committed origins in
+// ChildProcessSecurityPolicy::CanAccessMaybeOpaqueOrigin(). Note that this only
+// controls whether or not the new security checks take effect; when this is
+// off, the security check is still performed and compared to the legacy jail
+// and citadel check to collect data about possible mismatches. Requires
+// CommittedOriginTracking to also be turned on to take effect. See
+// https://crbug.com/40148776.
+BASE_FEATURE(kCommittedOriginEnforcements,
+             "CommittedOriginEnforcements",
              base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
 
-// When enabled, event.movement is calculated in blink instead of in browser.
-BASE_FEATURE(kConsolidatedMovementXY,
-             "ConsolidatedMovementXY",
+// Turn on the tracking of origins committed in each renderer process in
+// ChildProcessSecurityPolicy. This is required for committed origin
+// enforcements, which is gated behind kCommittedOriginEnforcements.
+BASE_FEATURE(kCommittedOriginTracking,
+             "CommittedOriginTracking",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables support for the `Critical-CH` response header.
@@ -112,61 +160,34 @@ BASE_FEATURE(kCriticalClientHint,
              "CriticalClientHint",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enables setting the nonce of the data: opaque origin early in the navigation
-// so the nonce remains stable throughout a navigation.
-// Note: kDataUrlsHaveOriginAsUrl is dependent on this feature. If this feature
-// is being disabled, the other needs to be disabled as well.
-// TODO(crbug.com/1447896, yangsharon): Remove this once we're confident that
-// this change isn't causing issues in the wild.
-BASE_FEATURE(kDataUrlsHaveStableNonce,
-             "DataUrlsHaveStableNonce",
+// This feature enables the fix for double releases of
+// WorkerOrWorkletDevToolsAgentHost to prevent UAF.
+BASE_FEATURE(kWorkerOrWorkletAgentDoubleReleaseFix,
+             "WorkerOrWorkletAgentDoubleReleaseFix",
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-// When enabled, main frame data: URLs use the serialized nonce from the origin
-// as the site URL. Otherwise, use the entire data: URL as the site URL.
-// Note: This feature is dependent on kDataUrlsHaveStableNonce. If that flag
-// needs to be disabled, this will have to be disabled as well.
-// TODO(crbug.com/1447896, yangsharon): Remove this once we're confident that
-// this change isn't causing issues in the wild.
-BASE_FEATURE(kDataUrlsHaveOriginAsUrl,
-             "DataUrlsHaveOriginAsUrl",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enable changing source dynamically for desktop capture.
-BASE_FEATURE(kDesktopCaptureChangeSource,
-             "DesktopCaptureChangeSource",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables caching of media devices for the purpose of enumerating them.
-#if BUILDFLAG(IS_MAC)
-BASE_FEATURE(kDeviceMonitorMac,
-             "DeviceMonitorMac",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
 
 // Enable document policy negotiation mechanism.
 BASE_FEATURE(kDocumentPolicyNegotiation,
              "DocumentPolicyNegotiation",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+// When enabled, DumpWithoutCrashing() is called if a renderer process provides
+// an Origin header on a navigation request that doesn't match the expected
+// origin.
+BASE_FEATURE(kDumpOnOriginHeaderMismatch,
+             "DumpOnOriginHeaderMismatch",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, DumpWithoutCrashing() is called if a renderer process provides
+// an Origin header on a navigation request that shouldn't have one.
+BASE_FEATURE(kDumpOnUnexpectedOriginHeader,
+             "DumpOnUnexpectedOriginHeader",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Requires documents embedded via <iframe>, etc, to explicitly opt-into the
 // embedding: https://github.com/mikewest/embedding-requires-opt-in.
 BASE_FEATURE(kEmbeddingRequiresOptIn,
              "EmbeddingRequiresOptIn",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enable back/forward cache for screen reader users. This flag should be
-// removed once the https://crbug.com/1271450 is resolved.
-BASE_FEATURE(kEnableBackForwardCacheForScreenReader,
-             "EnableBackForwardCacheForScreenReader",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enable back/forward cache when a page which has subframe(s) with ongoing
-// navigation(s) is navigated. Currently, this is only for navigations which
-// don't need URLLoaders or haven't yet sent network requests. This flag should
-// be removed once the https://crbug.com/1511153 is resolved.
-BASE_FEATURE(kEnableBackForwardCacheForOngoingSubframeNavigation,
-             "EnableBackForwardCacheForOngoingSubframeNavigation",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables error reporting for JS errors inside DevTools frontend host
@@ -176,12 +197,28 @@ BASE_FEATURE(kEnableDevToolsJsErrorReporting,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
-// TODO(https://crbug.com/1442346): Feature flag to guard extra CHECKs put in
-// place to ensure that the AllowBindings API on RenderFrameHost is not called
-// for documents outside of WebUI ones.
-BASE_FEATURE(kEnsureAllowBindingsIsAlwaysForWebUI,
-             "EnsureAllowBindingsIsAlwaysForWebUI",
+// Enforces the use of the browser-authoritative origin from the Mojo receiver
+// context instead of the renderer-supplied origin in FileSystemManager::Open.
+// TODO(crbug.com/497254383): Remove this flag and the origin parameter from
+// the Mojo interface.
+BASE_FEATURE(kEnforceFileSystemManagerOpenOrigin,
+             "EnforceFileSystemManagerOpenOrigin",
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, enforces that same-document navigations must not change
+// the committed origin, insecure request policy, or insecure navigations set.
+// Any mismatch will result in a renderer kill via bad_message handling.
+//
+// This defends against renderer misbehavior and session history corruption,
+// and helps catch violations of same-document invariants.
+//
+// This feature acts as a kill switch for https://crbug.com/40580002.
+//
+// Note: This feature remains disabled if
+// blink::features::kTreatMhtmlInitialDocumentLoadsAsCrossDocument is disabled.
+BASE_FEATURE(kEnforceSameDocumentOriginInvariants,
+             "EnforceSameDocumentOriginInvariants",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Content counterpart of ExperimentalContentSecurityPolicyFeatures in
 // third_party/blink/renderer/platform/runtime_enabled_features.json5. Enables
@@ -190,17 +227,30 @@ BASE_FEATURE(kExperimentalContentSecurityPolicyFeatures,
              "ExperimentalContentSecurityPolicyFeatures",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables CORS checks on the ID assertion endpoint of the FedCM API.
-BASE_FEATURE(kFedCmIdAssertionCORS,
-             "FedCmIdAssertionCORS",
+// Whether to support the newer syntax for the "Use Other Account"
+// and account labels features.
+BASE_FEATURE(kFedCmUseOtherAccountAndLabelsNewSyntax,
+             "FedCmUseOtherAccountAndLabelsNewSyntax",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enables sending SameSite=Lax cookies in credentialed FedCM requests
+// (accounts endpoint, ID assertion endpoint and disconnect endpoint).
+BASE_FEATURE(kFedCmSameSiteLax,
+             "FedCmSameSiteLax",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables metrics collection for signin status mismatches. Also enables
-// parsing the signin status HTTP headers.
-// kFedCmIdpSigninStatusEnabled takes precedence over this feature flag.
-BASE_FEATURE(kFedCmIdpSigninStatusMetrics,
-             "FedCmIdpSigninStatusMetrics",
+// Enables installed web app matching for getInstalledRelatedApps API.
+BASE_FEATURE(kFilterInstalledAppsWebAppMatching,
+             "FilterInstalledAppsWebAppMatching",
              base::FEATURE_ENABLED_BY_DEFAULT);
+#if BUILDFLAG(IS_WIN)
+// Enables installed windows app matching for getInstalledRelatedApps API.
+// Note: This is enabled by default as a kill switch, since the functionality
+// was already implemented but without a related feature flag.
+BASE_FEATURE(kFilterInstalledAppsWinMatching,
+             "FilterInstalledAppsWinMatching",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_WIN)
 
 // If enabled, limits the number of FLEDGE auctions that can be run between page
 // load and unload -- any attempt to run more than this number of auctions will
@@ -212,16 +262,40 @@ BASE_FEATURE(kFledgeLimitNumAuctions,
 const base::FeatureParam<int> kFledgeLimitNumAuctionsParam{
     &kFledgeLimitNumAuctions, "max_auctions_per_page", 8};
 
-// Enables caching when loading interest groups for a bidder in an auction.
-BASE_FEATURE(kFledgeUseInterestGroupCache,
-             "FledgeUseInterestGroupCache",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // Enables a delay for the post-auction interest group update to avoid
 // immediately invalidating cached values.
 BASE_FEATURE(kFledgeDelayPostAuctionInterestGroupUpdate,
              "FledgeDelayPostAuctionInterestGroupUpdate",
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enables multi-threaded seller worklet.
+BASE_FEATURE(kFledgeSellerWorkletThreadPool,
+             "FledgeSellerWorkletThreadPool",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// The number of seller worklet threads.
+const base::FeatureParam<int> kFledgeSellerWorkletThreadPoolSize{
+    &kFledgeSellerWorkletThreadPool, "seller_worklet_thread_pool_size", 1};
+
+// Enables multi-threaded bidder worklet.
+BASE_FEATURE(kFledgeBidderWorkletThreadPool,
+             "FledgeBidderWorkletThreadPool",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+#if BUILDFLAG(IS_ANDROID)
+// Makes FLEDGE worklets on Android not use the main thread for their mojo.
+BASE_FEATURE(kFledgeAndroidWorkletOffMainThread,
+             "FledgeAndroidWorkletOffMainThread",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
+
+// The scaling factor for calculating the number of bidder worklet threads based
+// on the number of Interest Groups.
+// Formula: #threads = 1 + scaling_factor * log10(#IGs)
+const base::FeatureParam<double>
+    kFledgeBidderWorkletThreadPoolSizeLogarithmicScalingFactor{
+        &kFledgeBidderWorkletThreadPool,
+        "bidder_worklet_thread_pool_size_logarithmic_scaling_factor", 2};
 
 // Enables fixes for matching src: local() for web fonts correctly against full
 // font name or postscript name. Rolling out behind a flag, as enabling this
@@ -230,22 +304,25 @@ BASE_FEATURE(kFontSrcLocalMatching,
              "FontSrcLocalMatching",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Feature controlling whether or not memory pressure signals will be forwarded
-// to the GPU process.
-#if !BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kForwardMemoryPressureEventsToGpuProcess,
-             "ForwardMemoryPressureEventsToGpuProcess",
+// Whether to use the Frame Routing Cache to avoid synchronous IPCs from the
+// renderer side for iframe creation.
+BASE_FEATURE(kFrameRoutingCache,
+             "FrameRoutingCache",
              base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
+const base::FeatureParam<int> kFrameRoutingCacheResponseSize{
+    &kFrameRoutingCache, "responseSize", 4};
 
-// Adds "/prefetch:8" (which is the "other" category of process - i.e. not
-// browser, gpu, crashpad, etc.) to the info collection GPU process' command
-// line, in order to keep from polluting the GPU prefetch history.
-#if BUILDFLAG(IS_WIN)
-BASE_FEATURE(kGpuInfoCollectionSeparatePrefetch,
-             "GpuInfoCollectionSeparatePrefetch",
+// Guards the lifetime mediation fix for the Geolocation active frame count.
+// When enabled, `GeolocationProxy` is introduced in the browser process to
+// intermediate between the renderer and the Device Service's Geolocation
+// implementation. This ensures the active frame count (UI location indicator)
+// is tied to the actual geolocation data pipe lifetime, rather than just the
+// broker connection.
+// When disabled, legacy pass-through binding is used.
+// See crbug.com/514489361.
+BASE_FEATURE(kGeolocationProxy,
+             "kGeolocationProxy",
              base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
 
 // Group network isolation key(NIK) by storage interest group joining origin to
 // improve privacy and performance -- IGs of the same joining origin can reuse
@@ -254,33 +331,31 @@ BASE_FEATURE(kGroupNIKByJoiningOrigin,
              "GroupNIKByJoiningOrigin",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Supports proxying thread type changes of renderer processes to browser
-// process and having browser process handle adjusting thread properties (nice
-// value, c-group, latency sensitivity...) for children which have sandbox
-// restrictions.
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-BASE_FEATURE(kHandleChildThreadTypeChangesInBrowser,
-             "HandleChildThreadTypeChangesInBrowser",
+// A feature to experiment with removing the soft process limit. See
+// https://crbug.com/369342694.
+BASE_FEATURE(kRemoveRendererProcessLimit,
+             "RemoveRendererProcessLimit",
              base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
 
-// Tells the RenderFrameHost to send beforeunload messages on a different
-// local frame interface which will handle the messages at a higher priority.
-BASE_FEATURE(kHighPriorityBeforeUnload,
-             "HighPriorityBeforeUnload",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+// Purge PartitionAlloc's Scheduler-Loop quarantine when the UI thread is done
+// executing a task. This allow purging memory without scanning the stack. See:
+// https://crbug.com/329027914
+BASE_FEATURE(
+    kPartitionAllocSchedulerLoopQuarantineTaskObserverForBrowserUIThread,
+    "PartitionAllocSchedulerLoopQuarantineTaskObserverForBrowserUIThread",
+    base::FEATURE_DISABLED_BY_DEFAULT);
 
 // A feature flag for the memory-backed code cache.
 BASE_FEATURE(kInMemoryCodeCache,
              "InMemoryCodeCache",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// During compositor frame eviction, collect not only the surfaces that are
-// reachable from the main frame tree, but also recurse into inner
-// frames. Otherwise only toplevel frames and OOPIF are handled, and other
-// cases, e.g. PDF tiles are ignored. See https://crbug.com/1360351 for details.
-BASE_FEATURE(kInnerFrameCompositorSurfaceEviction,
-             "InnerFrameCompositorSurfaceEviction",
+// Enables the ability to use the updateIfOlderThanMs field in the trusted
+// bidding response to trigger a post-auction update if the group has been
+// updated more recently than updateIfOlderThanMs milliseconds, bypassing the
+// typical 24 hour wait.
+BASE_FEATURE(kInterestGroupUpdateIfOlderThan,
+             "InterestGroupUpdateIfOlderThan",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enable IOSurface based screen capturer.
@@ -290,18 +365,103 @@ BASE_FEATURE(kIOSurfaceCapturer,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif
 
-// Enables the TC39 Array grouping proposal.
-BASE_FEATURE(kJavaScriptArrayGrouping,
-             "JavaScriptArrayGrouping",
+// When enabled, child process will not terminate itself when IPC is reset.
+BASE_FEATURE(kKeepChildProcessAfterIPCReset,
+             "KeepChildProcessAfterIPCReset",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Feature that controls whether WebContentsOcclusionChecker should handle
-// occlusion notifications.
-#if BUILDFLAG(IS_MAC)
-BASE_FEATURE(kMacWebContentsOcclusion,
-             "MacWebContentsOcclusion",
+// When enabled, the renderer process will be killed if it provides
+// invalid (non-allowlisted) headers in a navigation request.
+BASE_FEATURE(kKillOnInvalidNavigationHeaders,
+             "KillOnInvalidNavigationHeaders",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enables Local Network Access checks for all types of web workers.
+//
+// The exact checks run are the same as for other document subresources, and
+// depends on the state of the main Local Network Access feature flags
+//`kLocalNetworkAccessChecks`.
+BASE_FEATURE(kLocalNetworkAccessForWorkers,
+             "LocalNetworkAccessForWorkers",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enables Local Network Access checks in warning mode for all types of web
+// workers.
+//
+// Does nothing if `kLocalNetworkAccessForWorkers` is disabled.
+//
+// If both this and `kLocalNetworkAccessChecksForWorkers` are enabled, then LNA
+// requests for workers do not require a permission, but simply display a
+// warning in DevTools.
+BASE_FEATURE(kLocalNetworkAccessForWorkersWarningOnly,
+             "LocalNetworkAccessForWorkersWarningOnly",
              base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
+
+// Enables Local Network Access checks for main frame navigations.
+//
+// The exact checks run are the same as for other document subresources, and
+// depends on the state of the main Local Network Access feature flags
+//`kLocalNetworkAccessChecks`.
+BASE_FEATURE(kLocalNetworkAccessForNavigations,
+             "LocalNetworkAccessForNavigations",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enables Local Network Access checks in warning mode for main frame
+// navigations.
+//
+// Does nothing if `kLocalNetworkAccessForNavigations` is disabled.
+//
+// If both this and `kLocalNetworkAccessChecksForNavigations` are enabled, then
+// main frame navigations that qualify as LNA requests do not require a
+// permission, but simply display a warning in DevTools.
+BASE_FEATURE(kLocalNetworkAccessForNavigationsWarningOnly,
+             "LocalNetworkAccessForNavigationsWarningOnly",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enables Local Network Access checks for subframe navigations.
+//
+// The exact checks run are the same as for other document subresources, and
+// depends on the state of the main Local Network Access feature flags
+//`kLocalNetworkAccessChecks`.
+BASE_FEATURE(kLocalNetworkAccessForSubframeNavigations,
+             "LocalNetworkAccessForSubframeNavigations",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enables Local Network Access checks in warning mode for subframe navigations.
+//
+// Does nothing if `kLocalNetworkAccessForSubframeNavigations` is disabled.
+//
+// If both this and `kLocalNetworkAccessChecksForSubframeNavigations` are
+// enabled, then subframe navigations that qualify as LNA requests do not
+// require a permission, but simply display a warning in DevTools.
+BASE_FEATURE(kLocalNetworkAccessForSubframeNavigationsWarningOnly,
+             "LocalNetworkAccessForSubframeNavigationsWarningOnly",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enables Local Network Access checks for subframe navigations.
+//
+// The same checks are run as for other document subresources, and depends on
+// the state of the main Local Network Access feature flags
+//`kLocalNetworkAccessChecks`, however when enabled these navigations are
+// blocked without triggering a permission prompt.
+//
+// See crbug.com/409303581 for more discussion of Fenced Frames and LNA.
+BASE_FEATURE(kLocalNetworkAccessForFencedFrameNavigations,
+             "LocalNetworkAccessForFencedFrameNavigations",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enables Local Network Access checks in warning mode for fenced frame
+// navigations.
+//
+// Does nothing if `kLocalNetworkAccessForFencedFrameNavigations`
+// is disabled.
+//
+// If both this and `kLocalNetworkAccessChecksForFencedFrameNavigations` are
+// enabled, then fenced frame navigations that qualify as LNA requests are not
+// blocked, but simply display a warning in DevTools.
+BASE_FEATURE(kLocalNetworkAccessForFencedFrameNavigationsWarningOnly,
+             "LocalNetworkAccessForFencedFrameNavigationsWarningOnly",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // If this feature is enabled, media-device enumerations use a cache that is
 // invalidated upon notifications sent by base::SystemMonitor. If disabled, the
@@ -327,13 +487,29 @@ BASE_FEATURE(kMojoDedicatedThread,
              "MojoDedicatedThread",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables skipping of calls to hideSoftInputFromWindow when there is not a
-// keyboard currently visible.
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kOptimizeImmHideCalls,
-             "OptimizeImmHideCalls",
+// When enabled, additional spare RPHs will be warmed up when the browser is
+// not busy.
+BASE_FEATURE(kMultipleSpareRPHs,
+             "MultipleSpareRPHs",
              base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
+
+BASE_FEATURE_PARAM(size_t,
+                   kMultipleSpareRPHsCount,
+                   &kMultipleSpareRPHs,
+                   "count",
+                   1u);
+
+// When enabled, NavigationThrottleRegistry will cache attribute query results
+// for the next same query. See https://crbug.com/424460302.
+BASE_FEATURE(kNavigationThrottleRegistryAttributeCache,
+             "NavigationThrottleRegistryAttributeCache",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, NavigationThrottleRunner2 is used instead of the original
+// NavigationThrottleRunner. See https://crbug.com/422003056.
+BASE_FEATURE(kNavigationThrottleRunner2,
+             "NavigationThrottleRunner2",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // This feature enables Permissions Policy verification in the Browser process
 // in content/. Additionally only for //chrome Permissions Policy verification
@@ -344,10 +520,12 @@ BASE_FEATURE(kPermissionsPolicyVerificationInContent,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-// Preload cookie database on NetworkContext creation.
-BASE_FEATURE(kPreloadCookies,
-             "PreloadCookies",
+// If enabled, responses with an operative Cookie-Indices will not be used
+// if the relevant cookie values have changed.
+BASE_FEATURE(kPrefetchCookieIndices,
+             "PrefetchCookieIndices",
              base::FEATURE_DISABLED_BY_DEFAULT);
+
 // Preloading holdback feature disables preloading (e.g., preconnect, prefetch,
 // and prerender) on all predictors. This is useful in comparing the impact of
 // blink::features::kPrerender2 experiment with and without them.
@@ -359,76 +537,77 @@ BASE_FEATURE(kPreloadingConfig,
              "PreloadingConfig",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+// A misunderstanding when fixing crbug.com/40076091 meant that non-speculative
+// RFHs were being created with a provisional RenderFrame in the renderer. This
+// is nominally harmless, but can crash prerenders if devtool's network
+// overrides feature is enabled. Guarded by a feature since fixing this new bug
+// might reintroduce the previous crashes.
+BASE_FEATURE(kPrerenderMoreCorrectSpeculativeRFHCreation,
+             "PrerenderMoreCorrectSpeculativeRFHCreation",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// This feature makes it so that having pending views increase the priority of a
+// RenderProcessHost even when there is a priority override.
+BASE_FEATURE(kPriorityOverridePendingViews,
+             "PriorityOverridePendingViews",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Enables exposure of the core milestone 1 (M1) APIs in the renderer without an
 // origin trial token: Attribution Reporting, FLEDGE, Topics.
 BASE_FEATURE(kPrivacySandboxAdsAPIsM1Override,
              "PrivacySandboxAdsAPIsM1Override",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enables Private Network Access checks in warning mode for navigations.
-//
-// Does nothing if `kPrivateNetworkAccessForNavigations` is disabled.
-//
-// If both this and `kPrivateNetworkAccessForNavigations` are enabled, then PNA
-// preflight requests for navigations are not required to succeed. If
-// one fails, a warning is simply displayed in DevTools.
-BASE_FEATURE(kPrivateNetworkAccessForNavigationsWarningOnly,
-             "PrivateNetworkAccessForNavigationsWarningOnly",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enables reporting ResourceTiming entries for document, who initiated a
-// cancelled navigation in one of their <iframe>.
-BASE_FEATURE(kResourceTimingForCancelledNavigationInFrame,
-             "ResourceTimingForCancelledNavigationInFrame",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enable the ProactivelySwapBrowsingInstance experiment. A browsing instance
-// represents a set of frames that can script each other. Currently, Chrome does
-// not always switch BrowsingInstance when navigating in between two unrelated
-// pages. This experiment makes Chrome swap BrowsingInstances for cross-site
-// HTTP(S) navigations when the BrowsingInstance doesn't contain any other
-// windows.
-BASE_FEATURE(kProactivelySwapBrowsingInstance,
-             "ProactivelySwapBrowsingInstance",
+#if BUILDFLAG(IS_ANDROID)
+// When disabled("legacy behavior") it resets ongoing gestures when window loses
+// focus. In split screen scenario this means we can't continue scroll on a
+// chrome window, when we start interacting with another window.
+BASE_FEATURE(kContinueGestureOnLosingFocus,
+             "ContinueGestureOnLosingFocus",
              base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
 
-// When enabled, CanAccessDataForOrigin can only be called from the UI thread.
-// This is related to Citadel desktop protections. See
-// https://crbug.com/1286501.
-BASE_FEATURE(kRestrictCanAccessDataForOriginToUIThread,
-             "RestrictCanAccessDataForOriginToUIThread",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Kill switch for moving the checking of specific requested files from
-// SecurityState::CanCommitURL() to SecurityState::CanRequestURL() in
-// ChildProcessSecurityPolicy.
-// TODO(https://crbug.com/764958): Remove this once the move is verified to be
-// safe.
-BASE_FEATURE(kRequestFileSetCheckedInCanRequestURL,
-             "RequestFileSetCheckedInCanRequestURL",
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Make sendBeacon throw for a Blob with a non simple type.
 BASE_FEATURE(kSendBeaconThrowForBlobWithNonSimpleType,
              "SendBeaconThrowForBlobWithNonSimpleType",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables process sharing for sites that do not require a dedicated process
-// by using a default SiteInstance. Default SiteInstances will only be used
-// on platforms that do not use full site isolation.
-// Note: This feature is mutally exclusive with
-// kProcessSharingWithStrictSiteInstances. Only one of these should be enabled
-// at a time.
-BASE_FEATURE(kProcessSharingWithDefaultSiteInstances,
-             "ProcessSharingWithDefaultSiteInstances",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Whether cross-site frames should get their own SiteInstance even when
-// strict site isolation is disabled. These SiteInstances will still be
-// grouped into a shared default process based on BrowsingInstance.
-BASE_FEATURE(kProcessSharingWithStrictSiteInstances,
-             "ProcessSharingWithStrictSiteInstances",
+// When enabled, try to reuse an unlocked renderer process when COOP swap is
+// happening on prerender initial navigation. Please see crbug.com/41492112 for
+// more details.
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kProcessReuseOnPrerenderCOOPSwap,
+             "ProcessReuseOnPrerenderCOOPSwap",
              base::FEATURE_DISABLED_BY_DEFAULT);
+#else
+BASE_FEATURE(kProcessReuseOnPrerenderCOOPSwap,
+             "ProcessReuseOnPrerenderCOOPSwap",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
+
+// Causes the browser to progressively enable accessibility for WebContents as
+// they are unhidden and, optionally, disable accessibility some time after they
+// become hidden.
+BASE_FEATURE(kProgressiveAccessibility,
+             "ProgressiveAccessibility",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+namespace {
+
+constexpr base::FeatureParam<ProgressiveAccessibilityMode>::Option
+    kProgressiveAccessibilityModeOptions[] = {
+        {ProgressiveAccessibilityMode::kOnlyEnable, "only_enable"},
+        {ProgressiveAccessibilityMode::kDisableOnHide, "disable_on_hide"}};
+
+}  // namespace
+
+BASE_FEATURE_ENUM_PARAM(ProgressiveAccessibilityMode,
+                        kProgressiveAccessibilityModeParam,
+                        &kProgressiveAccessibility,
+                        "progressive_accessibility_mode",
+                        ProgressiveAccessibilityMode::kOnlyEnable,
+                        &kProgressiveAccessibilityModeOptions);
 
 // Causes hidden tabs with crashed subframes to be marked for reload, meaning
 // that if a user later switches to that tab, the current page will be
@@ -444,40 +623,49 @@ BASE_FEATURE(kReloadHiddenTabsWithCrashedSubframes,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
 
-// When enabled, allow reusing an initial RenderFrameHost with an unused process
-// for a subsequent WebUI navigation.  WebUI navigations typically trigger a
-// BrowsingInstance swap, but the swap is not necessary in that case: see
-// https://crbug.com/1485586.  This is intended to be used as a kill switch.
-BASE_FEATURE(kReuseInitialRenderFrameHostForWebUI,
-             "ReuseInitialRenderFrameHostForWebUI",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Run StableVideoDecoderFactoryProcessService and StableVideoDecoderService on
-// the IO thread in the video decoder process. If it is disabled, they run on
-// the main thread in the process.
-BASE_FEATURE(kRunStableVideoDecoderFactoryProcessServiceOnIOThread,
-             "RunStableVideoDecoderFactoryProcessServiceOnIOThread",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables auto preloading for fetch requests before invoking the fetch handler
-// in ServiceWorker. The fetch request inside the fetch handler is resolved with
-// this preload response. If the fetch handler result is fallback, uses this
-// preload request as a fallback network request.
-//
-// Unlike navigation preload, this preloading is applied to subresources. Also,
-// it doesn't require a developer opt-in.
-//
-// crbug.com/1472634 for more details.
-BASE_FEATURE(kServiceWorkerAutoPreload,
-             "ServiceWorkerAutoPreload",
+// ReloadHiddenTabsWithCrashedSubframes feature reloads the WebContents
+// regardless of the crashed frame's state. This feature restricts the reload
+// to only happen for active subframes.
+// This is a bug fix but being launched as a feature to see the impact.
+// This will be removed once this is launched.
+BASE_FEATURE(kReloadHiddenTabsWithActiveCrashedSubframes,
+             "ReloadHiddenTabsWithActiveCrashedSubframes",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// (crbug.com/1371756): When enabled, the static routing API starts
-// ServiceWorker when the routing result of a main resource request was network
-// fallback.
-BASE_FEATURE(kServiceWorkerStaticRouterStartServiceWorker,
-             "ServiceWorkerStaticRouterStartServiceWorker",
+#if BUILDFLAG(IS_ANDROID)
+// If enabled, then orientation lock won't claim to work on anything but phone
+// form factors.  Tablets already do unpredictable things, such as letterboxing
+// vs rotating and/or (successfully) ignoring the request entirely.  Setting
+// this flag turns off those use-cases which nobody should be relying on right
+// now anyway; they don't work.
+BASE_FEATURE(kRestrictOrientationLockToPhones,
+             "RestrictOrientationLockToPhones",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
+
+// Controls whether redirect Location headers are sanitized during navigation
+// to only include the origin when cross-origin to the final URL.
+// See https://crbug.com/495463654.
+BASE_FEATURE(kSanitizeLocationHeadersDuringNavigation,
+             "kSanitizeLocationHeadersDuringNavigation",
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Controls whether the `original_url` contains the full URL or just the
+// sanitized origin when sent to the renderer on commit.
+// See https://crbug.com/495463654.
+BASE_FEATURE(kSanitizeOriginalUrlDuringNavigation,
+             "kSanitizeOriginalUrlDuringNavigation",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kServiceWorkerAvoidMainThreadForInitialization,
+             "ServiceWorkerAvoidMainThreadForInitialization",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#else
+BASE_FEATURE(kServiceWorkerAvoidMainThreadForInitialization,
+             "ServiceWorkerAvoidMainThreadForInitialization",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
 
 // The set of ServiceWorker to bypass while making navigation request.
 // They are represented by a comma separated list of HEX encoded SHA256 hash of
@@ -493,16 +681,45 @@ const base::FeatureParam<std::string>
         &kServiceWorkerBypassFetchHandlerHashStrings,
         "script_checksum_to_bypass", ""};
 
-// Signed Exchange Reporting for distributors
-// https://www.chromestatus.com/feature/5687904902840320
-BASE_FEATURE(kSignedExchangeReportingForDistributors,
-             "SignedExchangeReportingForDistributors",
+// (crbug.com/41411856): When enabled, the srcdoc iframes are controlled by the
+// same service worker that controls their parent.
+BASE_FEATURE(kServiceWorkerSrcdocSupport,
+             "ServiceWorkerSrcdocSupport",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// When enabled, ensures that an unlocked process cannot access data for
-// sites that require a dedicated process.
-BASE_FEATURE(kSiteIsolationCitadelEnforcement,
-             "kSiteIsolationCitadelEnforcement",
+// (crbug.com/340949948): Killswitch for the fix to address the ServiceWorker
+// main and subreosurce loader lifetime issue, which introduces fetch() failure
+// in the sw fetch handler.
+BASE_FEATURE(kServiceWorkerStaticRouterRaceRequestFix,
+             "kServiceWorkerStaticRouterRaceRequestFix",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enforce CORP check for Service Worker Static Router's cache source.
+BASE_FEATURE(kServiceWorkerStaticRouterCORPCheck,
+             "ServiceWorkerStaticRouterCORPCheck",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// crbug.com/495999481: When this is enabled, the navigation request should be
+// blocked when it receives an opaque response from the service worker static
+// router.
+BASE_FEATURE(kServiceWorkerStaticRouterOpaqueCheck,
+             "ServiceWorkerStaticRouterOpaqueCheck",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// (crbug.com/1371756): When enabled, the static routing API starts
+// ServiceWorker when the routing result of a main resource request was network
+// fallback.
+BASE_FEATURE(kServiceWorkerStaticRouterStartServiceWorker,
+             "ServiceWorkerStaticRouterStartServiceWorker",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// (crbug.com/41337436): Enabled feature will have the ServiceWorker Client.url
+// property be the creation URL. This means it does not reflect changes to the
+// URL made by history.pushState() or similar history APIs.
+// When disabled the ServiceWorker Client.url property will be the document URL
+// including changes to history.pushState().
+BASE_FEATURE(kServiceWorkerClientUrlIsCreationUrl,
+             "ServiceWorkerClientUrlIsCreationUrl",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables skipping the early call to CommitPending when navigating away from a
@@ -511,14 +728,14 @@ BASE_FEATURE(kSkipEarlyCommitPendingForCrashedFrame,
              "SkipEarlyCommitPendingForCrashedFrame",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// (crbug/1377753): Speculatively start service worker before BeforeUnload runs.
-BASE_FEATURE(kSpeculativeServiceWorkerStartup,
-             "SpeculativeServiceWorkerStartup",
+#if BUILDFLAG(IS_ANDROID)
+// When enabled, ensure high-rank processes are on the LRU list while app is in
+// background or the effective binding state is in conflict with low rank
+// processes.
+BASE_FEATURE(kStrictHighRankProcessLRU,
+             "StrictHighRankProcessLRU",
              base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kStopVideoCaptureOnScreenLock,
-             "StopVideoCaptureOnScreenLock",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
 
 #if BUILDFLAG(IS_MAC)
 BASE_FEATURE(kTextInputClient,
@@ -528,16 +745,8 @@ const base::FeatureParam<base::TimeDelta> kTextInputClientIPCTimeout{
     &kTextInputClient, "ipc_timeout", base::Milliseconds(1500)};
 #endif
 
-// Enables async touchpad pinch zoom events. We check the ACK of the first
-// synthetic wheel event in a pinch sequence, then send the rest of the
-// synthetic wheel events of the pinch sequence as non-blocking if the first
-// event’s ACK is not canceled.
-BASE_FEATURE(kTouchpadAsyncPinchEvents,
-             "TouchpadAsyncPinchEvents",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Allows swipe left/right from touchpad change browser navigation. Currently
-// only enabled by default on CrOS, LaCrOS and Windows.
+// only enabled by default on CrOS and Windows.
 #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 BASE_FEATURE(kTouchpadOverscrollHistoryNavigation,
              "TouchpadOverscrollHistoryNavigation",
@@ -553,10 +762,23 @@ BASE_FEATURE(kTrustedTypesFromLiteral,
              "TrustedTypesFromLiteral",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Controls whether the <video>.getVideoPlaybackQuality() API is enabled.
-BASE_FEATURE(kVideoPlaybackQuality,
-             "VideoPlaybackQuality",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+// Optimize DirectManipulationHelper by updating its event handler when the
+// window parent changes instead of tearing down and recreating the whole
+// helper. This is a temporary flag to test the performance impact of the
+// optimization.
+#if BUILDFLAG(IS_WIN)
+BASE_FEATURE(kUpdateDirectManipulationHelperOnParentChange,
+             "UpdateDirectManipulationHelperOnParentChange",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
+
+// Validate the code signing identity of the network process before establishing
+// a Mojo connection with it.
+#if BUILDFLAG(IS_MAC)
+BASE_FEATURE(kValidateNetworkServiceProcessIdentity,
+             "ValidateNetworkServiceProcessIdentity",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_MAC)
 
 // Pre-warm up the network process on browser startup.
 #if BUILDFLAG(IS_ANDROID)
@@ -570,10 +792,18 @@ BASE_FEATURE(kWebAssemblyDynamicTiering,
              "WebAssemblyDynamicTiering",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Use GpuMemoryBuffer backed VideoFrames in media streams.
-BASE_FEATURE(kWebRtcUseGpuMemoryBufferVideoFrames,
-             "WebRTC-UseGpuMemoryBufferVideoFrames",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+// Enables in-process resource loading for WebUI renderer processes.
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kWebUIInProcessResourceLoading,
+             "WebUIInProcessResourceLoading",
+             base::FEATURE_DISABLED_BY_DEFAULT
+);
+#else
+BASE_FEATURE(kWebUIInProcessResourceLoading,
+             "WebUIInProcessResourceLoading",
+             base::FEATURE_ENABLED_BY_DEFAULT
+);
+#endif
 
 // Enables WebOTP calls in cross-origin iframes if allowed by Permissions
 // Policy.
@@ -581,16 +811,22 @@ BASE_FEATURE(kWebOTPAssertionFeaturePolicy,
              "WebOTPAssertionFeaturePolicy",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Flag guard for fix for crbug.com/1504324.
-BASE_FEATURE(kWindowOpenFileSelectFix,
-             "WindowOpenFileSelectFix",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Flag guard for fix for crbug.com/40942531.
 BASE_FEATURE(kLimitCrossOriginNonActivatedPaintHolding,
              "LimitCrossOriginNonActivatedPaintHolding",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+// Kill switch for post OOP-C cleanup crbug.com/391648152
+BASE_FEATURE(kDisallowRasterInterfaceWithoutSkiaBackend,
+             "DisallowRasterInterfaceWithoutSkiaBackend",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Please keep features in alphabetical order.
+
+bool IsEnforceSameDocumentOriginInvariantsEnabled() {
+  return base::FeatureList::IsEnabled(kEnforceSameDocumentOriginInvariants) &&
+         base::FeatureList::IsEnabled(
+             blink::features::kTreatMhtmlInitialDocumentLoadsAsCrossDocument);
+}
 
 }  // namespace features

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2017, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -248,6 +248,10 @@ int main(int argc, char **argv) {
       snprintf(name, sizeof(name), "ref_%d.yuv", i);
       printf("writing ref image to %s, %u, %u\n", name, img->d_w, img->d_h);
       FILE *ref_file = fopen(name, "wb");
+      if (!ref_file) {
+        fprintf(stderr, "Unable to open ref_file '%s'\n", name);
+        continue;
+      }
       aom_img_write(img, ref_file);
       fclose(ref_file);
     }

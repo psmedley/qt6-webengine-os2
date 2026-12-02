@@ -19,7 +19,7 @@
  */
 
 #include "libavutil/channel_layout.h"
-#include "libavutil/emms.h"
+#include "libavutil/mem.h"
 #include "dcaadpcm.h"
 #include "dcadec.h"
 #include "dcadata.h"
@@ -770,10 +770,6 @@ static void erase_adpcm_history(DCACoreDecoder *s)
     for (ch = 0; ch < DCA_CHANNELS; ch++)
         for (band = 0; band < DCA_SUBBANDS; band++)
             AV_ZERO128(s->subband_samples[ch][band] - DCA_ADPCM_COEFFS);
-
-#ifdef FF_COPY_SWAP_ZERO_USES_MMX
-    emms_c();
-#endif
 }
 
 static int alloc_sample_buffer(DCACoreDecoder *s)
@@ -836,10 +832,6 @@ static int parse_frame_data(DCACoreDecoder *s, enum HeaderType header, int xch_b
             memset(samples, 0, (DCA_ADPCM_COEFFS + s->npcmblocks) * sizeof(int32_t));
         }
     }
-
-#ifdef FF_COPY_SWAP_ZERO_USES_MMX
-    emms_c();
-#endif
 
     return 0;
 }
@@ -1283,10 +1275,6 @@ static void erase_x96_adpcm_history(DCACoreDecoder *s)
     for (ch = 0; ch < DCA_CHANNELS; ch++)
         for (band = 0; band < DCA_SUBBANDS_X96; band++)
             AV_ZERO128(s->x96_subband_samples[ch][band] - DCA_ADPCM_COEFFS);
-
-#ifdef FF_COPY_SWAP_ZERO_USES_MMX
-    emms_c();
-#endif
 }
 
 static int alloc_x96_sample_buffer(DCACoreDecoder *s)
@@ -1515,10 +1503,6 @@ static int parse_x96_frame_data(DCACoreDecoder *s, int exss, int xch_base)
                 memset(samples, 0, (DCA_ADPCM_COEFFS + s->npcmblocks) * sizeof(int32_t));
         }
     }
-
-#ifdef FF_COPY_SWAP_ZERO_USES_MMX
-    emms_c();
-#endif
 
     return 0;
 }
@@ -2399,6 +2383,17 @@ int ff_dca_core_filter_frame(DCACoreDecoder *s, AVFrame *frame)
         avctx->bit_rate = s->bit_rate;
     else
         avctx->bit_rate = 0;
+
+    if (s->request_mask == s->ch_mask && s->prim_dmix_embedded &&
+        !s->sumdiff_front && !s->sumdiff_surround &&
+        !(s->ext_audio_mask & (DCA_CSS_XXCH | DCA_CSS_XCH | DCA_EXSS_XXCH)) &&
+        s->audio_mode >= DCA_AMODE_2F2R && (s->prim_dmix_type == DCA_DMIX_TYPE_LoRo ||
+                                            s->prim_dmix_type == DCA_DMIX_TYPE_LtRt)) {
+        ret = ff_dca_export_downmix_matrix(avctx, frame, s->prim_dmix_type, s->ch_mask,
+                                           s->prim_dmix_coeff);
+        if (ret < 0)
+            return ret;
+    }
 
     if (s->audio_mode == DCA_AMODE_STEREO_TOTAL || (s->request_mask != s->ch_mask &&
                                                     s->prim_dmix_type == DCA_DMIX_TYPE_LtRt))

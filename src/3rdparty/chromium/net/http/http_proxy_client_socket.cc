@@ -42,6 +42,7 @@ HttpProxyClientSocket::HttpProxyClientSocket(
     const NetworkTrafficAnnotationTag& traffic_annotation)
     : io_callback_(base::BindRepeating(&HttpProxyClientSocket::OnIOComplete,
                                        base::Unretained(this))),
+      user_agent_(user_agent),
       socket_(std::move(socket)),
       endpoint_(endpoint),
       auth_(std::move(http_auth_controller)),
@@ -53,9 +54,6 @@ HttpProxyClientSocket::HttpProxyClientSocket(
   // Synthesize the bits of a request that are actually used.
   request_.url = GURL("https://" + endpoint.ToString());
   request_.method = "CONNECT";
-  if (!user_agent.empty())
-    request_.extra_headers.SetHeader(HttpRequestHeaders::kUserAgent,
-                                     user_agent);
 }
 
 HttpProxyClientSocket::~HttpProxyClientSocket() {
@@ -130,13 +128,12 @@ bool HttpProxyClientSocket::WasEverUsed() const {
   if (socket_)
     return socket_->WasEverUsed();
   NOTREACHED();
-  return false;
 }
 
 NextProto HttpProxyClientSocket::GetNegotiatedProtocol() const {
   // Do not delegate to `socket_`. While `socket_` may negotiate ALPN with the
   // proxy, this object represents the tunneled TCP connection to the origin.
-  return kProtoUnknown;
+  return NextProto::kProtoUnknown;
 }
 
 bool HttpProxyClientSocket::GetSSLInfo(SSLInfo* ssl_info) {
@@ -310,8 +307,6 @@ int HttpProxyClientSocket::DoLoop(int last_io_result) {
         break;
       default:
         NOTREACHED() << "bad state";
-        rv = ERR_UNEXPECTED;
-        break;
     }
   } while (rv != ERR_IO_PENDING && next_state_ != STATE_NONE &&
            next_state_ != STATE_DONE);
@@ -320,7 +315,8 @@ int HttpProxyClientSocket::DoLoop(int last_io_result) {
 
 int HttpProxyClientSocket::DoGenerateAuthToken() {
   next_state_ = STATE_GENERATE_AUTH_TOKEN_COMPLETE;
-  return auth_->MaybeGenerateAuthToken(&request_, io_callback_, net_log_);
+  return auth_->MaybeGenerateAuthToken(&request_, response_.ssl_info,
+                                       io_callback_, net_log_);
 }
 
 int HttpProxyClientSocket::DoGenerateAuthTokenComplete(int result) {
@@ -348,17 +344,16 @@ int HttpProxyClientSocket::DoSendRequest() {
 
     if (proxy_delegate_) {
       HttpRequestHeaders proxy_delegate_headers;
-      proxy_delegate_->OnBeforeTunnelRequest(proxy_chain_, proxy_chain_index_,
-                                             &proxy_delegate_headers);
+      int result = proxy_delegate_->OnBeforeTunnelRequest(
+          proxy_chain_, proxy_chain_index_, &proxy_delegate_headers);
+      if (result < 0) {
+        return result;
+      }
+
       extra_headers.MergeFrom(proxy_delegate_headers);
     }
 
-    std::string user_agent;
-    if (!request_.extra_headers.GetHeader(HttpRequestHeaders::kUserAgent,
-                                          &user_agent)) {
-      user_agent.clear();
-    }
-    BuildTunnelRequest(endpoint_, extra_headers, user_agent, &request_line_,
+    BuildTunnelRequest(endpoint_, extra_headers, user_agent_, &request_line_,
                        &request_headers_);
 
     NetLogRequestHeaders(net_log_,
@@ -368,7 +363,8 @@ int HttpProxyClientSocket::DoSendRequest() {
 
   parser_buf_ = base::MakeRefCounted<GrowableIOBuffer>();
   http_stream_parser_ = std::make_unique<HttpStreamParser>(
-      socket_.get(), is_reused_, &request_, parser_buf_.get(), net_log_);
+      socket_.get(), is_reused_, request_.url, request_.method,
+      /*upload_data_stream=*/nullptr, parser_buf_.get(), net_log_);
   return http_stream_parser_->SendRequest(request_line_, request_headers_,
                                           traffic_annotation_, &response_,
                                           io_callback_);

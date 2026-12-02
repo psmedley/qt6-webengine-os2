@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/memory/aligned_memory.h"
 #include "base/memory/raw_ptr_exclusion.h"
 
@@ -56,9 +57,13 @@ class ListContainerHelper::CharAllocator {
       // Confident that destructor is called by caller of this function. Since
       // CharAllocator does not handle construction after
       // allocation, it doesn't handle desctrution before deallocation.
-      DCHECK_LE(position, LastElement());
+      // Enforced in all builds: erasing from an empty list or erasing a
+      // past-the-end position underflows the std::copy below into a wild
+      // memmove (~2^64 bytes) and corrupts size/capacity bookkeeping.
+      CHECK_GT(size, 0u);
+      CHECK_LE(position, LastElement());
       DCHECK_GE(position, Begin());
-      char* start = position + step;
+      char* start = UNSAFE_TODO(position + step);
       std::copy(start, End(), position);
 
       --size;
@@ -67,7 +72,7 @@ class ListContainerHelper::CharAllocator {
     }
 
     void InsertBefore(size_t alignment, char** position, size_t count) {
-      DCHECK_LE(*position, LastElement() + step);
+      UNSAFE_TODO(DCHECK_LE(*position, LastElement() + step));
       DCHECK_GE(*position, Begin());
 
       // Adjust the size and capacity
@@ -79,13 +84,14 @@ class ListContainerHelper::CharAllocator {
       std::unique_ptr<char[], base::AlignedFreeDeleter> new_data(
           static_cast<char*>(base::AlignedAlloc(size * step, alignment)));
       size_t position_offset = *position - Begin();
-      *position = new_data.get() + position_offset;
+      *position = UNSAFE_TODO(new_data.get() + position_offset);
 
       // Copy the data before the inserted segment
-      memcpy(new_data.get(), data.get(), position_offset);
+      UNSAFE_TODO(memcpy(new_data.get(), data.get(), position_offset));
       // Copy the data after the inserted segment.
-      memcpy(new_data.get() + position_offset + count * step,
-             data.get() + position_offset, old_size * step - position_offset);
+      UNSAFE_TODO(memcpy(new_data.get() + position_offset + count * step,
+                         data.get() + position_offset,
+                         old_size * step - position_offset));
       data = std::move(new_data);
     }
 
@@ -105,9 +111,13 @@ class ListContainerHelper::CharAllocator {
     }
 
     char* Begin() const { return data.get(); }
-    char* End() const { return data.get() + size * step; }
-    char* LastElement() const { return data.get() + (size - 1) * step; }
-    char* ElementAt(size_t index) const { return data.get() + index * step; }
+    char* End() const { return UNSAFE_TODO(data.get() + size * step); }
+    char* LastElement() const {
+      return UNSAFE_TODO(data.get() + (size - 1) * step);
+    }
+    char* ElementAt(size_t index) const {
+      return UNSAFE_TODO(data.get() + index * step);
+    }
   };
 
   CharAllocator(size_t alignment, size_t element_size, size_t element_count)
@@ -184,9 +194,11 @@ class ListContainerHelper::CharAllocator {
 
   void Erase(PositionInCharAllocator* position) {
     DCHECK_EQ(this, position->ptr_to_container);
+    CHECK_GT(size_, 0u);
 
     // Update |position| to point to the element after the erased element.
     InnerList& list = storage_[position->vector_index];
+    CHECK_GT(list.size, 0u);
     char* item_iterator = position->item_iterator;
     if (item_iterator == list.LastElement())
       position->Increment();
@@ -313,7 +325,7 @@ ListContainerHelper::PositionInCharAllocator::Increment() {
     else
       item_iterator = nullptr;
   } else {
-    item_iterator += list.step;
+    UNSAFE_TODO(item_iterator += list.step);
   }
   return *this;
 }
@@ -338,7 +350,7 @@ ListContainerHelper::PositionInCharAllocator::ReverseIncrement() {
       item_iterator = nullptr;
     }
   } else {
-    item_iterator -= list.step;
+    UNSAFE_TODO(item_iterator -= list.step);
   }
   return *this;
 }

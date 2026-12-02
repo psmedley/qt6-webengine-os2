@@ -5,9 +5,10 @@
 #ifndef V8_COMPILER_TURBOSHAFT_BRANCH_ELIMINATION_REDUCER_H_
 #define V8_COMPILER_TURBOSHAFT_BRANCH_ELIMINATION_REDUCER_H_
 
+#include <optional>
+
 #include "src/base/bits.h"
 #include "src/base/logging.h"
-#include "src/base/optional.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/index.h"
 #include "src/compiler/turboshaft/layered-hash-map.h"
@@ -194,10 +195,9 @@ class BranchEliminationReducer : public Next {
   // that's the case, then we copy the destination block, and the 1st
   // optimization will replace its final Branch by a Goto when reaching it.
  public:
-  TURBOSHAFT_REDUCER_BOILERPLATE()
-#if defined(__clang__)
-  static_assert(reducer_list_contains<ReducerList, VariableReducer>::value);
-#endif
+  TURBOSHAFT_REDUCER_BOILERPLATE(BranchElimination)
+  // TODO(dmercadier): Add static_assert that this is ran as part of a
+  // CopyingPhase.
 
   void Bind(Block* new_block) {
     Next::Bind(new_block);
@@ -235,7 +235,7 @@ class BranchEliminationReducer : public Next {
     }
   }
 
-  OpIndex REDUCE(Branch)(OpIndex cond, Block* if_true, Block* if_false,
+  V<None> REDUCE(Branch)(V<Word32> cond, Block* if_true, Block* if_false,
                          BranchHint hint) {
     LABEL_BLOCK(no_change) {
       return Next::ReduceBranch(cond, if_true, if_false, hint);
@@ -258,7 +258,7 @@ class BranchEliminationReducer : public Next {
           if (!merge_block->HasPhis(__ input_graph())) {
             // Using `ReduceInputGraphGoto()` here enables more optimizations.
             __ Goto(__ MapToNewGraph(merge_block));
-            return OpIndex::Invalid();
+            return V<None>::Invalid();
           }
         }
       }
@@ -269,15 +269,15 @@ class BranchEliminationReducer : public Next {
       // the "first" optimization in the documentation at the top of this
       // module).
       __ Goto(*cond_value ? if_true : if_false);
-      return OpIndex::Invalid();
+      return V<None>::Invalid();
     }
     // We can't optimize this branch.
     goto no_change;
   }
 
-  OpIndex REDUCE(Select)(OpIndex cond, OpIndex vtrue, OpIndex vfalse,
-                         RegisterRepresentation rep, BranchHint hint,
-                         SelectOp::Implementation implem) {
+  V<Any> REDUCE(Select)(V<Word32> cond, V<Any> vtrue, V<Any> vfalse,
+                        RegisterRepresentation rep, BranchHint hint,
+                        SelectOp::Implementation implem) {
     LABEL_BLOCK(no_change) {
       return Next::ReduceSelect(cond, vtrue, vfalse, rep, hint, implem);
     }
@@ -293,7 +293,7 @@ class BranchEliminationReducer : public Next {
     goto no_change;
   }
 
-  OpIndex REDUCE(Goto)(Block* destination, bool is_backedge) {
+  V<None> REDUCE(Goto)(Block* destination, bool is_backedge) {
     LABEL_BLOCK(no_change) {
       return Next::ReduceGoto(destination, is_backedge);
     }
@@ -304,19 +304,39 @@ class BranchEliminationReducer : public Next {
       goto no_change;
     }
 
-    if (destination_origin->PredecessorCount() == 1) {
-      // This block has a single successor and `destination_origin` has a single
-      // predecessor. We can merge these blocks (optimization 5).
-      __ CloneAndInlineBlock(destination_origin);
-      return OpIndex::Invalid();
-    }
+    // Maximum size up to which we allow cloning a block. Cloning too large
+    // blocks will lead to increasing the size of the graph too much, which will
+    // lead to slower compile time, and larger generated code.
+    // TODO(dmercadier): we might want to exclude Phis from this, since they are
+    // typically removed when we clone a block. However, computing the number of
+    // operations in a block excluding Phis is more costly (because we'd have to
+    // iterate all of the operations one by one).
+    // TODO(dmercadier): this "13" was selected fairly arbitrarily (= it sounded
+    // reasonable). It could be useful to run a few benchmarks to see if we can
+    // find a more optimal number.
+    static constexpr int kMaxOpCountForCloning = 13;
 
     const Operation& last_op =
         destination_origin->LastOperation(__ input_graph());
+
+    if (destination_origin->OpCountUpperBound() > kMaxOpCountForCloning) {
+      goto no_change;
+    }
+
+    // Do not clone blocks containing deoptimization points. These may have a
+    // significant metadata overhead.
+    for (const Operation& op :
+         __ input_graph().operations(*destination_origin)) {
+      if (op.Is<DeoptimizeIfOp>()) {
+        goto no_change;
+      }
+    }
+
     if (const BranchOp* branch = last_op.template TryCast<BranchOp>()) {
-      OpIndex condition = __ template MapToNewGraph<true>(branch->condition());
+      V<Word32> condition =
+          __ template MapToNewGraph<true>(branch->condition());
       if (condition.valid()) {
-        base::Optional<bool> condition_value = known_conditions_.Get(condition);
+        std::optional<bool> condition_value = known_conditions_.Get(condition);
         if (!condition_value.has_value()) {
           // We've already visited the subsequent block's Branch condition, but
           // we don't know its value right now.
@@ -327,8 +347,8 @@ class BranchEliminationReducer : public Next {
         // condition is already known. As per the 2nd optimization, we'll
         // process {new_dst} right away, and we'll end it with a Goto instead of
         // its current Branch.
-        __ CloneAndInlineBlock(destination_origin);
-        return OpIndex::Invalid();
+        __ CloneBlockAndGoto(destination_origin);
+        return {};
       } else {
         // Optimization 2bis:
         // {condition} hasn't been visited yet, and thus it doesn't have a
@@ -336,39 +356,56 @@ class BranchEliminationReducer : public Next {
         // input is coming from the current block, then it still makes sense to
         // inline {destination_origin}: the condition will then be known.
         if (destination_origin->Contains(branch->condition())) {
-          if (const PhiOp* cond = __ input_graph()
-                                      .Get(branch->condition())
-                                      .template TryCast<PhiOp>()) {
-            __ CloneAndInlineBlock(destination_origin);
-            return OpIndex::Invalid();
+          if (__ input_graph().Get(branch->condition()).template Is<PhiOp>()) {
+            __ CloneBlockAndGoto(destination_origin);
+            return {};
           } else if (CanBeConstantFolded(branch->condition(),
                                          destination_origin)) {
             // If the {cond} only uses constant Phis that come from the current
             // block, it's probably worth it to clone the block in order to
             // constant-fold away the Branch.
-            __ CloneAndInlineBlock(destination_origin);
-            return OpIndex::Invalid();
+            __ CloneBlockAndGoto(destination_origin);
+            return {};
           } else {
             goto no_change;
           }
         }
       }
-    } else if ([[maybe_unused]] const ReturnOp* return_op =
-                   last_op.template TryCast<ReturnOp>()) {
+    } else if (last_op.template Is<ReturnOp>()) {
+      // In case of the following pattern, the `Goto` is most likely going to be
+      // folded into a jump table, so duplicating Block 5 will only increase the
+      // amount of different targets within the jump table.
+      //
+      // Block 1:
+      // [...]
+      // SwitchOp()[2, 3, 4]
+      //
+      // Block 2:    Block 3:    Block 4:
+      // Goto  5     Goto  5     Goto  6
+      //
+      // Block 5:                Block 6:
+      // [...]                   [...]
+      // ReturnOp
+      if (Asm().current_block()->PredecessorCount() == 1 &&
+          Asm().current_block()->begin() ==
+              __ output_graph().next_operation_index()) {
+        const Block* prev_block = Asm().current_block()->LastPredecessor();
+        if (prev_block->LastOperation(__ output_graph())
+                .template Is<SwitchOp>()) {
+          goto no_change;
+        }
+      }
       // The destination block in the old graph ends with a Return
       // and the old destination is a merge block, so we can directly
       // inline the destination block in place of the Goto.
-      // TODO(nicohartmann@): Temporarily disable this "optimization" because
-      // it prevents dead code elimination in some cases. Reevaluate this and
-      // reenable if phases have been reordered properly.
       Asm().CloneAndInlineBlock(destination_origin);
-      return OpIndex::Invalid();
+      return {};
     }
 
     goto no_change;
   }
 
-  OpIndex REDUCE(DeoptimizeIf)(OpIndex condition, OpIndex frame_state,
+  V<None> REDUCE(DeoptimizeIf)(V<Word32> condition, V<FrameState> frame_state,
                                bool negated,
                                const DeoptimizeParameters* parameters) {
     LABEL_BLOCK(no_change) {
@@ -377,7 +414,7 @@ class BranchEliminationReducer : public Next {
     }
     if (ShouldSkipOptimizationStep()) goto no_change;
 
-    base::Optional<bool> condition_value = known_conditions_.Get(condition);
+    std::optional<bool> condition_value = known_conditions_.Get(condition);
     if (!condition_value.has_value()) {
       known_conditions_.InsertNewKey(condition, negated);
       goto no_change;
@@ -388,19 +425,19 @@ class BranchEliminationReducer : public Next {
       return Next::ReduceDeoptimize(frame_state, parameters);
     } else {
       // The condition is false, so we never deoptimize.
-      return OpIndex::Invalid();
+      return V<None>::Invalid();
     }
   }
 
 #if V8_ENABLE_WEBASSEMBLY
-  OpIndex REDUCE(TrapIf)(OpIndex condition, OpIndex frame_state, bool negated,
-                         const TrapId trap_id) {
+  V<None> REDUCE(TrapIf)(V<Word32> condition, OptionalV<FrameState> frame_state,
+                         bool negated, const TrapId trap_id) {
     LABEL_BLOCK(no_change) {
       return Next::ReduceTrapIf(condition, frame_state, negated, trap_id);
     }
     if (ShouldSkipOptimizationStep()) goto no_change;
 
-    base::Optional<bool> condition_value = known_conditions_.Get(condition);
+    std::optional<bool> condition_value = known_conditions_.Get(condition);
     if (!condition_value.has_value()) {
       known_conditions_.InsertNewKey(condition, negated);
       goto no_change;
@@ -410,13 +447,13 @@ class BranchEliminationReducer : public Next {
       goto no_change;
     }
 
-    OpIndex static_condition = __ Word32Constant(*condition_value);
+    V<Word32> static_condition = __ Word32Constant(*condition_value);
     if (negated) {
       __ TrapIfNot(static_condition, frame_state, trap_id);
     } else {
       __ TrapIf(static_condition, frame_state, trap_id);
     }
-    return OpIndex::Invalid();
+    return V<None>::Invalid();
   }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
@@ -574,7 +611,7 @@ class BranchEliminationReducer : public Next {
   // {known_conditions_}, and to reuse the existing merging/replay logic of the
   // SnapshotTable.
   ZoneVector<Block*> dominator_path_{__ phase_zone()};
-  LayeredHashMap<OpIndex, bool> known_conditions_{
+  LayeredHashMap<V<Word32>, bool> known_conditions_{
       __ phase_zone(), __ input_graph().DominatorTreeDepth() * 2};
 };
 

@@ -29,6 +29,7 @@
 #include "libavutil/time.h"
 
 #include "libavformat/avformat.h"
+#include "libavformat/demux.h"
 #include "libavformat/internal.h"
 #include "libavformat/version.h"
 #include "pulse_audio_common.h"
@@ -154,6 +155,11 @@ static av_cold int pulse_read_header(AVFormatContext *s)
     const pa_buffer_attr *queried_attr;
 
     pa_channel_map_init_extend(&cmap, pd->channels, PA_CHANNEL_MAP_WAVEEX);
+
+    if (!pa_sample_spec_valid(&ss)) {
+        av_log(s, AV_LOG_ERROR, "Invalid sample spec.\n");
+        return AVERROR(EINVAL);
+    }
 
     st = avformat_new_stream(s, NULL);
 
@@ -393,14 +399,14 @@ static const AVClass pulse_demuxer_class = {
     .category       = AV_CLASS_CATEGORY_DEVICE_AUDIO_INPUT,
 };
 
-const AVInputFormat ff_pulse_demuxer = {
-    .name           = "pulse",
-    .long_name      = NULL_IF_CONFIG_SMALL("Pulse audio input"),
+const FFInputFormat ff_pulse_demuxer = {
+    .p.name          = "pulse",
+    .p.long_name     = NULL_IF_CONFIG_SMALL("Pulse audio input"),
+    .p.flags         = AVFMT_NOFILE,
+    .p.priv_class    = &pulse_demuxer_class,
     .priv_data_size = sizeof(PulseData),
     .read_header    = pulse_read_header,
     .read_packet    = pulse_read_packet,
     .read_close     = pulse_close,
     .get_device_list = pulse_get_device_list,
-    .flags          = AVFMT_NOFILE,
-    .priv_class     = &pulse_demuxer_class,
 };

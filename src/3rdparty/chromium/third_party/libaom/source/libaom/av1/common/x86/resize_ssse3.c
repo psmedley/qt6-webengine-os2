@@ -1,6 +1,6 @@
 /*
  *
- * Copyright (c) 2020, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2020, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -20,7 +20,7 @@
 #include "aom_dsp/x86/transpose_sse2.h"
 #include "av1/common/resize.h"
 
-static INLINE __m128i scale_plane_2_to_1_phase_0_kernel(
+static inline __m128i scale_plane_2_to_1_phase_0_kernel(
     const uint8_t *const src, const __m128i *const mask) {
   const __m128i a = _mm_loadu_si128((const __m128i *)(&src[0]));
   const __m128i b = _mm_loadu_si128((const __m128i *)(&src[16]));
@@ -29,7 +29,7 @@ static INLINE __m128i scale_plane_2_to_1_phase_0_kernel(
   return _mm_packus_epi16(a_and, b_and);
 }
 
-static INLINE void shuffle_filter_odd_ssse3(const int16_t *const filter,
+static inline void shuffle_filter_odd_ssse3(const int16_t *const filter,
                                             __m128i *const f) {
   const __m128i f_values = _mm_load_si128((const __m128i *)filter);
   // pack and duplicate the filter values
@@ -43,7 +43,7 @@ static INLINE void shuffle_filter_odd_ssse3(const int16_t *const filter,
   f[4] = _mm_shuffle_epi8(f_values, _mm_set1_epi16(0x070eu));
 }
 
-static INLINE __m128i convolve8_8_even_offset_ssse3(const __m128i *const s,
+static inline __m128i convolve8_8_even_offset_ssse3(const __m128i *const s,
                                                     const __m128i *const f) {
   // multiply 2 adjacent elements with the filter and add the result
   const __m128i k_64 = _mm_set1_epi16(1 << 6);
@@ -64,7 +64,7 @@ static INLINE __m128i convolve8_8_even_offset_ssse3(const __m128i *const s,
   return temp;
 }
 
-static INLINE __m128i convolve8_8_odd_offset_ssse3(const __m128i *const s,
+static inline __m128i convolve8_8_odd_offset_ssse3(const __m128i *const s,
                                                    const __m128i *const f) {
   // multiply 2 adjacent elements with the filter and add the result
   const __m128i k_64 = _mm_set1_epi16(1 << 6);
@@ -135,7 +135,7 @@ static void scale_plane_4_to_1_phase_0(const uint8_t *src,
   } while (--y);
 }
 
-static INLINE __m128i scale_plane_bilinear_kernel(const __m128i *const s,
+static inline __m128i scale_plane_bilinear_kernel(const __m128i *const s,
                                                   const __m128i c0c1) {
   const __m128i k_64 = _mm_set1_epi16(1 << 6);
   const __m128i t0 = _mm_maddubs_epi16(s[0], c0c1);
@@ -696,7 +696,7 @@ static void scale_plane_4_to_3_general(const uint8_t *src, const int src_stride,
   } while (x);
 }
 
-static INLINE __m128i scale_1_to_2_phase_0_kernel(const __m128i *const s,
+static inline __m128i scale_1_to_2_phase_0_kernel(const __m128i *const s,
                                                   const __m128i *const f) {
   __m128i ss[4], temp;
 
@@ -742,6 +742,8 @@ static void scale_plane_1_to_2_phase_0(const uint8_t *src,
   uint8_t *tmp[9];
   __m128i f[4];
 
+  // The for loop below only works if src_w is a multiple of 8.
+  assert(src_w % 8 == 0);
   max_width = (src_w + 7) & ~7;
   tmp[0] = temp_buffer + 0 * max_width;
   tmp[1] = temp_buffer + 1 * max_width;
@@ -811,15 +813,17 @@ static void scale_plane_1_to_2_phase_0(const uint8_t *src,
 
 // There's SIMD optimizations for 1/4, 1/2 and 3/4 downscaling and 2x upscaling
 // in SSSE3.
-static INLINE bool has_normative_scaler_ssse3(const int src_width,
+static inline bool has_normative_scaler_ssse3(const int src_width,
                                               const int src_height,
                                               const int dst_width,
-                                              const int dst_height) {
+                                              const int dst_height,
+                                              const int phase) {
   const bool has_normative_scaler =
       (2 * dst_width == src_width && 2 * dst_height == src_height) ||
       (4 * dst_width == src_width && 4 * dst_height == src_height) ||
       (4 * dst_width == 3 * src_width && 4 * dst_height == 3 * src_height) ||
-      (dst_width == src_width * 2 && dst_height == src_height * 2);
+      (dst_width == src_width * 2 && dst_height == src_height * 2 &&
+       phase == 0 && src_width % 8 == 0);
 
   return has_normative_scaler;
 }
@@ -830,13 +834,13 @@ void av1_resize_and_extend_frame_ssse3(const YV12_BUFFER_CONFIG *src,
                                        const int phase, const int num_planes) {
   bool has_normative_scaler =
       has_normative_scaler_ssse3(src->y_crop_width, src->y_crop_height,
-                                 dst->y_crop_width, dst->y_crop_height);
+                                 dst->y_crop_width, dst->y_crop_height, phase);
 
   if (num_planes > 1) {
-    has_normative_scaler =
-        has_normative_scaler &&
-        has_normative_scaler_ssse3(src->uv_crop_width, src->uv_crop_height,
-                                   dst->uv_crop_width, dst->uv_crop_height);
+    has_normative_scaler = has_normative_scaler &&
+                           has_normative_scaler_ssse3(
+                               src->uv_crop_width, src->uv_crop_height,
+                               dst->uv_crop_width, dst->uv_crop_height, phase);
   }
 
   if (!has_normative_scaler) {
@@ -949,8 +953,9 @@ void av1_resize_and_extend_frame_ssse3(const YV12_BUFFER_CONFIG *src,
                                  dst_h, interp_kernel, phase, temp_buffer);
       free(temp_buffer);
     } else {
-      assert(dst_w == src_w * 2 && dst_h == src_h * 2);
-      // 1 to 2
+      assert(dst_w == src_w * 2 && dst_h == src_h * 2 && phase == 0 &&
+             src_w % 8 == 0);
+      // 1 to 2, phase 0, src_w a multiple of 8
       uint8_t *const temp_buffer = (uint8_t *)malloc(8 * ((src_y_w + 7) & ~7));
       if (!temp_buffer) {
         malloc_failed = 1;

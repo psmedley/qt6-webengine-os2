@@ -76,7 +76,7 @@ BufferGL::~BufferGL()
 void BufferGL::destroy(const gl::Context *context)
 {
     StateManagerGL *stateManager = GetStateManagerGL(context);
-    stateManager->deleteBuffer(mBufferID);
+    stateManager->deleteBuffer(mBufferID, mBufferSize, context->isHardenedContext());
     mBufferID = 0;
 }
 
@@ -84,15 +84,12 @@ angle::Result BufferGL::setData(const gl::Context *context,
                                 gl::BufferBinding target,
                                 const void *data,
                                 size_t size,
-                                gl::BufferUsage usage)
+                                gl::BufferUsage usage,
+                                BufferFeedback *feedback)
 {
     ContextGL *contextGL         = GetImplAs<ContextGL>(context);
     const FunctionsGL *functions = GetFunctionsGL(context);
     StateManagerGL *stateManager = GetStateManagerGL(context);
-
-    stateManager->bindBuffer(DestBufferOperationTarget, mBufferID);
-    ANGLE_GL_TRY(context, functions->bufferData(gl::ToGLenum(DestBufferOperationTarget), size, data,
-                                                ToGLenum(usage)));
 
     // Initialize the shadow buffer if needed. Don't delete existing shadow data. WebGL allows users
     // to bind as an element array buffer first and then copy source/dest later (but not the other
@@ -102,6 +99,10 @@ angle::Result BufferGL::setData(const gl::Context *context,
         mShadowCopy = angle::MemoryBuffer();
     }
 
+    stateManager->bindBuffer(DestBufferOperationTarget, mBufferID, context->isHardenedContext());
+
+    const void *uploadData = data;
+
     if (mShadowCopy.has_value())
     {
         ANGLE_CHECK_GL_ALLOC(contextGL, mShadowCopy->resize(size));
@@ -109,8 +110,13 @@ angle::Result BufferGL::setData(const gl::Context *context,
         if (size > 0 && data != nullptr)
         {
             memcpy(mShadowCopy->data(), data, size);
+            uploadData = mShadowCopy->data();
         }
     }
+
+    ANGLE_GL_TRY_ALWAYS_CHECK(
+        context, functions->bufferData(gl::ToGLenum(DestBufferOperationTarget), size, uploadData,
+                                       ToGLenum(usage)));
 
     mBufferSize = size;
 
@@ -123,20 +129,28 @@ angle::Result BufferGL::setSubData(const gl::Context *context,
                                    gl::BufferBinding target,
                                    const void *data,
                                    size_t size,
-                                   size_t offset)
+                                   size_t offset,
+                                   BufferFeedback *feedback)
 {
     ContextGL *contextGL         = GetImplAs<ContextGL>(context);
     const FunctionsGL *functions = GetFunctionsGL(context);
     StateManagerGL *stateManager = GetStateManagerGL(context);
 
-    stateManager->bindBuffer(DestBufferOperationTarget, mBufferID);
-    ANGLE_GL_TRY(context, functions->bufferSubData(gl::ToGLenum(DestBufferOperationTarget), offset,
-                                                   size, data));
+    stateManager->bindBuffer(DestBufferOperationTarget, mBufferID, context->isHardenedContext());
 
-    if (mShadowCopy.has_value() && size > 0)
+    const void *uploadData = data;
+
+    if (mShadowCopy.has_value())
     {
-        memcpy(mShadowCopy->data() + offset, data, size);
+        if (size > 0 && data != nullptr)
+        {
+            memcpy(mShadowCopy->data() + offset, data, size);
+            uploadData = mShadowCopy->data() + offset;
+        }
     }
+
+    ANGLE_GL_TRY(context, functions->bufferSubData(gl::ToGLenum(DestBufferOperationTarget), offset,
+                                                   size, uploadData));
 
     contextGL->markWorkSubmitted();
 
@@ -147,7 +161,8 @@ angle::Result BufferGL::copySubData(const gl::Context *context,
                                     BufferImpl *source,
                                     GLintptr sourceOffset,
                                     GLintptr destOffset,
-                                    GLsizeiptr size)
+                                    GLsizeiptr size,
+                                    BufferFeedback *feedback)
 {
     ContextGL *contextGL         = GetImplAs<ContextGL>(context);
     const FunctionsGL *functions = GetFunctionsGL(context);
@@ -155,8 +170,9 @@ angle::Result BufferGL::copySubData(const gl::Context *context,
 
     BufferGL *sourceGL = GetAs<BufferGL>(source);
 
-    stateManager->bindBuffer(DestBufferOperationTarget, mBufferID);
-    stateManager->bindBuffer(SourceBufferOperationTarget, sourceGL->getBufferID());
+    stateManager->bindBuffer(DestBufferOperationTarget, mBufferID, context->isHardenedContext());
+    stateManager->bindBuffer(SourceBufferOperationTarget, sourceGL->getBufferID(),
+                             context->isHardenedContext());
 
     ANGLE_GL_TRY(context, functions->copyBufferSubData(gl::ToGLenum(SourceBufferOperationTarget),
                                                        gl::ToGLenum(DestBufferOperationTarget),
@@ -178,7 +194,10 @@ angle::Result BufferGL::copySubData(const gl::Context *context,
     return angle::Result::Continue;
 }
 
-angle::Result BufferGL::map(const gl::Context *context, GLenum access, void **mapPtr)
+angle::Result BufferGL::map(const gl::Context *context,
+                            GLenum access,
+                            void **mapPtr,
+                            BufferFeedback *feedback)
 {
     ContextGL *contextGL         = GetImplAs<ContextGL>(context);
     const FunctionsGL *functions = GetFunctionsGL(context);
@@ -190,7 +209,8 @@ angle::Result BufferGL::map(const gl::Context *context, GLenum access, void **ma
     }
     else
     {
-        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID);
+        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID,
+                                 context->isHardenedContext());
         if (functions->mapBuffer)
         {
             *mapPtr = ANGLE_GL_TRY(
@@ -207,7 +227,7 @@ angle::Result BufferGL::map(const gl::Context *context, GLenum access, void **ma
         // Unbind the mapped buffer from the array buffer binding. Some drivers generate errors if
         // any mapped buffer is bound to array buffer bindings.
         // crbug.com/1345777
-        stateManager->bindBuffer(DestBufferOperationTarget, 0);
+        stateManager->bindBuffer(DestBufferOperationTarget, 0, context->isHardenedContext());
     }
 
     mIsMapped  = true;
@@ -223,7 +243,8 @@ angle::Result BufferGL::mapRange(const gl::Context *context,
                                  size_t offset,
                                  size_t length,
                                  GLbitfield access,
-                                 void **mapPtr)
+                                 void **mapPtr,
+                                 BufferFeedback *feedback)
 {
     ContextGL *contextGL         = GetImplAs<ContextGL>(context);
     const FunctionsGL *functions = GetFunctionsGL(context);
@@ -235,7 +256,8 @@ angle::Result BufferGL::mapRange(const gl::Context *context,
     }
     else
     {
-        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID);
+        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID,
+                                 context->isHardenedContext());
         *mapPtr =
             ANGLE_GL_TRY(context, functions->mapBufferRange(gl::ToGLenum(DestBufferOperationTarget),
                                                             offset, length, access));
@@ -243,7 +265,7 @@ angle::Result BufferGL::mapRange(const gl::Context *context,
         // Unbind the mapped buffer from the array buffer binding. Some drivers generate errors if
         // any mapped buffer is bound to array buffer bindings.
         // crbug.com/1345777
-        stateManager->bindBuffer(DestBufferOperationTarget, 0);
+        stateManager->bindBuffer(DestBufferOperationTarget, 0, context->isHardenedContext());
     }
 
     mIsMapped  = true;
@@ -255,7 +277,9 @@ angle::Result BufferGL::mapRange(const gl::Context *context,
     return angle::Result::Continue;
 }
 
-angle::Result BufferGL::unmap(const gl::Context *context, GLboolean *result)
+angle::Result BufferGL::unmap(const gl::Context *context,
+                              GLboolean *result,
+                              BufferFeedback *feedback)
 {
     ContextGL *contextGL         = GetImplAs<ContextGL>(context);
     const FunctionsGL *functions = GetFunctionsGL(context);
@@ -266,7 +290,8 @@ angle::Result BufferGL::unmap(const gl::Context *context, GLboolean *result)
 
     if (mShadowCopy.has_value())
     {
-        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID);
+        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID,
+                                 context->isHardenedContext());
         ANGLE_GL_TRY(context,
                      functions->bufferSubData(gl::ToGLenum(DestBufferOperationTarget), mMapOffset,
                                               mMapSize, mShadowCopy->data() + mMapOffset));
@@ -274,7 +299,8 @@ angle::Result BufferGL::unmap(const gl::Context *context, GLboolean *result)
     }
     else
     {
-        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID);
+        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID,
+                                 context->isHardenedContext());
         *result =
             ANGLE_GL_TRY(context, functions->unmapBuffer(gl::ToGLenum(DestBufferOperationTarget)));
     }
@@ -306,7 +332,8 @@ angle::Result BufferGL::getIndexRange(const gl::Context *context,
     }
     else
     {
-        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID);
+        stateManager->bindBuffer(DestBufferOperationTarget, mBufferID,
+                                 context->isHardenedContext());
 
         const GLuint typeBytes = gl::GetDrawElementsTypeSize(type);
         const uint8_t *bufferData =
@@ -320,7 +347,7 @@ angle::Result BufferGL::getIndexRange(const gl::Context *context,
         else
         {
             // Workaround the null driver not having map support.
-            *outRange = gl::IndexRange(0, 0, 1);
+            *outRange = gl::IndexRange(0, 0);
         }
     }
 

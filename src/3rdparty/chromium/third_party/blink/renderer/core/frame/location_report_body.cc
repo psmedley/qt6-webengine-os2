@@ -14,15 +14,15 @@ namespace blink {
 // static
 LocationReportBody::ReportLocation LocationReportBody::CreateReportLocation(
     const String& file,
-    absl::optional<uint32_t> line_number,
-    absl::optional<uint32_t> column_number) {
+    std::optional<uint32_t> line_number,
+    std::optional<uint32_t> column_number) {
   return file.empty() ? CreateReportLocation(CaptureSourceLocation())
                       : ReportLocation{file, line_number, column_number};
 }
 
 // static
 LocationReportBody::ReportLocation LocationReportBody::CreateReportLocation(
-    std::unique_ptr<SourceLocation> location) {
+    SourceLocation* location) {
   return location->IsUnknown()
              ? ReportLocation{}
              : ReportLocation{location->Url(), location->LineNumber(),
@@ -44,11 +44,11 @@ void LocationReportBody::BuildJSONValue(V8ObjectBuilder& builder) const {
 }
 
 unsigned LocationReportBody::MatchId() const {
-  const absl::optional<uint32_t> line = lineNumber(), column = columnNumber();
+  const std::optional<uint32_t> line = lineNumber(), column = columnNumber();
 
   unsigned hash = sourceFile().IsNull() ? 0 : sourceFile().Impl()->GetHash();
-  hash = WTF::HashInts(hash, line ? WTF::GetHash(*line) : 0);
-  hash = WTF::HashInts(hash, column ? WTF::GetHash(*column) : 0);
+  hash = HashInts(hash, line ? blink::GetHash(*line) : 0);
+  hash = HashInts(hash, column ? blink::GetHash(*column) : 0);
   return hash;
 }
 

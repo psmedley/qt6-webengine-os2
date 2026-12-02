@@ -29,22 +29,21 @@ namespace gl
 {
 using namespace err;
 
+void RecordVersionErrorES30(const Context *context, angle::EntryPoint entryPoint)
+{
+    ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kEntryPointRequiresES30);
+}
+
 namespace
 {
-bool ValidateFramebufferTextureMultiviewBaseANGLE(const Context *context,
-                                                  angle::EntryPoint entryPoint,
-                                                  GLenum target,
-                                                  GLenum attachment,
-                                                  TextureID texture,
-                                                  GLint level,
-                                                  GLsizei numViews)
+bool ValidateFramebufferTextureMultiviewBase(const Context *context,
+                                             angle::EntryPoint entryPoint,
+                                             GLenum target,
+                                             GLenum attachment,
+                                             TextureID texture,
+                                             GLint level,
+                                             GLsizei numViews)
 {
-    if (!(context->getExtensions().multiviewOVR || context->getExtensions().multiview2OVR))
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kMultiviewNotAvailable);
-        return false;
-    }
-
     if (!ValidateFramebufferTextureBase(context, entryPoint, target, attachment, texture, level))
     {
         return false;
@@ -86,55 +85,8 @@ bool ValidateFramebufferTextureMultiviewLevelAndFormat(const Context *context,
     return true;
 }
 
-bool ValidateUniformES3(const Context *context,
-                        angle::EntryPoint entryPoint,
-                        GLenum uniformType,
-                        UniformLocation location,
-                        GLint count)
-{
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
-    return ValidateUniform(context, entryPoint, uniformType, location, count);
-}
-
-bool ValidateUniformMatrixES3(const Context *context,
-                              angle::EntryPoint entryPoint,
-                              GLenum valueType,
-                              UniformLocation location,
-                              GLsizei count,
-                              GLboolean transpose)
-{
-    // Check for ES3 uniform entry points
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
-    return ValidateUniformMatrix(context, entryPoint, valueType, location, count, transpose);
-}
-
-bool ValidateGenOrDeleteES3(const Context *context, angle::EntryPoint entryPoint, GLint n)
-{
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-    return ValidateGenOrDelete(context, entryPoint, n);
-}
-
 bool ValidateGenOrDeleteCountES3(const Context *context, angle::EntryPoint entryPoint, GLint count)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
     if (count < 0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeCount);
@@ -153,18 +105,6 @@ bool ValidateCopyTexture3DCommon(const Context *context,
                                  GLint internalFormat,
                                  TextureTarget destTarget)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
-    if (!context->getExtensions().copyTexture3dANGLE)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kANGLECopyTexture3DUnavailable);
-        return false;
-    }
-
     if (!ValidTexture3DTarget(context, source->getType()))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidTextureTarget);
@@ -288,57 +228,39 @@ bool ValidateColorMaskForSharedExponentColorBuffer(const Context *context,
 
     return true;
 }
+
 }  // anonymous namespace
 
-static bool ValidateTexImageFormatCombination(const Context *context,
-                                              angle::EntryPoint entryPoint,
-                                              TextureType target,
-                                              GLenum internalFormat,
-                                              GLenum format,
-                                              GLenum type)
+bool ValidateTexImageFormatCombination(const Context *context,
+                                       angle::EntryPoint entryPoint,
+                                       TextureType target,
+                                       GLenum internalFormat,
+                                       GLenum format,
+                                       GLenum type)
 {
-    // Different validation if on desktop api
-    if (context->getClientType() == EGL_OPENGL_API)
+    // The type and format are valid if any supported internal format has that type and format.
+    // ANGLE_texture_external_yuv_sampling extension adds support for YUV formats
+    if (gl::IsYuvFormat(format))
     {
-        // The type and format are valid if any supported internal format has that type and format
-        if (!ValidDesktopFormat(format))
+        if (!context->getExtensions().yuvInternalFormatANGLE)
         {
             ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidFormat);
-            return false;
-        }
-
-        if (!ValidDesktopType(type))
-        {
-            ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidType);
             return false;
         }
     }
     else
     {
-        // The type and format are valid if any supported internal format has that type and format.
-        // ANGLE_texture_external_yuv_sampling extension adds support for YUV formats
-        if (gl::IsYuvFormat(format))
+        if (!ValidES3Format(format))
         {
-            if (!context->getExtensions().yuvInternalFormatANGLE)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidFormat);
-                return false;
-            }
-        }
-        else
-        {
-            if (!ValidES3Format(format))
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidFormat);
-                return false;
-            }
-        }
-
-        if (!ValidES3Type(type) || (type == GL_HALF_FLOAT_OES && context->isWebGL()))
-        {
-            ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidType);
+            ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidFormat);
             return false;
         }
+    }
+
+    if (!ValidES3Type(type) || (type == GL_HALF_FLOAT_OES && context->isWebGL()))
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidType);
+        return false;
     }
 
     // For historical reasons, glTexImage2D and glTexImage3D pass in their internal format as a
@@ -356,16 +278,20 @@ static bool ValidateTexImageFormatCombination(const Context *context,
     // texture image specification commands only if target is TEXTURE_2D, TEXTURE_2D_ARRAY, or
     // TEXTURE_CUBE_MAP.Using these formats in conjunction with any other target will result in an
     // INVALID_OPERATION error.
-    if (target == TextureType::_3D && (format == GL_DEPTH_COMPONENT || format == GL_DEPTH_STENCIL))
+    //
+    // Similar language exists in OES_texture_stencil8.
+    if (target == TextureType::_3D &&
+        (format == GL_DEPTH_COMPONENT || format == GL_DEPTH_STENCIL || format == GL_STENCIL_INDEX))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, k3DDepthStencil);
         return false;
     }
 
-    if (context->getClientType() == EGL_OPENGL_API)
+    // Check if this is a valid format combination to load texture data
+    // ANGLE_texture_external_yuv_sampling extension adds support for YUV formats
+    if (gl::IsYuvFormat(format))
     {
-        // Check if this is a valid format combination to load texture data
-        if (!ValidDesktopFormatCombination(format, type, internalFormat))
+        if (type != GL_UNSIGNED_BYTE)
         {
             ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
             return false;
@@ -373,19 +299,40 @@ static bool ValidateTexImageFormatCombination(const Context *context,
     }
     else
     {
-        // Check if this is a valid format combination to load texture data
-        // ANGLE_texture_external_yuv_sampling extension adds support for YUV formats
-        if (gl::IsYuvFormat(format))
+        if (!ValidES3FormatCombination(format, type, internalFormat))
         {
-            if (type != GL_UNSIGNED_BYTE)
+            bool extensionFormatsAllowed = false;
+            switch (internalFormat)
             {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
-                return false;
+                case GL_LUMINANCE4_ALPHA4_OES:
+                    if (context->getExtensions().requiredInternalformatOES &&
+                        type == GL_UNSIGNED_BYTE && format == GL_LUMINANCE_ALPHA)
+                    {
+                        extensionFormatsAllowed = true;
+                    }
+                    break;
+                case GL_DEPTH_COMPONENT32_OES:
+                    if ((context->getExtensions().requiredInternalformatOES &&
+                         context->getExtensions().depth32OES) &&
+                        type == GL_UNSIGNED_INT && format == GL_DEPTH_COMPONENT)
+                    {
+                        extensionFormatsAllowed = true;
+                    }
+                    break;
+                case GL_RGB10_EXT:
+                case GL_RGB8_OES:
+                case GL_RGB565_OES:
+                    if (context->getExtensions().requiredInternalformatOES &&
+                        context->getExtensions().textureType2101010REVEXT &&
+                        type == GL_UNSIGNED_INT_2_10_10_10_REV_EXT && format == GL_RGB)
+                    {
+                        extensionFormatsAllowed = true;
+                    }
+                    break;
+                default:
+                    break;
             }
-        }
-        else
-        {
-            if (!ValidES3FormatCombination(format, type, internalFormat))
+            if (!extensionFormatsAllowed)
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
                 return false;
@@ -602,29 +549,26 @@ bool ValidateES3TexImageParametersBase(const Context *context,
             break;
 
         case TextureType::CubeMapArray:
-            if (!isSubImage && width != height)
+            if (!isSubImage)
             {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kCubemapFacesEqualDimensions);
-                return false;
+                if (width != height)
+                {
+                    ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kCubemapFacesEqualDimensions);
+                    return false;
+                }
+
+                if (depth % 6 != 0)
+                {
+                    ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kCubemapInvalidDepth);
+                    return false;
+                }
             }
 
-            if (width > (caps.maxCubeMapTextureSize >> level))
+            if (width > (caps.maxCubeMapTextureSize >> level) ||
+                height > (caps.maxCubeMapTextureSize >> level) ||
+                depth > caps.maxArrayTextureLayers)
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kResourceMaxTextureSize);
-                return false;
-            }
-
-            if (width > (caps.max3DTextureSize >> level) ||
-                height > (caps.max3DTextureSize >> level) ||
-                depth > (caps.max3DTextureSize >> level))
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kResourceMaxTextureSize);
-                return false;
-            }
-
-            if (!isSubImage && depth % 6 != 0)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kCubemapInvalidDepth);
                 return false;
             }
             break;
@@ -644,6 +588,22 @@ bool ValidateES3TexImageParametersBase(const Context *context,
         return false;
     }
 
+    if (isSubImage)
+    {
+        if (context->getState().isTextureBoundToActivePLS(texture->id()))
+        {
+            ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kActivePLSBackingTexture);
+            return false;
+        }
+    }
+    else
+    {
+        if (!ValidateNoActivePLSConflict(context, entryPoint, texture->id()))
+        {
+            return false;
+        }
+    }
+
     if (texture->getImmutableFormat() && !isSubImage)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kTextureIsImmutable);
@@ -651,6 +611,12 @@ bool ValidateES3TexImageParametersBase(const Context *context,
     }
 
     // Validate texture formats
+    if (IsAngleInternalFormat(internalformat))
+    {
+        ANGLE_VALIDATION_ERRORF(GL_INVALID_ENUM, kInvalidInternalFormat, internalformat);
+        return false;
+    }
+
     GLenum actualInternalFormat =
         isSubImage ? texture->getFormat(target, level).info->internalFormat : internalformat;
     if (isSubImage && actualInternalFormat == GL_NONE)
@@ -788,6 +754,15 @@ bool ValidateES3TexImageParametersBase(const Context *context,
             return false;
         }
 
+        if (gl::IsYuvFormat(actualInternalFormat))
+        {
+            if ((xoffset % 2) != 0 || (yoffset % 2) != 0 || (width % 2) != 0 || (height % 2) != 0)
+            {
+                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kYuvTexSubImage2DOddOffsetOrDimension);
+                return false;
+            }
+        }
+
         if (width > 0 && height > 0 && depth > 0 && pixels == nullptr &&
             context->getState().getTargetBuffer(BufferBinding::PixelUnpack) == nullptr)
         {
@@ -795,82 +770,22 @@ bool ValidateES3TexImageParametersBase(const Context *context,
             return false;
         }
     }
-
-    GLenum sizeCheckFormat = isSubImage ? format : internalformat;
-    if (!ValidImageDataSize(context, entryPoint, texType, width, height, depth, sizeCheckFormat,
-                            type, pixels, imageSize))
+    else
     {
-        return false;
-    }
-
-    // Check for pixel unpack buffer related API errors
-    Buffer *pixelUnpackBuffer = context->getState().getTargetBuffer(BufferBinding::PixelUnpack);
-    if (pixelUnpackBuffer != nullptr)
-    {
-        // ...data is not evenly divisible into the number of bytes needed to store in memory a
-        // datum
-        // indicated by type.
-        if (!isCompressed)
+        // Validate total image size on non-sub image calls
+        if (!ValidImageAllocationSize(context, entryPoint, width, height, depth, 0,
+                                      actualFormatInfo.sizedInternalFormat))
         {
-            size_t offset            = reinterpret_cast<size_t>(pixels);
-            size_t dataBytesPerPixel = static_cast<size_t>(GetTypeInfo(type).bytes);
-
-            if ((offset % dataBytesPerPixel) != 0)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kDataTypeNotAligned);
-                return false;
-            }
-        }
-
-        // ...the buffer object's data store is currently mapped but not persistently.
-        if (pixelUnpackBuffer->isMapped() && !pixelUnpackBuffer->isPersistentlyMapped())
-        {
-            ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kBufferMapped);
+            // Error already generated
             return false;
         }
     }
 
-    if (context->getExtensions().webglCompatibilityANGLE)
+    GLenum sizeCheckFormat = isSubImage ? format : internalformat;
+    if (!ValidImageDataSize(context, entryPoint, texType, width, height, depth, isSubImage,
+                            sizeCheckFormat, type, pixels, imageSize))
     {
-        // Define:
-        //   DataStoreWidth  = (GL_UNPACK_ROW_LENGTH ? GL_UNPACK_ROW_LENGTH : width)
-        //   DataStoreHeight = (GL_UNPACK_IMAGE_HEIGHT ? GL_UNPACK_IMAGE_HEIGHT : height)
-        //
-        // WebGL 2.0 imposes the following additional constraints:
-        //
-        // 1) texImage2D and texSubImage2D generate INVALID_OPERATION if:
-        //      GL_UNPACK_SKIP_PIXELS + width > DataStoreWidth
-        //    except for texImage2D if no GL_PIXEL_UNPACK_BUFFER is
-        //    bound and _pixels_ is null.
-        //
-        // 2) texImage3D and texSubImage3D generate INVALID_OPERATION if:
-        //      GL_UNPACK_SKIP_PIXELS + width > DataStoreWidth
-        //      GL_UNPACK_SKIP_ROWS + height > DataStoreHeight
-        //    except for texImage3D if no GL_PIXEL_UNPACK_BUFFER is
-        //    bound and _pixels_ is null.
-        if (!pixelUnpackBuffer && !pixels && !isSubImage)
-        {
-            // Exception case for texImage2D or texImage3D, above.
-        }
-        else
-        {
-            const auto &unpack   = context->getState().getUnpackState();
-            GLint dataStoreWidth = unpack.rowLength ? unpack.rowLength : width;
-            if (unpack.skipPixels + width > dataStoreWidth)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidUnpackParametersForWebGL);
-                return false;
-            }
-            if (target == TextureTarget::_3D || target == TextureTarget::_2DArray)
-            {
-                GLint dataStoreHeight = unpack.imageHeight ? unpack.imageHeight : height;
-                if (unpack.skipRows + height > dataStoreHeight)
-                {
-                    ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidUnpackParametersForWebGL);
-                    return false;
-                }
-            }
-        }
+        return false;
     }
 
     return true;
@@ -1264,8 +1179,7 @@ bool ValidateES3CopyTexImageParametersBase(const Context *context,
         }
     }
 
-    // If width or height is zero, it is a no-op.  Return false without setting an error.
-    return (width > 0 && height > 0);
+    return true;
 }
 
 bool ValidateES3CopyTexImage2DParameters(const Context *context,
@@ -1329,7 +1243,8 @@ bool ValidateES3TexStorageParametersLevel(const Context *context,
                                           GLsizei depth)
 {
     GLsizei maxDim = std::max(width, height);
-    if (target != TextureType::_2DArray)
+    // The "depth" parameter of array texture types does not affect mip levels.
+    if (target == TextureType::_3D)
     {
         maxDim = std::max(maxDim, depth);
     }
@@ -1427,14 +1342,7 @@ bool ValidateES3TexStorageParametersExtent(const Context *context,
                 return false;
             }
 
-            if (width > caps.maxCubeMapTextureSize)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kResourceMaxTextureSize);
-                return false;
-            }
-
-            if (width > caps.max3DTextureSize || height > caps.max3DTextureSize ||
-                depth > caps.max3DTextureSize)
+            if (width > caps.maxCubeMapTextureSize || depth > caps.maxArrayTextureLayers)
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kResourceMaxTextureSize);
                 return false;
@@ -1470,6 +1378,11 @@ bool ValidateES3TexStorageParametersTexObject(const Context *context,
     if (texture->getImmutableFormat())
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kTextureIsImmutable);
+        return false;
+    }
+
+    if (!ValidateNoActivePLSConflict(context, entryPoint, texture->id()))
+    {
         return false;
     }
 
@@ -1556,6 +1469,25 @@ bool ValidateES3TexStorageParametersFormat(const Context *context,
         }
     }
 
+    // From the ES 3.0 spec section 3.8.3:
+    // Textures with a base internal format of DEPTH_COMPONENT or DEPTH_STENCIL are supported by
+    // texture image specification commands only if target is TEXTURE_2D, TEXTURE_2D_ARRAY, or
+    // TEXTURE_CUBE_MAP.Using these formats in conjunction with any other target will result in an
+    // INVALID_OPERATION error.
+    //
+    // Similar language exists in OES_texture_stencil8.
+    if (target == TextureType::_3D && formatInfo.isDepthOrStencil())
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, k3DDepthStencil);
+        return false;
+    }
+
+    if (!ValidImageAllocationSize(context, entryPoint, width, height, depth, 0, internalformat))
+    {
+        // Error already generated.
+        return false;
+    }
+
     return true;
 }
 
@@ -1591,6 +1523,13 @@ bool ValidateES3TexStorageParametersBase(const Context *context,
     if (!ValidateES3TexStorageParametersTexObject(context, entryPoint, target))
     {
         // Error already generated.
+        return false;
+    }
+
+    // Forbid use of ANGLE internal formats
+    if (IsAngleInternalFormat(internalformat))
+    {
+        ANGLE_VALIDATION_ERRORF(GL_INVALID_ENUM, kInvalidInternalFormat, internalformat);
         return false;
     }
 
@@ -1647,23 +1586,11 @@ bool ValidateBeginQuery(const Context *context,
                         QueryType target,
                         QueryID id)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateBeginQueryBase(context, entryPoint, target, id);
 }
 
 bool ValidateEndQuery(const Context *context, angle::EntryPoint entryPoint, QueryType target)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateEndQueryBase(context, entryPoint, target);
 }
 
@@ -1673,12 +1600,6 @@ bool ValidateGetQueryiv(const Context *context,
                         GLenum pname,
                         const GLint *params)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateGetQueryivBase(context, entryPoint, target, pname, nullptr);
 }
 
@@ -1688,12 +1609,6 @@ bool ValidateGetQueryObjectuiv(const Context *context,
                                GLenum pname,
                                const GLuint *params)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateGetQueryObjectValueBase(context, entryPoint, id, pname, nullptr);
 }
 
@@ -1705,12 +1620,6 @@ bool ValidateFramebufferTextureLayer(const Context *context,
                                      GLint level,
                                      GLint layer)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (!ValidateFramebufferTextureBase(context, entryPoint, target, attachment, texture, level))
     {
         return false;
@@ -1833,12 +1742,6 @@ bool ValidateInvalidateFramebuffer(const Context *context,
                                    GLsizei numAttachments,
                                    const GLenum *attachments)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     bool defaultFramebuffer = false;
 
     switch (target)
@@ -1880,15 +1783,23 @@ bool ValidateInvalidateSubFramebuffer(const Context *context,
 
 bool ValidateClearBuffer(const Context *context, angle::EntryPoint entryPoint)
 {
-    if (context->getClientMajorVersion() < 3)
+    Framebuffer *drawFramebuffer = context->getState().getDrawFramebuffer();
+    if (!ValidateFramebufferComplete(context, entryPoint, drawFramebuffer))
     {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
         return false;
     }
 
-    if (!ValidateFramebufferComplete(context, entryPoint, context->getState().getDrawFramebuffer()))
+    // The QCOM_framebuffer_foveated spec:
+    if (drawFramebuffer->isFoveationEnabled())
     {
-        return false;
+        // INVALID_OPERATION is generated by any API call which causes a framebuffer
+        // attachment to be written to if the framebuffer attachments have changed for
+        // a foveated fbo.
+        if (drawFramebuffer->hasAnyAttachmentChanged())
+        {
+            ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kFramebufferFoveationAttachmentChanged);
+            return false;
+        }
     }
 
     return true;
@@ -1903,12 +1814,6 @@ bool ValidateDrawRangeElements(const Context *context,
                                DrawElementsType type,
                                const void *indices)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (end < start)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kInvalidElementRange);
@@ -1935,23 +1840,11 @@ bool ValidateGetUniformuiv(const Context *context,
                            UniformLocation location,
                            const GLuint *params)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateGetUniformBase(context, entryPoint, program, location);
 }
 
 bool ValidateReadBuffer(const Context *context, angle::EntryPoint entryPoint, GLenum src)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     const Framebuffer *readFBO = context->getState().getReadFramebuffer();
 
     if (readFBO == nullptr)
@@ -2005,12 +1898,6 @@ bool ValidateCompressedTexImage3D(const Context *context,
                                   GLsizei imageSize,
                                   const void *data)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().texture3DOES)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (!ValidTextureTarget(context, TextureTargetToType(target)))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidTextureTarget);
@@ -2079,6 +1966,12 @@ bool ValidateCompressedTexImage3DRobustANGLE(const Context *context,
                                              GLsizei dataSize,
                                              const void *data)
 {
+    if ((context->getClientVersion() < ES_3_0) && !context->getExtensions().texture3DOES)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kEntryPointBaseUnsupported);
+        return false;
+    }
+
     if (!ValidateRobustCompressedTexImageBase(context, entryPoint, imageSize, dataSize))
     {
         return false;
@@ -2092,12 +1985,6 @@ bool ValidateBindVertexArray(const Context *context,
                              angle::EntryPoint entryPoint,
                              VertexArrayID array)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateBindVertexArrayBase(context, entryPoint, array);
 }
 
@@ -2105,12 +1992,6 @@ bool ValidateIsVertexArray(const Context *context,
                            angle::EntryPoint entryPoint,
                            VertexArrayID array)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return true;
 }
 
@@ -2122,12 +2003,6 @@ static bool ValidateBindBufferCommon(const Context *context,
                                      GLintptr offset,
                                      GLsizeiptr size)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (buffer.value != 0 && offset < 0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeOffset);
@@ -2138,6 +2013,12 @@ static bool ValidateBindBufferCommon(const Context *context,
         !context->isBufferGenerated(buffer))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kObjectNotGenerated);
+        return false;
+    }
+
+    if (context->isWebGL() && !ValidateWebGLBufferBinding(context, entryPoint, target, buffer))
+    {
+        // Error already generated
         return false;
     }
 
@@ -2283,12 +2164,6 @@ bool ValidateProgramBinary(const Context *context,
                            const void *binary,
                            GLsizei length)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateProgramBinaryBase(context, entryPoint, program, binaryFormat, binary, length);
 }
 
@@ -2300,12 +2175,6 @@ bool ValidateGetProgramBinary(const Context *context,
                               const GLenum *binaryFormat,
                               const void *binary)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateGetProgramBinaryBase(context, entryPoint, program, bufSize, length, binaryFormat,
                                         binary);
 }
@@ -2316,8 +2185,10 @@ bool ValidateProgramParameteriBase(const Context *context,
                                    GLenum pname,
                                    GLint value)
 {
-    if (GetValidProgram(context, entryPoint, program) == nullptr)
+    Program *programObject = GetValidProgram(context, entryPoint, program);
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
@@ -2359,12 +2230,6 @@ bool ValidateProgramParameteri(const Context *context,
                                GLenum pname,
                                GLint value)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateProgramParameteriBase(context, entryPoint, program, pname, value);
 }
 
@@ -2381,12 +2246,6 @@ bool ValidateBlitFramebuffer(const Context *context,
                              GLbitfield mask,
                              GLenum filter)
 {
-    if (context->getClientMajorVersion() < 3 && !context->getExtensions().framebufferBlitNV)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateBlitFramebufferParameters(context, entryPoint, srcX0, srcY0, srcX1, srcY1, dstX0,
                                              dstY0, dstX1, dstY1, mask, filter);
 }
@@ -2397,15 +2256,16 @@ bool ValidateClearBufferiv(const Context *context,
                            GLint drawbuffer,
                            const GLint *value)
 {
+    // INVALID_VALUE is generated if the value pointer is NULL
+    if (value == nullptr)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kPLSParamsNULL);
+        return false;
+    }
+
     switch (buffer)
     {
         case GL_COLOR:
-            if (!ValidateDrawBufferIndexIfActivePLS(context->getPrivateState(),
-                                                    context->getMutableErrorSetForValidation(),
-                                                    entryPoint, drawbuffer, "drawbuffer"))
-            {
-                return false;
-            }
             if (drawbuffer < 0 || drawbuffer >= context->getCaps().maxDrawBuffers)
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kIndexExceedsMaxDrawBuffer);
@@ -2419,11 +2279,11 @@ bool ValidateClearBufferiv(const Context *context,
             }
             if (context->getExtensions().webglCompatibilityANGLE)
             {
-                constexpr GLenum validComponentTypes[] = {GL_INT};
-                if (!ValidateWebGLFramebufferAttachmentClearType(context, entryPoint, drawbuffer,
-                                                                 validComponentTypes,
-                                                                 ArraySize(validComponentTypes)))
+                const gl::ComponentTypeMask mask =
+                    context->getState().getDrawFramebuffer()->getDrawBufferTypeMask();
+                if (IsComponentTypeFloatOrUnsignedInt(mask, drawbuffer))
                 {
+                    ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kNoDefinedClearConversion);
                     return false;
                 }
             }
@@ -2461,12 +2321,6 @@ bool ValidateClearBufferuiv(const Context *context,
     switch (buffer)
     {
         case GL_COLOR:
-            if (!ValidateDrawBufferIndexIfActivePLS(context->getPrivateState(),
-                                                    context->getMutableErrorSetForValidation(),
-                                                    entryPoint, drawbuffer, "drawbuffer"))
-            {
-                return false;
-            }
             if (drawbuffer < 0 || drawbuffer >= context->getCaps().maxDrawBuffers)
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kIndexExceedsMaxDrawBuffer);
@@ -2480,11 +2334,11 @@ bool ValidateClearBufferuiv(const Context *context,
             }
             if (context->getExtensions().webglCompatibilityANGLE)
             {
-                constexpr GLenum validComponentTypes[] = {GL_UNSIGNED_INT};
-                if (!ValidateWebGLFramebufferAttachmentClearType(context, entryPoint, drawbuffer,
-                                                                 validComponentTypes,
-                                                                 ArraySize(validComponentTypes)))
+                const gl::ComponentTypeMask mask =
+                    context->getState().getDrawFramebuffer()->getDrawBufferTypeMask();
+                if (IsComponentTypeFloatOrInt(mask, drawbuffer))
                 {
+                    ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kNoDefinedClearConversion);
                     return false;
                 }
             }
@@ -2502,6 +2356,12 @@ bool ValidateClearBufferuiv(const Context *context,
             return false;
     }
 
+    if (value == nullptr)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kPLSParamsNULL);
+        return false;
+    }
+
     return ValidateClearBuffer(context, entryPoint);
 }
 
@@ -2514,12 +2374,6 @@ bool ValidateClearBufferfv(const Context *context,
     switch (buffer)
     {
         case GL_COLOR:
-            if (!ValidateDrawBufferIndexIfActivePLS(context->getPrivateState(),
-                                                    context->getMutableErrorSetForValidation(),
-                                                    entryPoint, drawbuffer, "drawbuffer"))
-            {
-                return false;
-            }
             if (drawbuffer < 0 || drawbuffer >= context->getCaps().maxDrawBuffers)
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kIndexExceedsMaxDrawBuffer);
@@ -2533,12 +2387,11 @@ bool ValidateClearBufferfv(const Context *context,
             }
             if (context->getExtensions().webglCompatibilityANGLE)
             {
-                constexpr GLenum validComponentTypes[] = {GL_FLOAT, GL_UNSIGNED_NORMALIZED,
-                                                          GL_SIGNED_NORMALIZED};
-                if (!ValidateWebGLFramebufferAttachmentClearType(context, entryPoint, drawbuffer,
-                                                                 validComponentTypes,
-                                                                 ArraySize(validComponentTypes)))
+                const gl::ComponentTypeMask mask =
+                    context->getState().getDrawFramebuffer()->getDrawBufferTypeMask();
+                if (IsComponentTypeIntOrUnsignedInt(mask, drawbuffer))
                 {
+                    ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kNoDefinedClearConversion);
                     return false;
                 }
             }
@@ -2562,6 +2415,12 @@ bool ValidateClearBufferfv(const Context *context,
         default:
             ANGLE_VALIDATION_ERRORF(GL_INVALID_ENUM, kEnumNotSupported, buffer);
             return false;
+    }
+
+    if (value == nullptr)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kPLSParamsNULL);
+        return false;
     }
 
     return ValidateClearBuffer(context, entryPoint);
@@ -2597,12 +2456,6 @@ bool ValidateDrawBuffers(const Context *context,
                          GLsizei n,
                          const GLenum *bufs)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateDrawBuffersBase(context, entryPoint, n, bufs);
 }
 
@@ -2618,12 +2471,6 @@ bool ValidateCopyTexSubImage3D(const Context *context,
                                GLsizei width,
                                GLsizei height)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().texture3DOES)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateES3CopyTexImage3DParameters(context, entryPoint, target, level, GL_NONE, true,
                                                xoffset, yoffset, zoffset, x, y, width, height, 0);
 }
@@ -2794,12 +2641,6 @@ bool ValidateTexImage3D(const Context *context,
                         GLenum type,
                         const void *pixels)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().texture3DOES)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kExtensionNotEnabled);
-        return false;
-    }
-
     return ValidateES3TexImage3DParameters(context, entryPoint, target, level, internalformat,
                                            false, false, 0, 0, 0, width, height, depth, border,
                                            format, type, -1, pixels);
@@ -2819,9 +2660,9 @@ bool ValidateTexImage3DRobustANGLE(const Context *context,
                                    GLsizei bufSize,
                                    const void *pixels)
 {
-    if (context->getClientMajorVersion() < 3)
+    if ((context->getClientVersion() < ES_3_0) && !context->getExtensions().texture3DOES)
     {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kEntryPointBaseUnsupported);
         return false;
     }
 
@@ -2849,12 +2690,6 @@ bool ValidateTexSubImage3D(const Context *context,
                            GLenum type,
                            const void *pixels)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().texture3DOES)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateES3TexImage3DParameters(context, entryPoint, target, level, GL_NONE, false, true,
                                            xoffset, yoffset, zoffset, width, height, depth, 0,
                                            format, type, -1, pixels);
@@ -2875,9 +2710,9 @@ bool ValidateTexSubImage3DRobustANGLE(const Context *context,
                                       GLsizei bufSize,
                                       const void *pixels)
 {
-    if (context->getClientMajorVersion() < 3)
+    if ((context->getClientVersion() < ES_3_0) && !context->getExtensions().texture3DOES)
     {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kEntryPointBaseUnsupported);
         return false;
     }
 
@@ -2905,12 +2740,6 @@ bool ValidateCompressedTexSubImage3D(const Context *context,
                                      GLsizei imageSize,
                                      const void *data)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().texture3DOES)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (!ValidateES3TexImage3DParameters(context, entryPoint, target, level, GL_NONE, true, true,
                                          xoffset, yoffset, zoffset, width, height, depth, 0, format,
                                          GL_NONE, -1, data))
@@ -2967,6 +2796,12 @@ bool ValidateCompressedTexSubImage3DRobustANGLE(const Context *context,
                                                 GLsizei dataSize,
                                                 const void *data)
 {
+    if ((context->getClientVersion() < ES_3_0) && !context->getExtensions().texture3DOES)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kEntryPointBaseUnsupported);
+        return false;
+    }
+
     if (!ValidateRobustCompressedTexImageBase(context, entryPoint, imageSize, dataSize))
     {
         return false;
@@ -2981,7 +2816,7 @@ bool ValidateGenQueries(const Context *context,
                         GLsizei n,
                         const QueryID *queries)
 {
-    return ValidateGenOrDeleteES3(context, entryPoint, n);
+    return ValidateGenOrDelete(context, entryPoint, n, queries);
 }
 
 bool ValidateDeleteQueries(const Context *context,
@@ -2989,7 +2824,7 @@ bool ValidateDeleteQueries(const Context *context,
                            GLsizei n,
                            const QueryID *queries)
 {
-    return ValidateGenOrDeleteES3(context, entryPoint, n);
+    return ValidateGenOrDelete(context, entryPoint, n, queries);
 }
 
 bool ValidateGenSamplers(const Context *context,
@@ -2997,6 +2832,12 @@ bool ValidateGenSamplers(const Context *context,
                          GLsizei count,
                          const SamplerID *samplers)
 {
+    if (samplers == nullptr)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kPLSParamsNULL);
+        return false;
+    }
+
     return ValidateGenOrDeleteCountES3(context, entryPoint, count);
 }
 
@@ -3005,6 +2846,12 @@ bool ValidateDeleteSamplers(const Context *context,
                             GLsizei count,
                             const SamplerID *samplers)
 {
+    if (samplers == nullptr)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kPLSParamsNULL);
+        return false;
+    }
+
     return ValidateGenOrDeleteCountES3(context, entryPoint, count);
 }
 
@@ -3013,7 +2860,7 @@ bool ValidateGenTransformFeedbacks(const Context *context,
                                    GLsizei n,
                                    const TransformFeedbackID *ids)
 {
-    return ValidateGenOrDeleteES3(context, entryPoint, n);
+    return ValidateGenOrDelete(context, entryPoint, n, ids);
 }
 
 bool ValidateDeleteTransformFeedbacks(const Context *context,
@@ -3021,7 +2868,7 @@ bool ValidateDeleteTransformFeedbacks(const Context *context,
                                       GLsizei n,
                                       const TransformFeedbackID *ids)
 {
-    if (!ValidateGenOrDeleteES3(context, entryPoint, n))
+    if (!ValidateGenOrDelete(context, entryPoint, n, ids))
     {
         return false;
     }
@@ -3043,7 +2890,7 @@ bool ValidateGenVertexArrays(const Context *context,
                              GLsizei n,
                              const VertexArrayID *arrays)
 {
-    return ValidateGenOrDeleteES3(context, entryPoint, n);
+    return ValidateGenOrDelete(context, entryPoint, n, arrays);
 }
 
 bool ValidateDeleteVertexArrays(const Context *context,
@@ -3051,18 +2898,13 @@ bool ValidateDeleteVertexArrays(const Context *context,
                                 GLsizei n,
                                 const VertexArrayID *arrays)
 {
-    return ValidateGenOrDeleteES3(context, entryPoint, n);
+    return ValidateGenOrDelete(context, entryPoint, n, arrays);
 }
 
 bool ValidateBeginTransformFeedback(const Context *context,
                                     angle::EntryPoint entryPoint,
                                     PrimitiveMode primitiveMode)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
     switch (primitiveMode)
     {
         case PrimitiveMode::Triangles:
@@ -3134,12 +2976,6 @@ bool ValidateGetBufferPointerv(const Context *context,
                                GLenum pname,
                                void *const *params)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateGetBufferPointervBase(context, entryPoint, target, pname, nullptr, params);
 }
 
@@ -3158,9 +2994,9 @@ bool ValidateGetBufferPointervRobustANGLE(const Context *context,
 
     GLsizei numParams = 0;
 
-    if (context->getClientMajorVersion() < 3 && !context->getExtensions().mapbufferOES)
+    if (context->getClientVersion() < ES_3_0 && !context->getExtensions().mapbufferOES)
     {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kExtensionNotEnabled);
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kEntryPointBaseUnsupported);
         return false;
     }
 
@@ -3181,12 +3017,6 @@ bool ValidateGetBufferPointervRobustANGLE(const Context *context,
 
 bool ValidateUnmapBuffer(const Context *context, angle::EntryPoint entryPoint, BufferBinding target)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateUnmapBufferBase(context, entryPoint, target);
 }
 
@@ -3197,12 +3027,6 @@ bool ValidateMapBufferRange(const Context *context,
                             GLsizeiptr length,
                             GLbitfield access)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateMapBufferRangeBase(context, entryPoint, target, offset, length, access);
 }
 
@@ -3212,12 +3036,6 @@ bool ValidateFlushMappedBufferRange(const Context *context,
                                     GLintptr offset,
                                     GLsizeiptr length)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateFlushMappedBufferRangeBase(context, entryPoint, target, offset, length);
 }
 
@@ -3250,11 +3068,8 @@ bool ValidateIndexedStateQuery(const Context *context,
         case GL_BLEND_EQUATION_RGB:
         case GL_BLEND_EQUATION_ALPHA:
         case GL_COLOR_WRITEMASK:
-            if (!context->getExtensions().drawBuffersIndexedAny())
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kDrawBuffersIndexedExtensionNotAvailable);
-                return false;
-            }
+            ASSERT(context->getClientVersion() >= ES_3_2 ||
+                   context->getExtensions().drawBuffersIndexedAny());
             if (index >= static_cast<GLuint>(caps.maxDrawBuffers))
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kIndexExceedsMaxDrawBuffer);
@@ -3283,6 +3098,7 @@ bool ValidateIndexedStateQuery(const Context *context,
 
         case GL_MAX_COMPUTE_WORK_GROUP_SIZE:
         case GL_MAX_COMPUTE_WORK_GROUP_COUNT:
+            ASSERT(context->getClientVersion() >= ES_3_1);
             if (index >= 3u)
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kIndexExceedsMaxWorkgroupDimensions);
@@ -3293,11 +3109,7 @@ bool ValidateIndexedStateQuery(const Context *context,
         case GL_ATOMIC_COUNTER_BUFFER_START:
         case GL_ATOMIC_COUNTER_BUFFER_SIZE:
         case GL_ATOMIC_COUNTER_BUFFER_BINDING:
-            if (context->getClientVersion() < ES_3_1)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kEnumRequiresGLES31);
-                return false;
-            }
+            ASSERT(context->getClientVersion() >= ES_3_1);
             if (index >= static_cast<GLuint>(caps.maxAtomicCounterBufferBindings))
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE,
@@ -3309,11 +3121,7 @@ bool ValidateIndexedStateQuery(const Context *context,
         case GL_SHADER_STORAGE_BUFFER_START:
         case GL_SHADER_STORAGE_BUFFER_SIZE:
         case GL_SHADER_STORAGE_BUFFER_BINDING:
-            if (context->getClientVersion() < ES_3_1)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kEnumRequiresGLES31);
-                return false;
-            }
+            ASSERT(context->getClientVersion() >= ES_3_1);
             if (index >= static_cast<GLuint>(caps.maxShaderStorageBufferBindings))
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kExceedsMaxShaderStorageBufferBindings);
@@ -3325,11 +3133,7 @@ bool ValidateIndexedStateQuery(const Context *context,
         case GL_VERTEX_BINDING_DIVISOR:
         case GL_VERTEX_BINDING_OFFSET:
         case GL_VERTEX_BINDING_STRIDE:
-            if (context->getClientVersion() < ES_3_1)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kEnumRequiresGLES31);
-                return false;
-            }
+            ASSERT(context->getClientVersion() >= ES_3_1);
             if (index >= static_cast<GLuint>(caps.maxVertexAttribBindings))
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kExceedsMaxVertexAttribBindings);
@@ -3337,11 +3141,8 @@ bool ValidateIndexedStateQuery(const Context *context,
             }
             break;
         case GL_SAMPLE_MASK_VALUE:
-            if (context->getClientVersion() < ES_3_1)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kEnumRequiresGLES31);
-                return false;
-            }
+            ASSERT(context->getClientVersion() >= ES_3_1 ||
+                   context->getExtensions().textureMultisampleANGLE);
             if (index >= static_cast<GLuint>(caps.maxSampleMaskWords))
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kInvalidSampleMaskNumber);
@@ -3354,11 +3155,7 @@ bool ValidateIndexedStateQuery(const Context *context,
         case GL_IMAGE_BINDING_LAYER:
         case GL_IMAGE_BINDING_ACCESS:
         case GL_IMAGE_BINDING_FORMAT:
-            if (context->getClientVersion() < ES_3_1)
-            {
-                ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kEnumRequiresGLES31);
-                return false;
-            }
+            ASSERT(context->getClientVersion() >= ES_3_1);
             if (index >= static_cast<GLuint>(caps.maxImageUnits))
             {
                 ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kExceedsMaxImageUnits);
@@ -3366,7 +3163,7 @@ bool ValidateIndexedStateQuery(const Context *context,
             }
             break;
         default:
-            ANGLE_VALIDATION_ERRORF(GL_INVALID_ENUM, kEnumNotSupported, pname);
+            UNREACHABLE();
             return false;
     }
 
@@ -3391,11 +3188,6 @@ bool ValidateGetIntegeri_v(const Context *context,
                            GLuint index,
                            const GLint *data)
 {
-    if (context->getClientVersion() < ES_3_0)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
     return ValidateIndexedStateQuery(context, entryPoint, target, index, nullptr);
 }
 
@@ -3441,11 +3233,6 @@ bool ValidateGetInteger64i_v(const Context *context,
                              GLuint index,
                              const GLint64 *data)
 {
-    if (context->getClientVersion() < ES_3_0)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
     return ValidateIndexedStateQuery(context, entryPoint, target, index, nullptr);
 }
 
@@ -3493,12 +3280,6 @@ bool ValidateCopyBufferSubData(const Context *context,
                                GLintptr writeOffset,
                                GLsizeiptr size)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (!context->isValidBufferBinding(readTarget) || !context->isValidBufferBinding(writeTarget))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidBufferTypes);
@@ -3526,8 +3307,8 @@ bool ValidateCopyBufferSubData(const Context *context,
         return false;
     }
 
-    if (readBuffer->hasWebGLXFBBindingConflict(context->isWebGL()) ||
-        writeBuffer->hasWebGLXFBBindingConflict(context->isWebGL()))
+    if ((context->isWebGL() || context->isHardenedContext()) &&
+        (readBuffer->hasTFBBindingConflict() || writeBuffer->hasTFBBindingConflict()))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kBufferBoundForTransformFeedback);
         return false;
@@ -3560,6 +3341,13 @@ bool ValidateCopyBufferSubData(const Context *context,
         return false;
     }
 
+    const Limitations &limitations = context->getLimitations();
+    if (static_cast<size_t>(size) > limitations.maxBufferBytes)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kBufferSizeLimitation);
+        return false;
+    }
+
     if (checkedReadSum.ValueOrDie() > readBuffer->getSize() ||
         checkedWriteSum.ValueOrDie() > writeBuffer->getSize())
     {
@@ -3585,6 +3373,17 @@ bool ValidateCopyBufferSubData(const Context *context,
         }
     }
 
+    // WebGL2 spec:
+    // 6.2 Copying Buffers
+    // Attempting to use copyBufferSubData to copy between buffers that have element array and other
+    // data WebGL buffer types as specified in section Buffer Object Binding generates an
+    // INVALID_OPERATION error and no copying is performed.
+    if (context->isWebGL() && readBuffer->getWebGLType() != writeBuffer->getWebGLType())
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, err::kWebGLBufferTypeMismatch);
+        return false;
+    }
+
     return true;
 }
 
@@ -3593,12 +3392,6 @@ bool ValidateGetStringi(const Context *context,
                         GLenum name,
                         GLuint index)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     switch (name)
     {
         case GL_EXTENSIONS:
@@ -3638,12 +3431,6 @@ bool ValidateRenderbufferStorageMultisample(const Context *context,
                                             GLsizei width,
                                             GLsizei height)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (!ValidateRenderbufferStorageParametersBase(context, entryPoint, target, samples,
                                                    internalformat, width, height))
     {
@@ -3683,12 +3470,6 @@ bool ValidateVertexAttribIPointer(const Context *context,
                                   GLsizei stride,
                                   const void *pointer)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (!ValidateIntegerVertexFormat(context, entryPoint, index, size, type))
     {
         return false;
@@ -3750,36 +3531,29 @@ bool ValidateGetSynciv(const Context *context,
                        const GLsizei *length,
                        const GLint *values)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().syncARB)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (bufSize < 0)
     {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeBufferSize);
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeBufSize);
         return false;
     }
 
     if (context->isContextLost())
     {
-        ANGLE_VALIDATION_ERROR(GL_CONTEXT_LOST, kContextLost);
-
         if (pname == GL_SYNC_STATUS)
         {
-            // Generate an error but still return true, the context still needs to return a
-            // value in this case.
+            // The context needs to return a value in this case.
+            // It will also generate a CONTEXT_LOST error.
             return true;
         }
         else
         {
+            ANGLE_VALIDATION_ERROR(GL_CONTEXT_LOST, kContextLost);
             return false;
         }
     }
 
     Sync *syncObject = context->getSync(syncPacked);
-    if (!syncObject)
+    if (syncObject == nullptr)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kSyncMissing);
         return false;
@@ -3809,12 +3583,6 @@ bool ValidateDrawElementsInstanced(const Context *context,
                                    const void *indices,
                                    GLsizei instanceCount)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateDrawElementsInstancedBase(context, entryPoint, mode, count, type, indices,
                                              instanceCount, 0);
 }
@@ -3827,12 +3595,7 @@ bool ValidateMultiDrawArraysInstancedANGLE(const Context *context,
                                            const GLsizei *instanceCounts,
                                            GLsizei drawcount)
 {
-    if (!context->getExtensions().multiDrawANGLE)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kExtensionNotEnabled);
-        return false;
-    }
-    if (context->getClientMajorVersion() < 3)
+    if (context->getClientVersion() < ES_3_0)
     {
         if (!context->getExtensions().instancedArraysAny())
         {
@@ -3844,6 +3607,11 @@ bool ValidateMultiDrawArraysInstancedANGLE(const Context *context,
             return false;
         }
     }
+    if (drawcount < 0)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeDrawcount);
+        return false;
+    }
     for (GLsizei drawID = 0; drawID < drawcount; ++drawID)
     {
         if (!ValidateDrawArraysInstancedBase(context, entryPoint, mode, firsts[drawID],
@@ -3852,6 +3620,13 @@ bool ValidateMultiDrawArraysInstancedANGLE(const Context *context,
             return false;
         }
     }
+
+    if (!ValidateDrawArraysTransformFeedbackBufferSize(context, entryPoint, counts, instanceCounts,
+                                                       drawcount))
+    {
+        return false;
+    }
+
     return true;
 }
 
@@ -3864,12 +3639,7 @@ bool ValidateMultiDrawElementsInstancedANGLE(const Context *context,
                                              const GLsizei *instanceCounts,
                                              GLsizei drawcount)
 {
-    if (!context->getExtensions().multiDrawANGLE)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kExtensionNotEnabled);
-        return false;
-    }
-    if (context->getClientMajorVersion() < 3)
+    if (context->getClientVersion() < ES_3_0)
     {
         if (!context->getExtensions().instancedArraysAny())
         {
@@ -3881,6 +3651,11 @@ bool ValidateMultiDrawElementsInstancedANGLE(const Context *context,
             return false;
         }
     }
+    if (drawcount < 0)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeDrawcount);
+        return false;
+    }
     for (GLsizei drawID = 0; drawID < drawcount; ++drawID)
     {
         if (!ValidateDrawElementsInstancedBase(context, entryPoint, mode, counts[drawID], type,
@@ -3889,6 +3664,7 @@ bool ValidateMultiDrawElementsInstancedANGLE(const Context *context,
             return false;
         }
     }
+
     return true;
 }
 
@@ -3900,14 +3676,19 @@ bool ValidateDrawArraysInstancedBaseInstanceANGLE(const Context *context,
                                                   GLsizei instanceCount,
                                                   GLuint baseInstance)
 {
-    if (!context->getExtensions().baseVertexBaseInstanceANGLE)
+    if (!ValidateDrawArraysInstancedBase(context, entryPoint, mode, first, count, instanceCount,
+                                         baseInstance))
     {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kExtensionNotEnabled);
         return false;
     }
 
-    return ValidateDrawArraysInstancedBase(context, entryPoint, mode, first, count, instanceCount,
-                                           baseInstance);
+    if (!ValidateDrawArraysTransformFeedbackBufferSize(context, entryPoint, &count, &instanceCount,
+                                                       1))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 bool ValidateDrawElementsInstancedBaseVertexBaseInstanceANGLE(const Context *context,
@@ -3920,12 +3701,6 @@ bool ValidateDrawElementsInstancedBaseVertexBaseInstanceANGLE(const Context *con
                                                               GLint baseVertex,
                                                               GLuint baseInstance)
 {
-    if (!context->getExtensions().baseVertexBaseInstanceANGLE)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kExtensionNotEnabled);
-        return false;
-    }
-
     return ValidateDrawElementsInstancedBase(context, entryPoint, mode, count, type, indices,
                                              instanceCount, baseInstance);
 }
@@ -3946,6 +3721,7 @@ bool ValidateMultiDrawArraysInstancedBaseInstanceANGLE(const Context *context,
     }
     if (drawcount < 0)
     {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeDrawcount);
         return false;
     }
     for (GLsizei drawID = 0; drawID < drawcount; ++drawID)
@@ -3957,6 +3733,13 @@ bool ValidateMultiDrawArraysInstancedBaseInstanceANGLE(const Context *context,
             return false;
         }
     }
+
+    if (!ValidateDrawArraysTransformFeedbackBufferSize(context, entryPoint, counts, instanceCounts,
+                                                       drawcount))
+    {
+        return false;
+    }
+
     return true;
 }
 
@@ -3978,6 +3761,7 @@ bool ValidateMultiDrawElementsInstancedBaseVertexBaseInstanceANGLE(const Context
     }
     if (drawcount < 0)
     {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeDrawcount);
         return false;
     }
     for (GLsizei drawID = 0; drawID < drawcount; ++drawID)
@@ -4001,8 +3785,8 @@ bool ValidateFramebufferTextureMultiviewOVR(const Context *context,
                                             GLint baseViewIndex,
                                             GLsizei numViews)
 {
-    if (!ValidateFramebufferTextureMultiviewBaseANGLE(context, entryPoint, target, attachment,
-                                                      texture, level, numViews))
+    if (!ValidateFramebufferTextureMultiviewBase(context, entryPoint, target, attachment, texture,
+                                                 level, numViews))
     {
         return false;
     }
@@ -4060,7 +3844,7 @@ bool ValidateUniform1ui(const Context *context,
                         UniformLocation location,
                         GLuint v0)
 {
-    return ValidateUniformES3(context, entryPoint, GL_UNSIGNED_INT, location, 1);
+    return ValidateUniform(context, entryPoint, GL_UNSIGNED_INT, location, 1);
 }
 
 bool ValidateUniform2ui(const Context *context,
@@ -4069,7 +3853,7 @@ bool ValidateUniform2ui(const Context *context,
                         GLuint v0,
                         GLuint v1)
 {
-    return ValidateUniformES3(context, entryPoint, GL_UNSIGNED_INT_VEC2, location, 1);
+    return ValidateUniform(context, entryPoint, GL_UNSIGNED_INT_VEC2, location, 1);
 }
 
 bool ValidateUniform3ui(const Context *context,
@@ -4079,7 +3863,7 @@ bool ValidateUniform3ui(const Context *context,
                         GLuint v1,
                         GLuint v2)
 {
-    return ValidateUniformES3(context, entryPoint, GL_UNSIGNED_INT_VEC3, location, 1);
+    return ValidateUniform(context, entryPoint, GL_UNSIGNED_INT_VEC3, location, 1);
 }
 
 bool ValidateUniform4ui(const Context *context,
@@ -4090,7 +3874,7 @@ bool ValidateUniform4ui(const Context *context,
                         GLuint v2,
                         GLuint v3)
 {
-    return ValidateUniformES3(context, entryPoint, GL_UNSIGNED_INT_VEC4, location, 1);
+    return ValidateUniform(context, entryPoint, GL_UNSIGNED_INT_VEC4, location, 1);
 }
 
 bool ValidateUniform1uiv(const Context *context,
@@ -4099,7 +3883,13 @@ bool ValidateUniform1uiv(const Context *context,
                          GLsizei count,
                          const GLuint *value)
 {
-    return ValidateUniformES3(context, entryPoint, GL_UNSIGNED_INT, location, count);
+    if (!ValidateUniformValuePointer(context, entryPoint, value))
+    {
+        // Error already generated.
+        return false;
+    }
+
+    return ValidateUniform(context, entryPoint, GL_UNSIGNED_INT, location, count);
 }
 
 bool ValidateUniform2uiv(const Context *context,
@@ -4108,7 +3898,12 @@ bool ValidateUniform2uiv(const Context *context,
                          GLsizei count,
                          const GLuint *value)
 {
-    return ValidateUniformES3(context, entryPoint, GL_UNSIGNED_INT_VEC2, location, count);
+    if (!ValidateUniformValuePointer(context, entryPoint, value))
+    {
+        // Error already generated.
+        return false;
+    }
+    return ValidateUniform(context, entryPoint, GL_UNSIGNED_INT_VEC2, location, count);
 }
 
 bool ValidateUniform3uiv(const Context *context,
@@ -4117,7 +3912,12 @@ bool ValidateUniform3uiv(const Context *context,
                          GLsizei count,
                          const GLuint *value)
 {
-    return ValidateUniformES3(context, entryPoint, GL_UNSIGNED_INT_VEC3, location, count);
+    if (!ValidateUniformValuePointer(context, entryPoint, value))
+    {
+        // Error already generated.
+        return false;
+    }
+    return ValidateUniform(context, entryPoint, GL_UNSIGNED_INT_VEC3, location, count);
 }
 
 bool ValidateUniform4uiv(const Context *context,
@@ -4126,17 +3926,17 @@ bool ValidateUniform4uiv(const Context *context,
                          GLsizei count,
                          const GLuint *value)
 {
-    return ValidateUniformES3(context, entryPoint, GL_UNSIGNED_INT_VEC4, location, count);
+    if (!ValidateUniformValuePointer(context, entryPoint, value))
+    {
+        // Error already generated.
+        return false;
+    }
+
+    return ValidateUniform(context, entryPoint, GL_UNSIGNED_INT_VEC4, location, count);
 }
 
 bool ValidateIsQuery(const Context *context, angle::EntryPoint entryPoint, QueryID id)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return true;
 }
 
@@ -4147,8 +3947,7 @@ bool ValidateUniformMatrix2x3fv(const Context *context,
                                 GLboolean transpose,
                                 const GLfloat *value)
 {
-    return ValidateUniformMatrixES3(context, entryPoint, GL_FLOAT_MAT2x3, location, count,
-                                    transpose);
+    return ValidateUniformMatrix(context, entryPoint, GL_FLOAT_MAT2x3, location, count, transpose);
 }
 
 bool ValidateUniformMatrix3x2fv(const Context *context,
@@ -4158,8 +3957,7 @@ bool ValidateUniformMatrix3x2fv(const Context *context,
                                 GLboolean transpose,
                                 const GLfloat *value)
 {
-    return ValidateUniformMatrixES3(context, entryPoint, GL_FLOAT_MAT3x2, location, count,
-                                    transpose);
+    return ValidateUniformMatrix(context, entryPoint, GL_FLOAT_MAT3x2, location, count, transpose);
 }
 
 bool ValidateUniformMatrix2x4fv(const Context *context,
@@ -4169,8 +3967,7 @@ bool ValidateUniformMatrix2x4fv(const Context *context,
                                 GLboolean transpose,
                                 const GLfloat *value)
 {
-    return ValidateUniformMatrixES3(context, entryPoint, GL_FLOAT_MAT2x4, location, count,
-                                    transpose);
+    return ValidateUniformMatrix(context, entryPoint, GL_FLOAT_MAT2x4, location, count, transpose);
 }
 
 bool ValidateUniformMatrix4x2fv(const Context *context,
@@ -4180,8 +3977,7 @@ bool ValidateUniformMatrix4x2fv(const Context *context,
                                 GLboolean transpose,
                                 const GLfloat *value)
 {
-    return ValidateUniformMatrixES3(context, entryPoint, GL_FLOAT_MAT4x2, location, count,
-                                    transpose);
+    return ValidateUniformMatrix(context, entryPoint, GL_FLOAT_MAT4x2, location, count, transpose);
 }
 
 bool ValidateUniformMatrix3x4fv(const Context *context,
@@ -4191,8 +3987,7 @@ bool ValidateUniformMatrix3x4fv(const Context *context,
                                 GLboolean transpose,
                                 const GLfloat *value)
 {
-    return ValidateUniformMatrixES3(context, entryPoint, GL_FLOAT_MAT3x4, location, count,
-                                    transpose);
+    return ValidateUniformMatrix(context, entryPoint, GL_FLOAT_MAT3x4, location, count, transpose);
 }
 
 bool ValidateUniformMatrix4x3fv(const Context *context,
@@ -4202,18 +3997,11 @@ bool ValidateUniformMatrix4x3fv(const Context *context,
                                 GLboolean transpose,
                                 const GLfloat *value)
 {
-    return ValidateUniformMatrixES3(context, entryPoint, GL_FLOAT_MAT4x3, location, count,
-                                    transpose);
+    return ValidateUniformMatrix(context, entryPoint, GL_FLOAT_MAT4x3, location, count, transpose);
 }
 
 bool ValidateEndTransformFeedback(const Context *context, angle::EntryPoint entryPoint)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     TransformFeedback *transformFeedback = context->getState().getCurrentTransformFeedback();
     ASSERT(transformFeedback != nullptr);
 
@@ -4233,12 +4021,6 @@ bool ValidateTransformFeedbackVaryings(const Context *context,
                                        const GLchar *const *varyings,
                                        GLenum bufferMode)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (count < 0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeCount);
@@ -4265,8 +4047,9 @@ bool ValidateTransformFeedbackVaryings(const Context *context,
     }
 
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
@@ -4283,21 +4066,16 @@ bool ValidateGetTransformFeedbackVarying(const Context *context,
                                          const GLenum *type,
                                          const GLchar *name)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (bufSize < 0)
     {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeBufferSize);
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeBufSize);
         return false;
     }
 
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
@@ -4316,12 +4094,6 @@ bool ValidateBindTransformFeedback(const Context *context,
                                    GLenum target,
                                    TransformFeedbackID id)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     switch (target)
     {
         case GL_TRANSFORM_FEEDBACK:
@@ -4356,23 +4128,11 @@ bool ValidateIsTransformFeedback(const Context *context,
                                  angle::EntryPoint entryPoint,
                                  TransformFeedbackID id)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return true;
 }
 
 bool ValidatePauseTransformFeedback(const Context *context, angle::EntryPoint entryPoint)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     TransformFeedback *transformFeedback = context->getState().getCurrentTransformFeedback();
     ASSERT(transformFeedback != nullptr);
 
@@ -4394,12 +4154,6 @@ bool ValidatePauseTransformFeedback(const Context *context, angle::EntryPoint en
 
 bool ValidateResumeTransformFeedback(const Context *context, angle::EntryPoint entryPoint)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     TransformFeedback *transformFeedback = context->getState().getCurrentTransformFeedback();
     ASSERT(transformFeedback != nullptr);
 
@@ -4423,6 +4177,44 @@ bool ValidateResumeTransformFeedback(const Context *context, angle::EntryPoint e
         return false;
     }
 
+    Program *currentProgram                 = context->getState().getLinkedProgram(context);
+    ProgramPipeline *currentProgramPipeline = context->getState().getProgramPipeline();
+
+    if (transformFeedback->hasProgram() &&
+        (currentProgram == nullptr || !transformFeedback->hasBoundProgram(currentProgram->id())))
+    {
+        ASSERT(!transformFeedback->hasProgramPipeline());
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kTransformFeedbackProgramNotSameAtResume);
+        return false;
+    }
+
+    if (transformFeedback->hasProgramPipeline() && currentProgram != nullptr)
+    {
+        ASSERT(!transformFeedback->hasProgram());
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION,
+                               kTransformFeedbackProgramOverridingPipelineAtResume);
+        return false;
+    }
+
+    if (transformFeedback->hasProgramPipeline() &&
+        (currentProgramPipeline == nullptr ||
+         !transformFeedback->hasBoundProgramPipeline(currentProgramPipeline->id())))
+    {
+        ASSERT(!transformFeedback->hasProgram());
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kTransformFeedbackPipelineNotSameAtResume);
+        return false;
+    }
+
+    if (transformFeedback->hasProgramPipeline() && currentProgramPipeline != nullptr &&
+        transformFeedback->hasBoundProgramPipeline(currentProgramPipeline->id()) &&
+        !transformFeedback->hasSamePPOPrograms(currentProgramPipeline))
+    {
+        ASSERT(!transformFeedback->hasProgram());
+        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION,
+                               kTransformFeedbackPipelineChangedStagesAtResume);
+        return false;
+    }
+
     return true;
 }
 
@@ -4435,12 +4227,6 @@ bool ValidateVertexAttribI4i(const PrivateState &state,
                              GLint z,
                              GLint w)
 {
-    if (state.getClientMajorVersion() < 3)
-    {
-        errors->validationError(entryPoint, GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateVertexAttribIndex(state, errors, entryPoint, index);
 }
 
@@ -4453,12 +4239,6 @@ bool ValidateVertexAttribI4ui(const PrivateState &state,
                               GLuint z,
                               GLuint w)
 {
-    if (state.getClientMajorVersion() < 3)
-    {
-        errors->validationError(entryPoint, GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateVertexAttribIndex(state, errors, entryPoint, index);
 }
 
@@ -4468,9 +4248,9 @@ bool ValidateVertexAttribI4iv(const PrivateState &state,
                               GLuint index,
                               const GLint *v)
 {
-    if (state.getClientMajorVersion() < 3)
+    if (v == nullptr)
     {
-        errors->validationError(entryPoint, GL_INVALID_OPERATION, kES3Required);
+        errors->validationError(entryPoint, GL_INVALID_VALUE, kVertexAttributeValueNULL);
         return false;
     }
 
@@ -4483,9 +4263,9 @@ bool ValidateVertexAttribI4uiv(const PrivateState &state,
                                GLuint index,
                                const GLuint *v)
 {
-    if (state.getClientMajorVersion() < 3)
+    if (v == nullptr)
     {
-        errors->validationError(entryPoint, GL_INVALID_OPERATION, kES3Required);
+        errors->validationError(entryPoint, GL_INVALID_VALUE, kVertexAttributeValueNULL);
         return false;
     }
 
@@ -4497,21 +4277,22 @@ bool ValidateGetFragDataLocation(const Context *context,
                                  ShaderProgramID program,
                                  const GLchar *name)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
     if (!programObject->isLinked())
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kProgramNotLinked);
+        return false;
+    }
+
+    if (name == nullptr)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kInvalidFragDataNamePointer);
         return false;
     }
 
@@ -4525,12 +4306,6 @@ bool ValidateGetUniformIndices(const Context *context,
                                const GLchar *const *uniformNames,
                                const GLuint *uniformIndices)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (uniformCount < 0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeCount);
@@ -4538,8 +4313,9 @@ bool ValidateGetUniformIndices(const Context *context,
     }
 
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
@@ -4554,12 +4330,6 @@ bool ValidateGetActiveUniformsiv(const Context *context,
                                  GLenum pname,
                                  const GLint *params)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (uniformCount < 0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kNegativeCount);
@@ -4567,8 +4337,9 @@ bool ValidateGetActiveUniformsiv(const Context *context,
     }
 
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
@@ -4622,15 +4393,10 @@ bool ValidateGetUniformBlockIndex(const Context *context,
                                   ShaderProgramID program,
                                   const GLchar *uniformBlockName)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
@@ -4656,21 +4422,22 @@ bool ValidateGetActiveUniformBlockName(const Context *context,
                                        const GLsizei *length,
                                        const GLchar *uniformBlockName)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
     if (uniformBlockIndex.value >= programObject->getExecutable().getUniformBlocks().size())
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kIndexExceedsMaxActiveUniformBlock);
+        return false;
+    }
+
+    if (uniformBlockName == nullptr)
+    {
+        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kUniformBlockNameNull);
         return false;
     }
 
@@ -4683,12 +4450,6 @@ bool ValidateUniformBlockBinding(const Context *context,
                                  UniformBlockIndex uniformBlockIndex,
                                  GLuint uniformBlockBinding)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (uniformBlockBinding >= static_cast<GLuint>(context->getCaps().maxUniformBufferBindings))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kIndexExceedsMaxUniformBufferBindings);
@@ -4696,8 +4457,9 @@ bool ValidateUniformBlockBinding(const Context *context,
     }
 
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
 
@@ -4718,13 +4480,17 @@ bool ValidateDrawArraysInstanced(const Context *context,
                                  GLsizei count,
                                  GLsizei primcount)
 {
-    if (context->getClientMajorVersion() < 3)
+    if (!ValidateDrawArraysInstancedBase(context, entryPoint, mode, first, count, primcount, 0))
     {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
         return false;
     }
 
-    return ValidateDrawArraysInstancedBase(context, entryPoint, mode, first, count, primcount, 0);
+    if (!ValidateDrawArraysTransformFeedbackBufferSize(context, entryPoint, &count, &primcount, 1))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 bool ValidateFenceSync(const Context *context,
@@ -4732,12 +4498,6 @@ bool ValidateFenceSync(const Context *context,
                        GLenum condition,
                        GLbitfield flags)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().syncARB)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (condition != GL_SYNC_GPU_COMMANDS_COMPLETE)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_ENUM, kInvalidFenceCondition);
@@ -4755,23 +4515,11 @@ bool ValidateFenceSync(const Context *context,
 
 bool ValidateIsSync(const Context *context, angle::EntryPoint entryPoint, SyncID syncPacked)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().syncARB)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return true;
 }
 
 bool ValidateDeleteSync(const Context *context, angle::EntryPoint entryPoint, SyncID syncPacked)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().syncARB)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (syncPacked.value != 0 && !context->getSync(syncPacked))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kSyncMissing);
@@ -4787,12 +4535,6 @@ bool ValidateClientWaitSync(const Context *context,
                             GLbitfield flags,
                             GLuint64 timeout)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().syncARB)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if ((flags & ~(GL_SYNC_FLUSH_COMMANDS_BIT)) != 0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kInvalidFlags);
@@ -4815,12 +4557,6 @@ bool ValidateWaitSync(const Context *context,
                       GLbitfield flags,
                       GLuint64 timeout)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().syncARB)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (flags != 0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kInvalidFlags);
@@ -4848,12 +4584,6 @@ bool ValidateGetInteger64v(const Context *context,
                            GLenum pname,
                            const GLint64 *params)
 {
-    if ((context->getClientMajorVersion() < 3) && !context->getExtensions().syncARB)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     GLenum nativeType      = GL_NONE;
     unsigned int numParams = 0;
     if (!ValidateStateQuery(context, entryPoint, pname, &nativeType, &numParams))
@@ -4866,12 +4596,6 @@ bool ValidateGetInteger64v(const Context *context,
 
 bool ValidateIsSampler(const Context *context, angle::EntryPoint entryPoint, SamplerID sampler)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return true;
 }
 
@@ -4880,12 +4604,6 @@ bool ValidateBindSampler(const Context *context,
                          GLuint unit,
                          SamplerID sampler)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (GetIDValue(sampler) != 0 && !context->isSampler(sampler))
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidSampler);
@@ -4906,12 +4624,6 @@ bool ValidateVertexAttribDivisor(const Context *context,
                                  GLuint index,
                                  GLuint divisor)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     return ValidateVertexAttribIndex(context->getPrivateState(),
                                      context->getMutableErrorSetForValidation(), entryPoint, index);
 }
@@ -4924,12 +4636,6 @@ bool ValidateTexStorage2D(const Context *context,
                           GLsizei width,
                           GLsizei height)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (!ValidateES3TexStorage2DParameters(context, entryPoint, target, levels, internalformat,
                                            width, height, 1))
     {
@@ -4948,12 +4654,6 @@ bool ValidateTexStorage3D(const Context *context,
                           GLsizei height,
                           GLsizei depth)
 {
-    if (context->getClientMajorVersion() < 3)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
-        return false;
-    }
-
     if (!ValidateES3TexStorage3DParameters(context, entryPoint, target, levels, internalformat,
                                            width, height, depth))
     {
@@ -4978,7 +4678,7 @@ bool ValidateGetSamplerParameterfv(const Context *context,
                                    GLenum pname,
                                    const GLfloat *params)
 {
-    return ValidateGetSamplerParameterBase(context, entryPoint, sampler, pname, nullptr);
+    return ValidateGetSamplerParameterBase(context, entryPoint, sampler, pname, nullptr, params);
 }
 
 bool ValidateGetSamplerParameteriv(const Context *context,
@@ -4987,7 +4687,7 @@ bool ValidateGetSamplerParameteriv(const Context *context,
                                    GLenum pname,
                                    const GLint *params)
 {
-    return ValidateGetSamplerParameterBase(context, entryPoint, sampler, pname, nullptr);
+    return ValidateGetSamplerParameterBase(context, entryPoint, sampler, pname, nullptr, params);
 }
 
 bool ValidateSamplerParameterf(const Context *context,
@@ -5032,7 +4732,7 @@ bool ValidateGetVertexAttribIiv(const Context *context,
                                 GLenum pname,
                                 const GLint *params)
 {
-    return ValidateGetVertexAttribBase(context, entryPoint, index, pname, nullptr, false, true);
+    return ValidateGetVertexAttribBase(context, entryPoint, index, pname, nullptr, false);
 }
 
 bool ValidateGetVertexAttribIuiv(const Context *context,
@@ -5041,7 +4741,7 @@ bool ValidateGetVertexAttribIuiv(const Context *context,
                                  GLenum pname,
                                  const GLuint *params)
 {
-    return ValidateGetVertexAttribBase(context, entryPoint, index, pname, nullptr, false, true);
+    return ValidateGetVertexAttribBase(context, entryPoint, index, pname, nullptr, false);
 }
 
 bool ValidateGetInternalformativ(const Context *context,
@@ -5063,12 +4763,7 @@ bool ValidateBindFragDataLocationIndexedEXT(const Context *context,
                                             GLuint index,
                                             const char *name)
 {
-    if (!context->getExtensions().blendFuncExtendedEXT)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kExtensionNotEnabled);
-        return false;
-    }
-    if (context->getClientMajorVersion() < 3)
+    if (context->getClientVersion() < ES_3_0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
         return false;
@@ -5098,11 +4793,14 @@ bool ValidateBindFragDataLocationIndexedEXT(const Context *context,
             return false;
         }
     }
+
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
+
     return true;
 }
 
@@ -5121,26 +4819,25 @@ bool ValidateGetFragDataIndexEXT(const Context *context,
                                  ShaderProgramID program,
                                  const char *name)
 {
-    if (!context->getExtensions().blendFuncExtendedEXT)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kExtensionNotEnabled);
-        return false;
-    }
-    if (context->getClientMajorVersion() < 3)
+    if (context->getClientVersion() < ES_3_0)
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kES3Required);
         return false;
     }
+
     Program *programObject = GetValidProgram(context, entryPoint, program);
-    if (!programObject)
+    if (programObject == nullptr)
     {
+        // Error already generated.
         return false;
     }
+
     if (!programObject->isLinked())
     {
         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kProgramNotLinked);
         return false;
     }
+
     return true;
 }
 
@@ -5153,12 +4850,6 @@ bool ValidateTexStorage2DMultisampleANGLE(const Context *context,
                                           GLsizei height,
                                           GLboolean fixedSampleLocations)
 {
-    if (!context->getExtensions().textureMultisampleANGLE)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kMultisampleTextureExtensionOrES31Required);
-        return false;
-    }
-
     return ValidateTexStorage2DMultisampleBase(context, entryPoint, target, samples, internalFormat,
                                                width, height);
 }
@@ -5170,15 +4861,6 @@ bool ValidateGetTexLevelParameterfvANGLE(const Context *context,
                                          GLenum pname,
                                          const GLfloat *params)
 {
-    if (!context->getExtensions().textureMultisampleANGLE &&
-        !context->getExtensions().getTexLevelParameterANGLE)
-    {
-        ANGLE_VALIDATION_ERROR(
-            GL_INVALID_OPERATION,
-            kMultisampleTextureExtensionOrGetTexLevelParameterExtensionOrES31Required);
-        return false;
-    }
-
     return ValidateGetTexLevelParameterBase(context, entryPoint, target, level, pname, nullptr);
 }
 
@@ -5189,15 +4871,6 @@ bool ValidateGetTexLevelParameterivANGLE(const Context *context,
                                          GLenum pname,
                                          const GLint *params)
 {
-    if (!context->getExtensions().textureMultisampleANGLE &&
-        !context->getExtensions().getTexLevelParameterANGLE)
-    {
-        ANGLE_VALIDATION_ERROR(
-            GL_INVALID_OPERATION,
-            kMultisampleTextureExtensionOrGetTexLevelParameterExtensionOrES31Required);
-        return false;
-    }
-
     return ValidateGetTexLevelParameterBase(context, entryPoint, target, level, pname, nullptr);
 }
 
@@ -5207,12 +4880,6 @@ bool ValidateGetMultisamplefvANGLE(const Context *context,
                                    GLuint index,
                                    const GLfloat *val)
 {
-    if (!context->getExtensions().textureMultisampleANGLE)
-    {
-        ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kMultisampleTextureExtensionOrES31Required);
-        return false;
-    }
-
     return ValidateGetMultisamplefvBase(context, entryPoint, pname, index, val);
 }
 
@@ -5222,45 +4889,6 @@ bool ValidateSampleMaskiANGLE(const PrivateState &state,
                               GLuint maskNumber,
                               GLbitfield mask)
 {
-    if (!state.getExtensions().textureMultisampleANGLE)
-    {
-        errors->validationError(entryPoint, GL_INVALID_OPERATION,
-                                kMultisampleTextureExtensionOrES31Required);
-        return false;
-    }
-
     return ValidateSampleMaskiBase(state, errors, entryPoint, maskNumber, mask);
-}
-
-bool ValidateDrawBufferIndexIfActivePLS(const PrivateState &state,
-                                        ErrorSet *errors,
-                                        angle::EntryPoint entryPoint,
-                                        GLuint drawBufferIdx,
-                                        const char *argumentName)
-{
-    int numPLSPlanes = state.getPixelLocalStorageActivePlanes();
-    if (numPLSPlanes != 0)
-    {
-        // INVALID_OPERATION is generated ... if any of the following are true:
-        //
-        //   <drawBufferIdx> >= MAX_COLOR_ATTACHMENTS_WITH_ACTIVE_PIXEL_LOCAL_STORAGE_ANGLE
-        //   <drawBufferIdx> >= (MAX_COMBINED_DRAW_BUFFERS_AND_PIXEL_LOCAL_STORAGE_PLANES_ANGLE -
-        //                       ACTIVE_PIXEL_LOCAL_STORAGE_PLANES_ANGLE)
-        //
-        if (drawBufferIdx >= state.getCaps().maxColorAttachmentsWithActivePixelLocalStorage)
-        {
-            errors->validationErrorF(entryPoint, GL_INVALID_OPERATION,
-                                     kPLSDrawBufferExceedsAttachmentLimit, argumentName);
-            return false;
-        }
-        if (drawBufferIdx >=
-            state.getCaps().maxCombinedDrawBuffersAndPixelLocalStoragePlanes - numPLSPlanes)
-        {
-            errors->validationErrorF(entryPoint, GL_INVALID_OPERATION,
-                                     kPLSDrawBufferExceedsCombinedAttachmentLimit, argumentName);
-            return false;
-        }
-    }
-    return true;
 }
 }  // namespace gl

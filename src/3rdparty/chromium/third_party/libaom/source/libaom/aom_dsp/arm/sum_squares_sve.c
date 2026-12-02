@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2023, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -11,11 +11,12 @@
 
 #include <arm_neon.h>
 
-#include "aom_dsp/arm/dot_sve.h"
+#include "aom_dsp/arm/aom_neon_sve_bridge.h"
 #include "aom_dsp/arm/mem_neon.h"
+#include "config/aom_config.h"
 #include "config/aom_dsp_rtcd.h"
 
-static INLINE uint64_t aom_sum_squares_2d_i16_4xh_sve(const int16_t *src,
+static inline uint64_t aom_sum_squares_2d_i16_4xh_sve(const int16_t *src,
                                                       int stride, int height) {
   int64x2_t sum_squares = vdupq_n_s64(0);
 
@@ -31,7 +32,7 @@ static INLINE uint64_t aom_sum_squares_2d_i16_4xh_sve(const int16_t *src,
   return (uint64_t)vaddvq_s64(sum_squares);
 }
 
-static INLINE uint64_t aom_sum_squares_2d_i16_8xh_sve(const int16_t *src,
+static inline uint64_t aom_sum_squares_2d_i16_8xh_sve(const int16_t *src,
                                                       int stride, int height) {
   int64x2_t sum_squares[2] = { vdupq_n_s64(0), vdupq_n_s64(0) };
 
@@ -50,7 +51,7 @@ static INLINE uint64_t aom_sum_squares_2d_i16_8xh_sve(const int16_t *src,
   return (uint64_t)vaddvq_s64(sum_squares[0]);
 }
 
-static INLINE uint64_t aom_sum_squares_2d_i16_large_sve(const int16_t *src,
+static inline uint64_t aom_sum_squares_2d_i16_large_sve(const int16_t *src,
                                                         int stride, int width,
                                                         int height) {
   int64x2_t sum_squares[2] = { vdupq_n_s64(0), vdupq_n_s64(0) };
@@ -76,7 +77,7 @@ static INLINE uint64_t aom_sum_squares_2d_i16_large_sve(const int16_t *src,
   return (uint64_t)vaddvq_s64(sum_squares[0]);
 }
 
-static INLINE uint64_t aom_sum_squares_2d_i16_wxh_sve(const int16_t *src,
+static inline uint64_t aom_sum_squares_2d_i16_wxh_sve(const int16_t *src,
                                                       int stride, int width,
                                                       int height) {
   svint64_t sum_squares = svdup_n_s64(0);
@@ -103,10 +104,10 @@ static INLINE uint64_t aom_sum_squares_2d_i16_wxh_sve(const int16_t *src,
 
 uint64_t aom_sum_squares_2d_i16_sve(const int16_t *src, int stride, int width,
                                     int height) {
-  if (width == 4) {
+  if (width == 4 && height % 2 == 0) {
     return aom_sum_squares_2d_i16_4xh_sve(src, stride, height);
   }
-  if (width == 8) {
+  if (width == 8 && height % 2 == 0) {
     return aom_sum_squares_2d_i16_8xh_sve(src, stride, height);
   }
   if (width % 16 == 0) {
@@ -147,7 +148,7 @@ uint64_t aom_sum_squares_i16_sve(const int16_t *src, uint32_t n) {
   return aom_sum_squares_i16_c(src, n);
 }
 
-static INLINE uint64_t aom_sum_sse_2d_i16_4xh_sve(const int16_t *src,
+static inline uint64_t aom_sum_sse_2d_i16_4xh_sve(const int16_t *src,
                                                   int stride, int height,
                                                   int *sum) {
   int64x2_t sse = vdupq_n_s64(0);
@@ -168,7 +169,7 @@ static INLINE uint64_t aom_sum_sse_2d_i16_4xh_sve(const int16_t *src,
   return vaddvq_s64(sse);
 }
 
-static INLINE uint64_t aom_sum_sse_2d_i16_8xh_sve(const int16_t *src,
+static inline uint64_t aom_sum_sse_2d_i16_8xh_sve(const int16_t *src,
                                                   int stride, int height,
                                                   int *sum) {
   int64x2_t sse[2] = { vdupq_n_s64(0), vdupq_n_s64(0) };
@@ -192,7 +193,7 @@ static INLINE uint64_t aom_sum_sse_2d_i16_8xh_sve(const int16_t *src,
   return vaddvq_s64(vaddq_s64(sse[0], sse[1]));
 }
 
-static INLINE uint64_t aom_sum_sse_2d_i16_16xh_sve(const int16_t *src,
+static inline uint64_t aom_sum_sse_2d_i16_16xh_sve(const int16_t *src,
                                                    int stride, int width,
                                                    int height, int *sum) {
   int64x2_t sse[2] = { vdupq_n_s64(0), vdupq_n_s64(0) };
@@ -224,9 +225,9 @@ uint64_t aom_sum_sse_2d_i16_sve(const int16_t *src, int stride, int width,
                                 int height, int *sum) {
   uint64_t sse;
 
-  if (width == 4) {
+  if (width == 4 && height % 2 == 0) {
     sse = aom_sum_sse_2d_i16_4xh_sve(src, stride, height, sum);
-  } else if (width == 8) {
+  } else if (width == 8 && height % 2 == 0) {
     sse = aom_sum_sse_2d_i16_8xh_sve(src, stride, height, sum);
   } else if (width % 16 == 0) {
     sse = aom_sum_sse_2d_i16_16xh_sve(src, stride, width, height, sum);
@@ -237,8 +238,9 @@ uint64_t aom_sum_sse_2d_i16_sve(const int16_t *src, int stride, int width,
   return sse;
 }
 
-static INLINE uint64_t aom_var_2d_u16_4xh_sve(uint8_t *src, int src_stride,
-                                              int width, int height) {
+#if CONFIG_AV1_HIGHBITDEPTH
+static inline uint64_t aom_var_2d_u16_4xh_sve(uint8_t *src, int src_stride,
+                                              int height) {
   uint16_t *src_u16 = CONVERT_TO_SHORTPTR(src);
   uint64_t sum = 0;
   uint64_t sse = 0;
@@ -261,10 +263,10 @@ static INLINE uint64_t aom_var_2d_u16_4xh_sve(uint8_t *src, int src_stride,
   sum += vaddlvq_u32(sum_u32);
   sse += vaddvq_u64(sse_u64);
 
-  return sse - sum * sum / (width * height);
+  return sse - sum * sum / (4 * height);
 }
 
-static INLINE uint64_t aom_var_2d_u16_8xh_sve(uint8_t *src, int src_stride,
+static inline uint64_t aom_var_2d_u16_8xh_sve(uint8_t *src, int src_stride,
                                               int width, int height) {
   uint16_t *src_u16 = CONVERT_TO_SHORTPTR(src);
   uint64_t sum = 0;
@@ -296,7 +298,7 @@ static INLINE uint64_t aom_var_2d_u16_8xh_sve(uint8_t *src, int src_stride,
   return sse - sum * sum / (width * height);
 }
 
-static INLINE uint64_t aom_var_2d_u16_16xh_sve(uint8_t *src, int src_stride,
+static inline uint64_t aom_var_2d_u16_16xh_sve(uint8_t *src, int src_stride,
                                                int width, int height) {
   uint16_t *src_u16 = CONVERT_TO_SHORTPTR(src);
   uint64_t sum = 0;
@@ -334,7 +336,7 @@ static INLINE uint64_t aom_var_2d_u16_16xh_sve(uint8_t *src, int src_stride,
   return sse - sum * sum / (width * height);
 }
 
-static INLINE uint64_t aom_var_2d_u16_large_sve(uint8_t *src, int src_stride,
+static inline uint64_t aom_var_2d_u16_large_sve(uint8_t *src, int src_stride,
                                                 int width, int height) {
   uint16_t *src_u16 = CONVERT_TO_SHORTPTR(src);
   uint64_t sum = 0;
@@ -386,17 +388,18 @@ static INLINE uint64_t aom_var_2d_u16_large_sve(uint8_t *src, int src_stride,
 
 uint64_t aom_var_2d_u16_sve(uint8_t *src, int src_stride, int width,
                             int height) {
-  if (width == 4) {
-    return aom_var_2d_u16_4xh_sve(src, src_stride, width, height);
-  }
-  if (width == 8) {
-    return aom_var_2d_u16_8xh_sve(src, src_stride, width, height);
-  }
-  if (width == 16) {
-    return aom_var_2d_u16_16xh_sve(src, src_stride, width, height);
+  if (width == 4 && height % 2 == 0) {
+    return aom_var_2d_u16_4xh_sve(src, src_stride, height);
   }
   if (width % 32 == 0) {
     return aom_var_2d_u16_large_sve(src, src_stride, width, height);
   }
+  if (width % 16 == 0) {
+    return aom_var_2d_u16_16xh_sve(src, src_stride, width, height);
+  }
+  if (width % 8 == 0) {
+    return aom_var_2d_u16_8xh_sve(src, src_stride, width, height);
+  }
   return aom_var_2d_u16_neon(src, src_stride, width, height);
 }
+#endif  // CONFIG_AV1_HIGHBITDEPTH

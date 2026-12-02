@@ -13,6 +13,31 @@ import("//build/config/sanitizers/sanitizers.gni")
 platform_config_root =
     "chromium/config/$ffmpeg_branding/$os_config/$ffmpeg_arch"
 
+if (use_gas_pp) {
+  # armasm64 cannot assemble SME (smstart/smstop), and configure disables it for
+  # win-msvc, so drop it
+  gaspp_sources = ffmpeg_gas_sources -
+                    [ "libavutil/aarch64/cpu_sme.S" ]
+
+  action_foreach("ffmpeg_gaspp") {
+    script = "chromium/scripts/gaspp_armasm64.py"
+    sources = gaspp_sources
+    inputs = [
+      "$platform_config_root/config.h",
+      "libavutil/aarch64/asm.S",
+    ]
+    outputs = [ "{{source_gen_dir}}/{{source_name_part}}.obj" ]
+    args = [
+      "--env-file", "environment.arm64",
+      "--gas-pp", rebase_path("../gas-preprocessor/gas-preprocessor.pl", root_build_dir),
+      "-I", rebase_path(platform_config_root, root_build_dir),
+      "-I", rebase_path(".", root_build_dir),
+      "-o", "{{source_gen_dir}}/{{source_name_part}}.obj",
+      "{{source}}",
+    ]
+  }
+}
+
 has_nasm_deps =
     ffmpeg_asm_sources != [] &&
     (current_cpu == "x86" || current_cpu == "x64") && os_config != "linux-noasm"
@@ -42,11 +67,20 @@ if (has_nasm_deps) {
       nasm_flags += [ "-DARCH_X86_64" ]
     }
 
-    inputs = [
-      # Sets visibility hidden for cglobal functions. Explicitly included
-      # to avoid overlooking changes to this file in incremental builds.
-      "libavutil/x86/x86inc.asm",
-    ]
+    inputs =
+        ffmpeg_asm_deps + [
+          "$platform_config_root/config.asm",
+          "$platform_config_root/config_components.asm",
+
+          # Sets visibility hidden for cglobal functions. Explicitly included
+          # to avoid overlooking changes to this file in incremental builds.
+          "libavutil/x86/x86inc.asm",
+          "libavutil/x86/x86util.asm",
+        ]
+
+    if (ffmpeg_branding == "Chrome") {
+      inputs += [ "libavcodec/x86/videodsp.asm" ]
+    }
 
     defines = [ "PIC" ]
     include_dirs = [
@@ -69,7 +103,7 @@ if (has_nasm_deps) {
     }
 
     # See comments on fix_textrels config.
-    if (use_lld && current_cpu == "x86" && !is_win) {
+    if ((use_lld || use_mold) && current_cpu == "x86" && !is_win) {
       all_dependent_configs = [ ":fix_textrels" ]
     }
   }
@@ -92,9 +126,7 @@ if (is_win) {
   action("ffmpeg_generate_def") {
     script = generate_stubs_script
     sources = sig_files
-    outputs = [
-      "$target_gen_dir/ffmpeg.def",
-    ]
+    outputs = [ "$target_gen_dir/ffmpeg.def" ]
     args = [
              "-i",
              rebase_path(target_out_dir, root_build_dir),
@@ -171,9 +203,17 @@ config("ffmpeg_warnings") {
 
       # Various files convert MAX_INT to double and similar without casting.
       "-Wno-implicit-int-float-conversion",
+
+      # codec_internal.h forward declares some enums.
+      "-Wno-microsoft-enum-forward-reference",
+
+      # libavutil/arm/cpu.c now defines some kernel header values without
+      # checking if they are already defined, such as HWCAP_ARM_VFP.
+      "-Wno-macro-redefined",
     ]
 
-    if (target_cpu == "arm" || target_cpu == "arm64") {
+    if (target_cpu == "arm" || target_cpu == "arm64" ||
+        target_cpu == "arm64e") {
       # ffmpeg uses ARM instructions that clang deems deprecated.
       cflags += [ "-Wno-inline-asm" ]
     }
@@ -198,6 +238,33 @@ buildflag_header("ffmpeg_features") {
   }
 }
 
+if (os_config == "linux-noasm") {
+  # When assembly is disabled, exclude architecture-specific C init files
+  # (which contain static global tables referencing assembly functions) to
+  # prevent unresolved symbol lookup errors in libffmpeg.so, while preserving
+  # core C utility files like cpu.c. Also clear GNU Assembler sources.
+  _filtered_c_sources = filter_exclude(ffmpeg_c_sources,
+                                       [
+                                         "*/x86/*_init.c",
+                                         "*/x86/*_init_*.c",
+                                         "*/arm/*_init.c",
+                                         "*/arm/*_init_*.c",
+                                         "*/aarch64/*_init.c",
+                                         "*/aarch64/*_init_*.c",
+                                         "*/riscv/*_init.c",
+                                         "*/riscv/*_init_*.c",
+                                         "*/mips/*_init.c",
+                                         "*/mips/*_init_*.c",
+                                         "*/loongarch/*_init.c",
+                                         "*/loongarch/*_init_*.c",
+                                         "*/ppc/*_init.c",
+                                         "*/ppc/*_init_*.c",
+                                       ])
+  ffmpeg_c_sources = []
+  ffmpeg_c_sources = _filtered_c_sources
+  ffmpeg_gas_sources = []
+}
+
 if (is_component_ffmpeg) {
   link_target_type = "source_set"
 } else {
@@ -210,6 +277,7 @@ target(link_target_type, "ffmpeg_internal") {
               "$platform_config_root/config.h",
               "$platform_config_root/libavutil/avconfig.h",
             ]
+  inputs = ffmpeg_c_deps
   include_dirs = [
     platform_config_root,
     ".",
@@ -264,9 +332,9 @@ target(link_target_type, "ffmpeg_internal") {
 
   if (ffmpeg_use_unsafe_atomics) {
     if (is_posix || is_fuchsia) {
-      include_dirs += [ "compat/atomics/gcc" ]
+      include_dirs += [ "compat/atomics", "compat/atomics/dummy" ]
     } else if (is_win) {
-      include_dirs += [ "compat/atomics/win32" ]
+      include_dirs += [ "compat/atomics", "compat/atomics/win32" ]
     }
   }
 
@@ -276,7 +344,7 @@ target(link_target_type, "ffmpeg_internal") {
   # Windows builds can't compile without EBP because we can't omit frame
   # pointers like we do on posix.
   if (current_cpu == "x86") {
-    if (using_sanitizer || is_win || use_lld) {
+    if (using_sanitizer || is_win || use_lld || use_mold) {
       defines += [ "HAVE_EBP_AVAILABLE=0" ]
     } else {
       defines += [ "HAVE_EBP_AVAILABLE=1" ]
@@ -285,7 +353,7 @@ target(link_target_type, "ffmpeg_internal") {
     # Despite the name, this isn't fixing any bugs with the linker. It's just
     # preventing ffmpeg from silently emitting text relocations. See discussion
     # https://crbug.com/911658#c19 and https://trac.ffmpeg.org/ticket/7878
-    if (use_lld && !is_win) {
+    if ((use_lld || use_mold) && !is_win) {
       defines += [ "BROKEN_RELOCATIONS=1" ]
     }
   }
@@ -298,14 +366,10 @@ target(link_target_type, "ffmpeg_internal") {
       "-Wno-deprecated-declarations",
     ]
 
-    if (!(is_android && use_call_graph)) {
-      # Remove default stack frames config so we can force -fomit-frame-pointer.
-      configs -= [ "//build/config/compiler:default_stack_frames" ]
+    # Remove default stack frames config so we can force -fomit-frame-pointer.
+    configs -= [ "//build/config/compiler:default_stack_frames" ]
 
-      cflags += [
-        "-fomit-frame-pointer",
-      ]
-    }
+    cflags += [ "-fomit-frame-pointer" ]
 
     if (!is_clang) {
       # gcc doesn't have flags for specific warnings, so disable them
@@ -313,7 +377,8 @@ target(link_target_type, "ffmpeg_internal") {
       cflags += [ "-w" ]
     }
 
-    if (current_cpu == "arm" || current_cpu == "arm64") {
+    if (current_cpu == "arm" || current_cpu == "arm64" ||
+        current_cpu == "arm64e") {
       asmflags = []
       if (arm_float_abi == "hard") {
         asmflags += [ "-DHAVE_VFP_ARGS=1" ]
@@ -375,9 +440,7 @@ target(link_target_type, "ffmpeg_internal") {
 
     defines += [ "_DARWIN_C_SOURCE" ]
     if (is_ios) {
-      libs -= [
-        "rt",
-      ]
+      libs -= [ "rt" ]
     }
   } else if (is_win) {
     defines += [
@@ -385,14 +448,6 @@ target(link_target_type, "ffmpeg_internal") {
       "_LARGEFILE_SOURCE",
       "HAVE_AV_CONFIG_H",
     ]
-
-    if (is_component_ffmpeg) {
-      # Required to avoid 4049 and 4217 errors around redundant imports.
-      cflags += [
-        "/FIcompat/msvcrt/snprintf.h",
-        "/FIcompat/msvcrt/strtod.h",
-      ]
-    }
 
     # TODO(dalecurtis): We should fix these.  http://crbug.com/154421
     cflags += [
@@ -428,6 +483,12 @@ target(link_target_type, "ffmpeg_internal") {
 
   if (has_nasm_deps) {
     deps += [ ":ffmpeg_nasm" ]
+  }
+
+  if (use_gas_pp) {
+      sources -= ffmpeg_gas_sources
+      sources += get_target_outputs(":ffmpeg_gaspp")
+      deps += [ ":ffmpeg_gaspp" ]
   }
 }
 
@@ -479,9 +540,7 @@ if (is_component_ffmpeg) {
       configs -= [ "//build/config/android:hide_all_but_jni_onload" ]
     }
     public_configs = [ ":ffmpeg_dependent_config" ]
-    deps = [
-      ":ffmpeg_internal",
-    ]
+    deps = [ ":ffmpeg_internal" ]
 
     # So we can append below and assume they're defined.
     ldflags = []
@@ -496,18 +555,15 @@ if (is_component_ffmpeg) {
     } else if (is_win) {
       # Windows component build needs the .def file to export ffmpeg symbols.
       deps += [ ":ffmpeg_generate_def" ]
-      sources = [
-        "$target_gen_dir/ffmpeg.def",
-      ]
+      sources = [ "$target_gen_dir/ffmpeg.def" ]
     }
 
     if (!is_component_build) {
       if (is_mac) {
         ldflags += [ "-Wl,-install_name,@rpath/libffmpeg.dylib" ]
       } else if (is_linux) {
-        all_dependent_configs = [
-          "//build/config/gcc:rpath_for_built_shared_libraries",
-        ]
+        all_dependent_configs =
+            [ "//build/config/gcc:rpath_for_built_shared_libraries" ]
       }
     }
   }

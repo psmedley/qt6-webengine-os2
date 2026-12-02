@@ -5,6 +5,8 @@
 #ifndef V8_MAGLEV_MAGLEV_CODE_GEN_STATE_H_
 #define V8_MAGLEV_MAGLEV_CODE_GEN_STATE_H_
 
+#include <unordered_set>
+
 #include "src/codegen/assembler.h"
 #include "src/codegen/label.h"
 #include "src/codegen/machine-type.h"
@@ -22,6 +24,7 @@ namespace maglev {
 
 class InterpreterFrameState;
 class MaglevAssembler;
+class Graph;
 
 class DeferredCodeInfo {
  public:
@@ -32,9 +35,11 @@ class DeferredCodeInfo {
 class MaglevCodeGenState {
  public:
   MaglevCodeGenState(MaglevCompilationInfo* compilation_info,
-                     MaglevSafepointTableBuilder* safepoint_table_builder)
+                     MaglevSafepointTableBuilder* safepoint_table_builder,
+                     uint32_t max_block_id)
       : compilation_info_(compilation_info),
-        safepoint_table_builder_(safepoint_table_builder) {}
+        safepoint_table_builder_(safepoint_table_builder),
+        real_jump_target_(max_block_id) {}
 
   void set_tagged_slots(int slots) { tagged_slots_ = slots; }
   void set_untagged_slots(int slots) { untagged_slots_ = slots; }
@@ -69,6 +74,11 @@ class MaglevCodeGenState {
   }
   int stack_slots() const { return untagged_slots_ + tagged_slots_; }
   int tagged_slots() const { return tagged_slots_; }
+
+  uint16_t parameter_count() const {
+    return compilation_info_->toplevel_compilation_unit()->parameter_count();
+  }
+
   MaglevSafepointTableBuilder* safepoint_table_builder() const {
     return safepoint_table_builder_;
   }
@@ -103,15 +113,21 @@ class MaglevCodeGenState {
         signed_max_unoptimized_frame_height - optimized_frame_height, 0));
     uint32_t max_pushed_argument_bytes =
         static_cast<uint32_t>(max_call_stack_args_ * kSystemPointerSize);
-    if (v8_flags.deopt_to_baseline) {
-      // If we deopt to baseline, we need to be sure that we have enough space
-      // to recreate the unoptimize frame plus arguments to the largest call.
-      return frame_height_delta + max_pushed_argument_bytes;
-    }
     return std::max(frame_height_delta, max_pushed_argument_bytes);
   }
 
   Label* osr_entry() { return &osr_entry_; }
+
+  inline BasicBlock* RealJumpTarget(BasicBlock* block);
+
+  using RetainedObjects =
+      std::unordered_set<Handle<HeapObject>, Handle<HeapObject>::hash,
+                         Handle<HeapObject>::equal_to>;
+  void Retain(Handle<HeapObject> heap_object) {
+    retained_objects_.insert(heap_object);
+  }
+
+  const RetainedObjects& retained_objects() const { return retained_objects_; }
 
  private:
   MaglevCompilationInfo* const compilation_info_;
@@ -122,6 +138,8 @@ class MaglevCodeGenState {
   std::vector<LazyDeoptInfo*> lazy_deopts_;
   std::vector<NodeBase*> handlers_;
 
+  RetainedObjects retained_objects_;
+
   int untagged_slots_ = 0;
   int tagged_slots_ = 0;
   uint32_t max_deopted_stack_size_ = kMaxUInt32;
@@ -130,6 +148,9 @@ class MaglevCodeGenState {
   // Entry point label for recursive calls.
   Label entry_label_;
   Label osr_entry_;
+
+  // Cached jump targets skipping empty blocks.
+  std::vector<BasicBlock*> real_jump_target_;
 };
 
 // Some helpers for codegen.

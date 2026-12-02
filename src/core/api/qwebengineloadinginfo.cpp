@@ -24,7 +24,8 @@ class QWebEngineLoadingInfo::QWebEngineLoadingInfoPrivate : public QSharedData {
 public:
     QWebEngineLoadingInfoPrivate(const QUrl& url, LoadStatus status, bool isErrorPage,
                                  const QString& errorString, int errorCode, ErrorDomain errorDomain,
-                                 const QMultiMap<QByteArray,QByteArray>& responseHeaders)
+                                 const QMultiMap<QByteArray,QByteArray>& responseHeaders,
+                                 bool isDownload)
         : url(url)
         , status(status)
         , isErrorPage(isErrorPage)
@@ -32,6 +33,7 @@ public:
         , errorCode(errorCode)
         , errorDomain(errorDomain)
         , responseHeaders(responseHeaders)
+        , isDownload(isDownload)
     {
     }
 
@@ -42,6 +44,7 @@ public:
     int errorCode;
     ErrorDomain errorDomain;
     QMultiMap<QByteArray,QByteArray> responseHeaders;
+    bool isDownload;
 };
 
 /*!
@@ -57,9 +60,14 @@ public:
 */
 QWebEngineLoadingInfo::QWebEngineLoadingInfo(const QUrl& url, LoadStatus status, bool isErrorPage,
                                              const QString& errorString, int errorCode, ErrorDomain errorDomain,
-                                             const QMultiMap<QByteArray,QByteArray>& responseHeaders)
+                                             const QMultiMap<QByteArray,QByteArray>& responseHeaders,
+                                             bool isDownload)
     : d_ptr(new QWebEngineLoadingInfoPrivate(url, status, isErrorPage, errorString, errorCode, errorDomain,
-                                             responseHeaders))
+                                             responseHeaders, isDownload))
+{
+}
+
+QWebEngineLoadingInfo::QWebEngineLoadingInfo() : QWebEngineLoadingInfo(QUrl(), QWebEngineLoadingInfo::LoadStartedStatus)
 {
 }
 
@@ -143,7 +151,7 @@ QString QWebEngineLoadingInfo::errorString() const
     \value  HttpStatusCodeDomain
             Error is the HTTP response status code, even in case of success e.g. the server replied with status 200.
 */
-/*
+/*!
     \property QWebEngineLoadingInfo::errorDomain
     \brief Holds the error domain.
 */
@@ -174,6 +182,20 @@ QMultiMap<QByteArray,QByteArray> QWebEngineLoadingInfo::responseHeaders() const
 {
     Q_D(const QWebEngineLoadingInfo);
     return d->responseHeaders;
+}
+
+/*!
+    \property QWebEngineLoadingInfo::isDownload
+    \since 6.9
+    \brief Indicates if the page load was internally stopped
+           (\c QWebEngineLoadingInfo::status() is equal to
+           \c QWebEngineLoadingInfo::LoadStoppedStatus) and will be continued as
+           a download request.
+*/
+bool QWebEngineLoadingInfo::isDownload() const
+{
+    Q_D(const QWebEngineLoadingInfo);
+    return d->isDownload;
 }
 
 QT_END_NAMESPACE

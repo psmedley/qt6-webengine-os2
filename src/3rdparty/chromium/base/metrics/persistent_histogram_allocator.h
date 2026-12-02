@@ -8,19 +8,20 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/base_export.h"
+#include "base/compiler_specific.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_base.h"
 #include "base/metrics/persistent_memory_allocator.h"
 #include "base/metrics/ranges_manager.h"
 #include "base/process/process_handle.h"
-#include "base/strings/string_piece.h"
 #include "base/synchronization/lock.h"
 #include "build/build_config.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
 
 namespace base {
 
@@ -28,7 +29,7 @@ class BucketRanges;
 class FilePath;
 class PersistentSampleMapRecords;
 class PersistentSparseHistogramDataManager;
-class WritableSharedMemoryRegion;
+class UnsafeSharedMemoryRegion;
 
 // A data manager for sparse histograms so each instance of such doesn't have
 // to separately iterate over the entire memory segment.
@@ -45,7 +46,6 @@ class BASE_EXPORT PersistentSparseHistogramDataManager {
       const PersistentSparseHistogramDataManager&) = delete;
 
   ~PersistentSparseHistogramDataManager();
-
 
   // Returns an object that manages persistent-sample-map records for a given
   // `id`. The returned object queries `this` for records. Hence, the returned
@@ -65,7 +65,7 @@ class BASE_EXPORT PersistentSparseHistogramDataManager {
 
   struct ReferenceAndSample {
     PersistentMemoryAllocator::Reference reference;
-    HistogramBase::Sample value;
+    HistogramBase::Sample32 value;
   };
 
   // Gets the vector holding records for a given sample-map id.
@@ -87,7 +87,7 @@ class BASE_EXPORT PersistentSparseHistogramDataManager {
   // `sample_map_records` has seen all its records.
   std::vector<PersistentMemoryAllocator::Reference> LoadRecords(
       PersistentSampleMapRecords* sample_map_records,
-      absl::optional<HistogramBase::Sample> until_value);
+      std::optional<HistogramBase::Sample32> until_value);
 
   // Weak-pointer to the allocator used by the sparse histograms.
   raw_ptr<PersistentMemoryAllocator> allocator_;
@@ -101,7 +101,6 @@ class BASE_EXPORT PersistentSparseHistogramDataManager {
 
   base::Lock lock_;
 };
-
 
 // This class manages sample-records used by a PersistentSampleMap container
 // that underlies a persistent SparseHistogram object. It is broken out into a
@@ -135,11 +134,11 @@ class BASE_EXPORT PersistentSampleMapRecords {
   // vector is returned, which definitely means that `this` has seen all its
   // records.
   std::vector<PersistentMemoryAllocator::Reference> GetNextRecords(
-      absl::optional<HistogramBase::Sample> until_value);
+      std::optional<HistogramBase::Sample32> until_value);
 
   // Creates a new persistent sample-map record for sample `value` and returns
   // a reference to it.
-  PersistentMemoryAllocator::Reference CreateNew(HistogramBase::Sample value);
+  PersistentMemoryAllocator::Reference CreateNew(HistogramBase::Sample32 value);
 
   // Convenience method that gets the object for a given reference so callers
   // don't have to also keep their own pointer to the appropriate allocator.
@@ -171,7 +170,6 @@ class BASE_EXPORT PersistentSampleMapRecords {
   raw_ptr<std::vector<PersistentSparseHistogramDataManager::ReferenceAndSample>>
       records_;
 };
-
 
 // This class manages histograms created within a PersistentMemoryAllocator.
 class BASE_EXPORT PersistentHistogramAllocator {
@@ -232,11 +230,17 @@ class BASE_EXPORT PersistentHistogramAllocator {
   // Implement the "metadata" API of a PersistentMemoryAllocator, forwarding
   // those requests to the real one.
   uint64_t Id() const { return memory_allocator_->Id(); }
-  const char* Name() const { return memory_allocator_->Name(); }
   const void* data() const { return memory_allocator_->data(); }
   size_t length() const { return memory_allocator_->length(); }
   size_t size() const { return memory_allocator_->size(); }
   size_t used() const { return memory_allocator_->used(); }
+
+  // Returns the internal name of this allocator (possibly an empty string).
+  // The returned string_view references a bounded span within the shared
+  // memory region. As such, it should be treated as a volatile but bounded
+  // block of memory. In particular, clients should respect the 'length()' of
+  // the returned view instead of relying on a terminating NUL char.
+  std::string_view Name() const { return memory_allocator_->Name(); }
 
   // Recreate a Histogram from data held in persistent memory. Though this
   // object will be local to the current process, the sample data will be
@@ -250,6 +254,7 @@ class BASE_EXPORT PersistentHistogramAllocator {
   std::unique_ptr<HistogramBase> AllocateHistogram(
       HistogramType histogram_type,
       std::string_view name,
+      uint64_t name_hash,
       int minimum,
       int maximum,
       const BucketRanges* bucket_ranges,
@@ -265,13 +270,18 @@ class BASE_EXPORT PersistentHistogramAllocator {
   // StatisticsRecorder, updating the "logged" samples within the passed
   // object so that repeated merges are allowed. Don't call this on a "global"
   // allocator because histograms created there will already be in the SR.
-  void MergeHistogramDeltaToStatisticsRecorder(HistogramBase* histogram);
+  // Returns whether the merge was successful; if false, the histogram did not
+  // have the same shape (different types or buckets), or we couldn't get a
+  // target histogram from the statistic recorder.
+  bool MergeHistogramDeltaToStatisticsRecorder(HistogramBase* histogram);
 
   // As above but merge the "final" delta. No update of "logged" samples is
   // done which means it can operate on read-only objects. It's essential,
   // however, not to call this more than once or those final samples will
-  // get recorded again.
-  void MergeHistogramFinalDeltaToStatisticsRecorder(
+  // get recorded again. Returns whether the merge was successful; if false, the
+  // histogram did not have the same shape (different types or buckets), or we
+  // couldn't get a target histogram from the statistic recorder.
+  bool MergeHistogramFinalDeltaToStatisticsRecorder(
       const HistogramBase* histogram);
 
   // Returns an object that manages persistent-sample-map records for a given
@@ -288,9 +298,8 @@ class BASE_EXPORT PersistentHistogramAllocator {
   //
   // IMPORTANT: tools/metrics/histograms/metadata/uma/histograms.xml must
   // be updated with the following histograms for each `name` param:
-  //    UMA.PersistentAllocator.name.Errors
   //    UMA.PersistentAllocator.name.UsedPct
-  void CreateTrackingHistograms(StringPiece name);
+  void CreateTrackingHistograms(std::string_view name);
   void UpdateTrackingHistograms();
 
   // Sets the internal `ranges_manager_`, which will be used by the allocator to
@@ -326,8 +335,14 @@ class BASE_EXPORT PersistentHistogramAllocator {
 
  private:
   // Create a histogram based on saved (persistent) information about it.
+  // `histogram_data_ptr` refers to a variable length structure, ending
+  // with the histogram name. `durable_name` must be a durable string view
+  // starting at `histogram_data_ptr->name` and with some length bounded by the
+  // `alloc_size` returned from the `memory_allocator`.
   std::unique_ptr<HistogramBase> CreateHistogram(
-      PersistentHistogramData* histogram_data_ptr);
+      PersistentHistogramData* histogram_data_ptr,
+      DurableStringView durable_name,
+      uint64_t name_hash);
 
   // Gets or creates an object in the global StatisticsRecorder matching
   // the `histogram` passed. Null is returned if one was not found and
@@ -354,7 +369,6 @@ class BASE_EXPORT PersistentHistogramAllocator {
   std::atomic<Reference> last_created_ = 0;
 };
 
-
 // A special case of the PersistentHistogramAllocator that operates on a
 // global scale, collecting histograms created through standard macros and
 // the FactoryGet() method.
@@ -372,13 +386,14 @@ class BASE_EXPORT GlobalHistogramAllocator
                                          size_t size,
                                          size_t page_size,
                                          uint64_t id,
-                                         StringPiece name);
+                                         std::string_view name);
 
   // Create a global allocator using an internal block of memory of the
   // specified `size` taken from the heap.
-  static void CreateWithLocalMemory(size_t size, uint64_t id, StringPiece name);
+  static void CreateWithLocalMemory(size_t size,
+                                    uint64_t id,
+                                    std::string_view name);
 
-#if !BUILDFLAG(IS_NACL)
   // Create a global allocator by memory-mapping a `file`. If the file does
   // not exist, it will be created with the specified `size`. If the file does
   // exist, the allocator will use and add to its contents, ignoring the passed
@@ -388,7 +403,7 @@ class BASE_EXPORT GlobalHistogramAllocator
   static bool CreateWithFile(const FilePath& file_path,
                              size_t size,
                              uint64_t id,
-                             StringPiece name,
+                             std::string_view name,
                              bool exclusive_write = false);
 
   // Creates a new file at `active_path`. If it already exists, it will first be
@@ -401,7 +416,7 @@ class BASE_EXPORT GlobalHistogramAllocator
                                    const FilePath& spare_path,
                                    size_t size,
                                    uint64_t id,
-                                   StringPiece name);
+                                   std::string_view name);
 
   // Uses ConstructBaseActivePairFilePaths() to build a pair of file names which
   // are then used for CreateWithActiveFile(). `name` is used for both the
@@ -410,24 +425,24 @@ class BASE_EXPORT GlobalHistogramAllocator
   static bool CreateWithActiveFileInDir(const FilePath& dir,
                                         size_t size,
                                         uint64_t id,
-                                        StringPiece name);
+                                        std::string_view name);
 
   // Constructs a filename using a name.
-  static FilePath ConstructFilePath(const FilePath& dir, StringPiece name);
+  static FilePath ConstructFilePath(const FilePath& dir, std::string_view name);
 
   // Constructs a filename using a name for an "active" file.
   static FilePath ConstructFilePathForActiveFile(const FilePath& dir,
-                                                 StringPiece name);
+                                                 std::string_view name);
 
   // Like above but with timestamp and pid for use in upload directories.
   static FilePath ConstructFilePathForUploadDir(const FilePath& dir,
-                                                StringPiece name,
+                                                std::string_view name,
                                                 base::Time stamp,
                                                 ProcessId pid);
 
   // Override that uses the current time stamp and current process id.
   static FilePath ConstructFilePathForUploadDir(const FilePath& dir,
-                                                StringPiece name);
+                                                std::string_view name);
 
   // Parses a filename to extract name, timestamp, and pid.
   static bool ParseFilePath(const FilePath& path,
@@ -438,14 +453,13 @@ class BASE_EXPORT GlobalHistogramAllocator
   // Create a "spare" file that can later be made the "active" file. This
   // should be done on a background thread if possible.
   static bool CreateSpareFile(const FilePath& spare_path, size_t size);
-#endif
 
   // Create a global allocator using a block of shared memory accessed
   // through the given `region`. The allocator maps the shared memory into
   // current process's virtual address space and frees it upon destruction.
   // The memory will continue to live if other processes have access to it.
   static void CreateWithSharedMemoryRegion(
-      const WritableSharedMemoryRegion& region);
+      const UnsafeSharedMemoryRegion& region);
 
   // Sets a GlobalHistogramAllocator for globally storing histograms in
   // a space that can be persisted or shared between processes. There is only
@@ -473,7 +487,7 @@ class BASE_EXPORT GlobalHistogramAllocator
 
   // Retrieves a previously set pathname to which the contents of this allocator
   // are to be saved.
-  const FilePath& GetPersistentLocation() const;
+  const FilePath& GetPersistentLocation() const LIFETIME_BOUND;
 
   // Returns whether the contents of this allocator are being saved to a
   // persistent file on disk.
@@ -509,7 +523,8 @@ class BASE_EXPORT GlobalHistogramAllocator
   void ImportHistogramsToStatisticsRecorder();
 
   // Builds a FilePath for a metrics file.
-  static FilePath MakeMetricsFilePath(const FilePath& dir, StringPiece name);
+  static FilePath MakeMetricsFilePath(const FilePath& dir,
+                                      std::string_view name);
 
   // Import always continues from where it left off, making use of a single
   // iterator to continue the work.
@@ -521,4 +536,4 @@ class BASE_EXPORT GlobalHistogramAllocator
 
 }  // namespace base
 
-#endif  // BASE_METRICS_PERSISTENT_HISTOGRAM_ALLOCATOR_H__
+#endif  // BASE_METRICS_PERSISTENT_HISTOGRAM_ALLOCATOR_H_

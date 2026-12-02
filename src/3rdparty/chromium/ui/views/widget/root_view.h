@@ -129,8 +129,10 @@ class VIEWS_EXPORT RootView : public View,
   bool OnMouseWheel(const ui::MouseWheelEvent& event) override;
   void SetMouseAndGestureHandler(View* new_handler) override;
   void SetMouseHandler(View* new_mouse_handler) override;
-  void GetAccessibleNodeData(ui::AXNodeData* node_data) override;
   void UpdateParentLayer() override;
+
+  void UpdateAccessibleName();
+  void UpdateAccessibleURL(const GURL& url);
 
   const views::View* gesture_handler_for_testing() const {
     return gesture_handler_;
@@ -175,8 +177,9 @@ class VIEWS_EXPORT RootView : public View,
   // screen reader via an alert or live region update.
   AnnounceTextView* GetOrCreateAnnounceView();
 
-  // ET_MOUSE_ENTERED events require the same handling as ET_MOUSE_MOVED, except
-  // that for the former we don't send ET_MOUSE_MOVED to |mouse_move_handler_|.
+  // EventType::kMouseEntered events require the same handling as
+  // EventType::kMouseMoved, except that for the former we don't send
+  // EventType::kMouseMoved to |mouse_move_handler_|.
   void HandleMouseEnteredOrMoved(const ui::MouseEvent& event);
 
   // |view| is the view receiving |event|. This function sends the event to all
@@ -203,7 +206,7 @@ class VIEWS_EXPORT RootView : public View,
   // Tree operations -----------------------------------------------------------
 
   // The host Widget
-  const raw_ptr<Widget> widget_;
+  const raw_ptr<Widget, DanglingUntriaged> widget_;
 
   // Input ---------------------------------------------------------------------
 
@@ -274,6 +277,8 @@ class VIEWS_EXPORT RootView : public View,
   // live region update.
   raw_ptr<AnnounceTextView, AcrossTasksDanglingUntriaged> announce_view_ =
       nullptr;
+
+  base::WeakPtrFactory<RootView> weak_factory_{this};
 };
 
 }  // namespace internal

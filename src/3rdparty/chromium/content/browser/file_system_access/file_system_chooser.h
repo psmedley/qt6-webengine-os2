@@ -6,15 +6,16 @@
 #define CONTENT_BROWSER_FILE_SYSTEM_ACCESS_FILE_SYSTEM_CHOOSER_H_
 
 #include <string>
+#include <vector>
 
-#include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback_helpers.h"
+#include "base/sequence_checker.h"
 #include "base/task/task_runner.h"
 #include "base/thread_annotations.h"
+#include "build/build_config.h"
 #include "content/common/content_export.h"
-#include "content/public/browser/file_system_access_entry_factory.h"
-#include "storage/browser/file_system/isolated_context.h"
+#include "content/public/browser/file_system_access_permission_context.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_manager.mojom.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
@@ -31,15 +32,9 @@ class WebContents;
 class CONTENT_EXPORT FileSystemChooser : public ui::SelectFileDialog::Listener,
                                          WebContentsObserver {
  public:
-  using PathType = FileSystemAccessEntryFactory::PathType;
-  struct ResultEntry {
-    PathType type;
-    base::FilePath path;
-  };
-
   using ResultCallback =
       base::OnceCallback<void(blink::mojom::FileSystemAccessErrorPtr,
-                              std::vector<ResultEntry>)>;
+                              std::vector<content::PathInfo>)>;
 
   class CONTENT_EXPORT Options {
    public:
@@ -49,11 +44,17 @@ class CONTENT_EXPORT FileSystemChooser : public ui::SelectFileDialog::Listener,
             base::FilePath default_directory,
             base::FilePath suggested_name);
     Options(const Options&);
+    ~Options();
 
     ui::SelectFileDialog::Type type() const { return type_; }
     const ui::SelectFileDialog::FileTypeInfo& file_type_info() const {
       return file_types_;
     }
+#if BUILDFLAG(IS_ANDROID)
+    const std::vector<std::u16string>& mime_types() const {
+      return mime_types_;
+    }
+#endif
     const std::u16string& title() const { return title_; }
     const base::FilePath& default_path() const { return default_path_; }
     int default_file_type_index() const { return default_file_type_index_; }
@@ -66,7 +67,12 @@ class CONTENT_EXPORT FileSystemChooser : public ui::SelectFileDialog::Listener,
     ui::SelectFileDialog::Type type_;
     ui::SelectFileDialog::FileTypeInfo file_types_;
     int default_file_type_index_ = 0;
+#if BUILDFLAG(IS_ANDROID)
+    std::vector<std::u16string> mime_types_;
+#endif
     std::u16string title_;
+    // Combination of optional default_directory and optional suggested_name.
+    // Wiill end with a trailing separator if suggested_name is empty.
     base::FilePath default_path_;
   };
 
@@ -106,19 +112,17 @@ class CONTENT_EXPORT FileSystemChooser : public ui::SelectFileDialog::Listener,
   ~FileSystemChooser() override;
 
   // ui::SelectFileDialog::Listener:
-  void FileSelected(const ui::SelectedFileInfo& file,
-                    int index,
-                    void* params) override;
-  void MultiFilesSelected(const std::vector<ui::SelectedFileInfo>& files,
-                          void* params) override;
-  void FileSelectionCanceled(void* params) override;
+  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
+  void MultiFilesSelected(
+      const std::vector<ui::SelectedFileInfo>& files) override;
+  void FileSelectionCanceled() override;
 
   // WebContentsObserver
   void OnVisibilityChanged(Visibility visibility) override;
   SEQUENCE_CHECKER(sequence_checker_);
 
+  const ui::SelectFileDialog::Type type_;
   ResultCallback callback_ GUARDED_BY_CONTEXT(sequence_checker_);
-  ui::SelectFileDialog::Type type_ GUARDED_BY_CONTEXT(sequence_checker_);
   ScopedObjects scoped_objects_ GUARDED_BY_CONTEXT(sequence_checker_);
 
   scoped_refptr<ui::SelectFileDialog> dialog_;

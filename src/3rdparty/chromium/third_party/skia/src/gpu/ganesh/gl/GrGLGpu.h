@@ -11,19 +11,20 @@
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkSamplingOptions.h"
 #include "include/core/SkTypes.h"
-#include "include/gpu/GrBackendSurface.h"
-#include "include/gpu/GrTypes.h"
+#include "include/gpu/ganesh/GrBackendSurface.h"
+#include "include/gpu/ganesh/GrTypes.h"
 #include "include/gpu/ganesh/gl/GrGLBackendSurface.h"
-#include "include/gpu/gl/GrGLFunctions.h"
-#include "include/gpu/gl/GrGLInterface.h"
-#include "include/gpu/gl/GrGLTypes.h"
-#include "include/private/SkColorData.h"
+#include "include/gpu/ganesh/gl/GrGLFunctions.h"
+#include "include/gpu/ganesh/gl/GrGLInterface.h"
+#include "include/gpu/ganesh/gl/GrGLTypes.h"
 #include "include/private/base/SkDebug.h"
+#include "include/private/base/SkSpan_impl.h"
 #include "include/private/base/SkTArray.h"
 #include "include/private/base/SkTemplates.h"
 #include "include/private/base/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/core/SkChecksum.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkLRUCache.h"
 #include "src/gpu/Blend.h"
 #include "src/gpu/ganesh/GrCaps.h"
@@ -53,6 +54,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 class GrAttachment;
@@ -79,7 +81,11 @@ struct SkISize;
 
 namespace SkSL { enum class GLSLGeneration; }
 
+namespace SkSurfaces { enum class BackendSurfaceAccess; }
+
 namespace skgpu {
+class AutoCallback;
+class MutableTextureState;
 class RefCntedCallback;
 class Swizzle;
 enum class Budgeted : bool;
@@ -223,7 +229,7 @@ public:
         return fProgramCache->precompileShader(this->getContext(), key, data);
     }
 
-#if defined(GR_TEST_UTILS)
+#if defined(GPU_TEST_UTILS)
     bool isTestingOnlyBackendTexture(const GrBackendTexture&) const override;
 
     GrBackendRenderTarget createTestingOnlyBackendRenderTarget(SkISize dimensions,
@@ -241,9 +247,9 @@ public:
 
     void submit(GrOpsRenderPass* renderPass) override;
 
-    [[nodiscard]] GrGLsync insertFence();
-    bool waitFence(GrGLsync);
-    void deleteFence(GrGLsync);
+    [[nodiscard]] GrGLsync insertSync();
+    bool testSync(GrGLsync);
+    void deleteSync(GrGLsync);
 
     [[nodiscard]] std::unique_ptr<GrSemaphore> makeSemaphore(bool isOwned) override;
     std::unique_ptr<GrSemaphore> wrapBackendSemaphore(const GrBackendSemaphore&,
@@ -252,7 +258,10 @@ public:
     void insertSemaphore(GrSemaphore* semaphore) override;
     void waitSemaphore(GrSemaphore* semaphore) override;
 
-    void checkFinishProcs() override;
+    std::optional<GrTimerQuery> startTimerQuery() override;
+    uint64_t getTimerQueryResult(GrGLuint);
+
+    void checkFinishedCallbacks() override;
     void finishOutstandingGpuWork() override;
 
     // Calls glGetError() until no errors are reported. Also looks for OOMs.
@@ -262,8 +271,10 @@ public:
 
     std::unique_ptr<GrSemaphore> prepareTextureForCrossContextUsage(GrTexture*) override;
 
-    void deleteSync(GrGLsync);
-
+    // All of Ganesh's framebuffer binds and deletions must go through these two functions. With
+    // ensure_previous_framebuffer_not_deleted enabled, bindFramebuffer() binds fCompleteFBOID
+    // before the requested FBO, and deleteFramebuffer() first rebinds 0, so the FBO being deleted
+    // is never the current or previous binding of either the draw or read target.
     void bindFramebuffer(GrGLenum fboTarget, GrGLuint fboid);
     void deleteFramebuffer(GrGLuint fboid);
 
@@ -280,6 +291,8 @@ private:
     GrGLGpu(std::unique_ptr<GrGLContext>, GrDirectContext*);
 
     // GrGpu overrides
+    void endTimerQuery(const GrTimerQuery&) override;
+
     GrBackendTexture onCreateBackendTexture(SkISize dimensions,
                                             const GrBackendFormat&,
                                             GrRenderable,
@@ -353,6 +366,10 @@ private:
     }
 
     void onFBOChanged();
+
+    // Creates fCompleteFBOID for ensure_previous_framebuffer_not_deleted. Called at most once, from
+    // the first onResetContext() that resets kRenderTarget_GrGLBackendState.
+    void createCompleteFramebuffer();
 
     // Returns whether the texture is successfully created. On success, a non-zero texture ID is
     // returned. On failure, zero is returned.
@@ -437,8 +454,7 @@ private:
 
     void flushBlendAndColorWrite(const skgpu::BlendInfo&, const skgpu::Swizzle&);
 
-    void addFinishedProc(GrGpuFinishedProc finishedProc,
-                         GrGpuFinishedContext finishedContext) override;
+    void addFinishedCallback(skgpu::AutoCallback callback, std::optional<GrTimerQuery>) override;
 
     GrOpsRenderPass* onGetOpsRenderPass(
             GrRenderTarget*,
@@ -451,9 +467,12 @@ private:
             const skia_private::TArray<GrSurfaceProxy*, true>& sampledProxies,
             GrXferBarrierFlags renderPassXferBarriers) override;
 
-    bool onSubmitToGpu(GrSyncCpu sync) override;
+    void prepareSurfacesForBackendAccessAndStateUpdates(
+            SkSpan<GrSurfaceProxy*> proxies,
+            SkSurfaces::BackendSurfaceAccess access,
+            const skgpu::MutableTextureState* newState) override;
 
-    bool waitSync(GrGLsync, uint64_t timeout, bool flush);
+    bool onSubmitToGpu(const GrSubmitInfo& info) override;
 
     bool copySurfaceAsDraw(GrSurface* dst, bool drawToMultisampleFBO, GrSurface* src,
                            const SkIRect& srcRect, const SkIRect& dstRect, GrSamplerState::Filter);
@@ -626,6 +645,16 @@ private:
 
     GrGLuint                    fStencilClearFBOID;
 
+    // ensure_previous_framebuffer_not_deleted: some drivers (Imagination) keep a reference to the
+    // previously bound *complete* framebuffer and can touch it after it has been deleted. Like
+    // Chromium's GLES2DecoderImpl (gpu_driver_bug_list.json entry 471), bindFramebuffer() binds
+    // this 1x1 complete FBO before every other framebuffer, so it is always the "previous" binding
+    // and no Skia FBO is ever the previous binding when it is deleted. It is created by the first
+    // onResetContext() and is intentionally never deleted (nor is its renderbuffer): the client
+    // owns the GL context, and deleting it would leave a deleted FBO as the previous binding.
+    GrGLuint                    fCompleteFBOID = 0;
+    bool                        fTriedToCreateCompleteFBO = false;
+
     // last scissor / viewport scissor state seen by the GL.
     struct {
         TriState fEnabled;
@@ -636,7 +665,7 @@ private:
         }
     } fHWScissorSettings;
 
-    class {
+    class HWWindowRectsState {
     public:
         bool valid() const { return kInvalidSurfaceOrigin != fRTOrigin; }
         void invalidate() { fRTOrigin = kInvalidSurfaceOrigin; }
@@ -667,13 +696,14 @@ private:
         }
 
     private:
-        enum { kInvalidSurfaceOrigin = -1 };
+        static constexpr int kInvalidSurfaceOrigin = -1;
 
         int                  fRTOrigin;
         int                  fWidth;
         int                  fHeight;
         GrWindowRectsState   fWindowState;
-    } fHWWindowRectsState;
+    };
+    HWWindowRectsState fHWWindowRectsState;
 
     GrNativeRect fHWViewport;
 
@@ -864,7 +894,7 @@ private:
     // we call glFlush and reset this to false.
     bool fNeedsGLFlush = false;
 
-    SkDEBUGCODE(bool fIsExecutingCommandBuffer_DebugOnly = false);
+    SkDEBUGCODE(bool fIsExecutingCommandBuffer_DebugOnly = false;)
 
     friend class GrGLPathRendering; // For accessing setTextureUnit.
 

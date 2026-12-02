@@ -10,6 +10,7 @@
 
 #import <Foundation/Foundation.h>
 #include <stdint.h>
+#include "base/time/time.h"
 
 #include <string>
 
@@ -61,6 +62,7 @@ class CAPTURE_EXPORT VideoCaptureDeviceApple
       std::unique_ptr<VideoCaptureDevice::Client> client) override;
   void StopAndDeAllocate() override;
   void TakePhoto(TakePhotoCallback callback) override;
+  void InvalidateBuffers() override;
   void GetPhotoState(GetPhotoStateCallback callback) override;
   void SetPhotoOptions(mojom::PhotoSettingsPtr settings,
                        SetPhotoOptionsCallback callback) override;
@@ -74,9 +76,12 @@ class CAPTURE_EXPORT VideoCaptureDeviceApple
                     int aspect_numerator,
                     int aspect_denominator,
                     base::TimeDelta timestamp,
+                    std::optional<base::TimeTicks> capture_begin_time,
                     int rotation) override;
-  void ReceiveExternalGpuMemoryBufferFrame(CapturedExternalVideoBuffer frame,
-                                           base::TimeDelta timestamp) override;
+  void ReceiveExternalGpuMemoryBufferFrame(
+      CapturedExternalVideoBuffer frame,
+      base::TimeDelta timestamp,
+      std::optional<base::TimeTicks> capture_begin_time) override;
   void OnPhotoTaken(const uint8_t* image_data,
                     size_t image_length,
                     const std::string& mime_type) override;
@@ -85,6 +90,7 @@ class CAPTURE_EXPORT VideoCaptureDeviceApple
                     const base::Location& from_here,
                     const std::string& reason) override;
   void ReceiveCaptureConfigurationChanged() override;
+  void OnLog(const std::string& message) override;
 
   // Forwarder to VideoCaptureDevice::Client::OnLog().
   void LogMessage(const std::string& message);
@@ -105,6 +111,10 @@ class CAPTURE_EXPORT VideoCaptureDeviceApple
                      const std::string& reason);
   bool UpdateCaptureResolution();
   void OnCaptureConfigurationChanged();
+
+  VideoFrameMetadata GetVideoFrameMetadata();
+
+  void OnPhotoResultOnMainThread(mojom::BlobPtr blob);
 
   // Flag indicating the internal state.
   enum InternalState { kNotInitialized, kIdle, kCapturing, kError };

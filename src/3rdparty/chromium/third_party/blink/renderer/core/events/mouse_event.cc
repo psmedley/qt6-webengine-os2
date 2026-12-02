@@ -24,13 +24,16 @@
 
 #include "third_party/blink/public/common/input/web_pointer_properties.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_mouse_event_init.h"
+#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/events/event_dispatcher.h"
 #include "third_party/blink/renderer/core/dom/events/event_path.h"
 #include "third_party/blink/renderer/core/event_interface_names.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html/html_frame_element_base.h"
 #include "third_party/blink/renderer/core/html/media/html_media_element.h"
 #include "third_party/blink/renderer/core/input/input_device_capabilities.h"
@@ -50,13 +53,13 @@ namespace blink {
 
 namespace {
 
-float PageZoomFactor(const LocalDOMWindow* local_dom_window) {
+float LayoutZoomFactor(const LocalDOMWindow* local_dom_window) {
   if (!local_dom_window)
     return 1.f;
   LocalFrame* frame = local_dom_window->GetFrame();
   if (!frame)
     return 1.f;
-  return frame->PageZoomFactor();
+  return frame->LayoutZoomFactor();
 }
 
 const LayoutObject* FindTargetLayoutObject(Node*& target_node) {
@@ -132,7 +135,6 @@ MouseEvent::MouseEvent()
     : position_type_(PositionType::kPosition),
       button_(0),
       buttons_(0),
-      related_target_(nullptr),
       synthetic_event_type_(kRealOrIndistinguishable) {}
 
 MouseEvent::MouseEvent(const AtomicString& event_type,
@@ -144,13 +146,13 @@ MouseEvent::MouseEvent(const AtomicString& event_type,
     : UIEventWithKeyState(event_type, initializer, platform_time_stamp),
       screen_x_(initializer->screenX()),
       screen_y_(initializer->screenY()),
+      related_target_(initializer->relatedTarget()),
       movement_delta_(initializer->movementX(), initializer->movementY()),
       position_type_(synthetic_event_type == kPositionless
                          ? PositionType::kPositionless
                          : PositionType::kPosition),
       button_(initializer->button()),
       buttons_(initializer->buttons()),
-      related_target_(initializer->relatedTarget()),
       synthetic_event_type_(synthetic_event_type),
       menu_source_type_(menu_source_type) {
   InitCoordinates(initializer->clientX(), initializer->clientY(),
@@ -166,8 +168,8 @@ void MouseEvent::InitCoordinates(const double client_x,
   absolute_location_ = gfx::PointF(client_x, client_y);
 
   auto* local_dom_window = DynamicTo<LocalDOMWindow>(view());
-  float zoom_factor =
-      PageZoomFactor(local_dom_window ? local_dom_window : fallback_dom_window);
+  float zoom_factor = LayoutZoomFactor(local_dom_window ? local_dom_window
+                                                        : fallback_dom_window);
 
   if (local_dom_window) {
     if (LocalFrame* frame = local_dom_window->GetFrame()) {
@@ -211,7 +213,7 @@ void MouseEvent::SetCoordinatesFromWebPointerProperties(
     }
     gfx::PointF frame_point =
         frame->View()->ConvertFromRootFrame(root_frame_point);
-    inverse_zoom_factor = 1.0f / frame->PageZoomFactor();
+    inverse_zoom_factor = 1.0f / frame->LayoutZoomFactor();
     client_point = gfx::ScalePoint(frame_point, inverse_zoom_factor);
   }
 
@@ -222,8 +224,7 @@ void MouseEvent::SetCoordinatesFromWebPointerProperties(
 
   // TODO(crbug.com/982379): We need to merge the code path of raw movement
   // events and regular events so that we can remove the block below.
-  if (web_pointer_properties.is_raw_movement_event ||
-      !RuntimeEnabledFeatures::ConsolidatedMovementXYEnabled()) {
+  if (web_pointer_properties.is_raw_movement_event) {
     // TODO(nzolghadr): We need to scale movement attrinutes as well. But if we
     // do that here and round it to the int again it causes inconsistencies
     // between screenX/Y and cumulative movementX/Y.
@@ -345,6 +346,12 @@ bool MouseEvent::IsLeftButton() const {
   return button() == static_cast<int16_t>(WebPointerProperties::Button::kLeft);
 }
 
+bool MouseEvent::IsLinkClickButton() const {
+  int16_t b = button();
+  return b == static_cast<int16_t>(WebPointerProperties::Button::kLeft) ||
+         b == static_cast<int16_t>(WebPointerProperties::Button::kMiddle);
+}
+
 unsigned MouseEvent::which() const {
   // For the DOM, the return values for left, middle and right mouse buttons are
   // 0, 1, 2, respectively.
@@ -380,6 +387,7 @@ void MouseEvent::Trace(Visitor* visitor) const {
 }
 
 DispatchEventResult MouseEvent::DispatchEvent(EventDispatcher& dispatcher) {
+  CheckCrossOriginRelatedTarget(dispatcher.GetNode(), related_target_);
   // TODO(mustaq): Move click-specific code to `PointerEvent::DispatchEvent`.
   GetEventPath().AdjustForRelatedTarget(dispatcher.GetNode(), relatedTarget());
 
@@ -390,9 +398,7 @@ DispatchEventResult MouseEvent::DispatchEvent(EventDispatcher& dispatcher) {
 
   if (is_click || type() == event_type_names::kMousedown ||
       type() == event_type_names::kMouseup ||
-      (RuntimeEnabledFeatures::
-           DontFireDblclickOnDisabledFormControlsEnabled() &&
-       type() == event_type_names::kDblclick)) {
+      type() == event_type_names::kDblclick) {
     GetEventPath().AdjustForDisabledFormControl();
   }
 
@@ -464,7 +470,7 @@ void MouseEvent::ComputeRelativePosition() {
   if (!dom_window_for_zoom_factor)
     dom_window_for_zoom_factor = target_node->GetDocument().domWindow();
 
-  float zoom_factor = PageZoomFactor(dom_window_for_zoom_factor);
+  float zoom_factor = LayoutZoomFactor(dom_window_for_zoom_factor);
   float inverse_zoom_factor = 1 / zoom_factor;
 
   // Must have an updated layout tree for this math to work correctly.
@@ -510,8 +516,11 @@ void MouseEvent::ComputeRelativePosition() {
     layer = layer->EnclosingSelfPaintingLayer();
 
     PhysicalOffset physical_offset =
-        layer->GetLayoutObject().LocalToAbsolutePoint(PhysicalOffset(),
-                                                      kIgnoreTransforms);
+        layer->GetLayoutObject().LocalToAbsolutePoint(
+            PhysicalOffset(),
+            RuntimeEnabledFeatures::IncludeTransformsForLayerXandLayerYEnabled()
+                ? 0
+                : kIgnoreTransforms);
     layer_location_ -= gfx::Vector2dF(physical_offset);
 
     layer_location_.Scale(inverse_zoom_factor);

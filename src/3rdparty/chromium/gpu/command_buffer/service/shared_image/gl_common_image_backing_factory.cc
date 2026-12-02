@@ -11,7 +11,7 @@
 #include "base/feature_list.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/command_buffer/common/mailbox.h"
-#include "gpu/command_buffer/service/service_utils.h"
+#include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/shared_image/gl_texture_holder.h"
 #include "gpu/config/gpu_preferences.h"
 #include "ui/gfx/color_space.h"
@@ -34,8 +34,8 @@ std::optional<viz::SharedImageFormat> GetFallbackFormatIfNotSupported(
     const GLFormatCaps& caps) {
   if (plane_format == viz::SinglePlaneFormat::kR_8 &&
       (!caps.ext_texture_rg() || caps.disable_r8_shared_images())) {
-    // Fallback to LUMINANCE_8 for R_8 format.
-    return viz::SinglePlaneFormat::kLUMINANCE_8;
+    // Fallback to ALPHA_8 for R_8 format.
+    return viz::SinglePlaneFormat::kALPHA_8;
   }
   if (plane_format == viz::SinglePlaneFormat::kRG_88 &&
       !caps.ext_texture_rg()) {
@@ -47,6 +47,11 @@ std::optional<viz::SharedImageFormat> GetFallbackFormatIfNotSupported(
       !caps.ext_texture_norm16()) {
     // No fallback for R_16, RG_1616 format.
     return std::nullopt;
+  }
+  if (plane_format == viz::SinglePlaneFormat::kR_F16 &&
+      (!caps.is_atleast_gles3() || !caps.enable_texture_half_float_linear())) {
+    // Fallback to LUMINANCE_F16 for R_F16 format.
+    return viz::SinglePlaneFormat::kLUMINANCE_F16;
   }
   return plane_format;
 }
@@ -89,14 +94,13 @@ std::vector<GLCommonImageBackingFactory::FormatInfo> GetMultiPlaneFormatInfo(
 }  // namespace
 
 GLCommonImageBackingFactory::GLCommonImageBackingFactory(
-    uint32_t supported_usages,
+    SharedImageUsageSet supported_usages,
     const GpuPreferences& gpu_preferences,
     const GpuDriverBugWorkarounds& workarounds,
     const gles2::FeatureInfo* feature_info,
     gl::ProgressReporter* progress_reporter)
     : SharedImageBackingFactory(supported_usages),
-      use_passthrough_(gpu_preferences.use_passthrough_cmd_decoder &&
-                       gles2::PassthroughCommandDecoderSupported()),
+      use_passthrough_(gpu_preferences.use_passthrough_cmd_decoder),
       workarounds_(workarounds),
       gl_format_caps_(GLFormatCaps(feature_info)),
       use_webgpu_adapter_(gpu_preferences.use_webgpu_adapter),
@@ -162,10 +166,10 @@ GLCommonImageBackingFactory::GLCommonImageBackingFactory(
     if (enable_texture_storage && !info.is_compressed &&
         validators->texture_internal_format_storage.IsValid(
             info.storage_internal_format)) {
-      // GL_ALPHA8 requires EXT_texture_storage even with ES3. We should not
+      // GL_ALPHA8_EXT requires EXT_texture_storage even with ES3. We should not
       // rely on validating command decoder logic that allows GL_ALPHA8, but
       // working around here for now until proper fix.
-      if (info.storage_internal_format == GL_ALPHA8 && use_passthrough_) {
+      if (info.storage_internal_format == GL_ALPHA8_EXT && use_passthrough_) {
         continue;
       }
 
@@ -212,62 +216,63 @@ bool GLCommonImageBackingFactory::CanCreateTexture(
     return false;
   }
 
-  // If we have initial data to upload, ensure it is sized appropriately.
-  if (!pixel_data.empty()) {
-    DCHECK_EQ(format_infos.size(), 1u);
+  if (format_infos[0].is_compressed) {
+    CHECK_EQ(format_infos.size(), 1u);
     const FormatInfo& format_info = format_infos[0];
+    const char* error_message = "unspecified";
+    if (!gles2::ValidateCompressedTexDimensions(
+            target, /*level=*/0, size.width(), size.height(), /*depth=*/1,
+            format_info.image_internal_format, &error_message)) {
+      DVLOG(2) << "CreateSharedImage: "
+                  "ValidateCompressedTexDimensionsFailed with error: "
+               << error_message;
+      return false;
+    }
 
-    if (format_info.is_compressed) {
-      const char* error_message = "unspecified";
-      if (!gles2::ValidateCompressedTexDimensions(
-              target, /*level=*/0, size.width(), size.height(), /*depth=*/1,
-              format_info.image_internal_format, &error_message)) {
-        DVLOG(2) << "CreateSharedImage: "
-                    "ValidateCompressedTexDimensionsFailed with error: "
-                 << error_message;
-        return false;
-      }
+    GLsizei bytes_required = 0;
+    if (!gles2::GetCompressedTexSizeInBytes(
+            /*function_name=*/nullptr, size.width(), size.height(),
+            /*depth=*/1, format_info.image_internal_format, &bytes_required,
+            /*error_state=*/nullptr)) {
+      DVLOG(2) << "CreateSharedImage: Unable to compute required size for "
+                  "initial texture upload.";
+      return false;
+    }
 
-      GLsizei bytes_required = 0;
-      if (!gles2::GetCompressedTexSizeInBytes(
-              /*function_name=*/nullptr, size.width(), size.height(),
-              /*depth=*/1, format_info.image_internal_format, &bytes_required,
-              /*error_state=*/nullptr)) {
-        DVLOG(2) << "CreateSharedImage: Unable to compute required size for "
+    // Compressed textures cannot be cleared so they must be created with
+    // initial pixel data of the correct size.
+    if (bytes_required < 0 ||
+        pixel_data.size() != static_cast<size_t>(bytes_required)) {
+      DVLOG(2) << "CreateSharedImage: Initial data does not have expected "
+                  "size.";
+      return false;
+    }
+  } else if (!pixel_data.empty()) {
+    // If we have initial data to upload, ensure it is sized appropriately.
+    CHECK_EQ(format_infos.size(), 1u);
+    const FormatInfo& format_info = format_infos[0];
+    uint32_t bytes_required;
+    uint32_t unpadded_row_size = 0u;
+    uint32_t padded_row_size = 0u;
+    if (!gles2::GLES2Util::ComputeImageDataSizes(
+            size.width(), size.height(), /*depth=*/1, format_info.gl_format,
+            format_info.gl_type, /*alignment=*/4, &bytes_required,
+            &unpadded_row_size, &padded_row_size)) {
+      LOG(ERROR) << "CreateSharedImage: Unable to compute required size for "
                     "initial texture upload.";
-        return false;
-      }
+      return false;
+    }
 
-      if (bytes_required < 0 ||
-          pixel_data.size() != static_cast<size_t>(bytes_required)) {
-        DVLOG(2) << "CreateSharedImage: Initial data does not have expected "
+    // The GL spec, used in the computation for required bytes in the function
+    // above, assumes no padding is required for the last row in the image.
+    // But the client data does include this padding, so we add it for the
+    // data validation check here.
+    uint32_t padding = padded_row_size - unpadded_row_size;
+    bytes_required += padding;
+    if (pixel_data.size() != bytes_required) {
+      LOG(ERROR) << "CreateSharedImage: Initial data does not have expected "
                     "size.";
-        return false;
-      }
-    } else {
-      uint32_t bytes_required;
-      uint32_t unpadded_row_size = 0u;
-      uint32_t padded_row_size = 0u;
-      if (!gles2::GLES2Util::ComputeImageDataSizes(
-              size.width(), size.height(), /*depth=*/1, format_info.gl_format,
-              format_info.gl_type, /*alignment=*/4, &bytes_required,
-              &unpadded_row_size, &padded_row_size)) {
-        LOG(ERROR) << "CreateSharedImage: Unable to compute required size for "
-                      "initial texture upload.";
-        return false;
-      }
-
-      // The GL spec, used in the computation for required bytes in the function
-      // above, assumes no padding is required for the last row in the image.
-      // But the client data does include this padding, so we add it for the
-      // data validation check here.
-      uint32_t padding = padded_row_size - unpadded_row_size;
-      bytes_required += padding;
-      if (pixel_data.size() != bytes_required) {
-        LOG(ERROR) << "CreateSharedImage: Initial data does not have expected "
-                      "size.";
-        return false;
-      }
+      return false;
     }
   }
 

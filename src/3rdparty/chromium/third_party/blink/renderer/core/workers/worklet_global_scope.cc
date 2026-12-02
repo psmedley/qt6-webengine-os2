@@ -5,12 +5,13 @@
 #include "third_party/blink/renderer/core/workers/worklet_global_scope.h"
 
 #include <memory>
+
 #include "base/task/single_thread_task_runner.h"
 #include "services/metrics/public/cpp/mojo_ukm_recorder.h"
-#include "third_party/blink/public/common/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+#include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
@@ -86,7 +87,9 @@ WorkletGlobalScope::WorkletGlobalScope(
           std::move(creation_params->content_settings_client),
           std::move(creation_params->web_worker_fetch_context),
           reporting_proxy,
-          /*is_worker_loaded_from_data_url=*/false),
+          /*is_worker_loaded_from_data_url=*/false,
+          /*is_default_world_of_isolate=*/
+          creation_params->is_default_world_of_isolate),
       ActiveScriptWrappable<WorkletGlobalScope>({}),
       url_(creation_params->script_url),
       user_agent_(creation_params->user_agent),
@@ -105,9 +108,16 @@ WorkletGlobalScope::WorkletGlobalScope(
               : blink::LocalFrameToken()),
       parent_cross_origin_isolated_capability_(
           creation_params->parent_cross_origin_isolated_capability),
-      parent_is_isolated_context_(creation_params->parent_is_isolated_context) {
+      parent_is_isolated_context_(creation_params->parent_is_isolated_context),
+      browser_interface_broker_proxy_(this) {
   DCHECK((thread_type_ == ThreadType::kMainThread && frame_) ||
          (thread_type_ == ThreadType::kOffMainThread && worker_thread_));
+
+  // Default world implies that we are at least off main thread. Off main
+  // thread may still have cases where threads are shared between multiple
+  // worklets (and thus the Isolate may not be owned by this world)..
+  CHECK(!creation_params->is_default_world_of_isolate ||
+        thread_type == ThreadType::kOffMainThread);
 
   // Worklet should be in the owner's agent cluster.
   // https://html.spec.whatwg.org/C/#obtain-a-worklet-agent
@@ -142,6 +152,13 @@ WorkletGlobalScope::WorkletGlobalScope(
             std::move(creation_params->code_cache_host_interface)));
   }
 
+  if (creation_params->browser_interface_broker.is_valid()) {
+    browser_interface_broker_proxy_.Bind(
+        ToCrossVariantMojoType(
+            std::move(creation_params->browser_interface_broker)),
+        GetTaskRunner(TaskType::kInternalDefault));
+  }
+
   blob_url_store_pending_remote_ = std::move(creation_params->blob_url_store);
 }
 
@@ -149,6 +166,11 @@ WorkletGlobalScope::~WorkletGlobalScope() = default;
 
 const BrowserInterfaceBrokerProxy&
 WorkletGlobalScope::GetBrowserInterfaceBroker() const {
+  if (browser_interface_broker_proxy_.is_bound()) {
+    CHECK(IsSharedStorageWorkletGlobalScope());
+    return browser_interface_broker_proxy_;
+  }
+
   return GetEmptyBrowserInterfaceBroker();
 }
 
@@ -327,12 +349,12 @@ ukm::SourceId WorkletGlobalScope::UkmSourceID() const {
 
 mojo::PendingRemote<mojom::blink::BlobURLStore>
 WorkletGlobalScope::TakeBlobUrlStorePendingRemote() {
-  DCHECK(blob_url_store_pending_remote_.is_valid());
   return std::move(blob_url_store_pending_remote_);
 }
 
 void WorkletGlobalScope::Trace(Visitor* visitor) const {
   visitor->Trace(frame_);
+  visitor->Trace(browser_interface_broker_proxy_);
   WorkerOrWorkletGlobalScope::Trace(visitor);
 }
 

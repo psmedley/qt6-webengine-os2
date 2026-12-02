@@ -22,7 +22,6 @@
 
 #include "third_party/blink/renderer/core/svg/svg_pattern_element.h"
 
-#include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/dom/id_target_observer.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_resource_pattern.h"
@@ -107,48 +106,27 @@ void SVGPatternElement::ClearResourceReferences() {
   RemoveAllOutgoingReferences();
 }
 
-void SVGPatternElement::CollectStyleForPresentationAttribute(
-    const QualifiedName& name,
-    const AtomicString& value,
-    MutableCSSPropertyValueSet* style) {
-  if (name == svg_names::kPatternTransformAttr) {
-    AddPropertyToPresentationAttributeStyle(
-        style, CSSPropertyID::kTransform,
-        *pattern_transform_->CurrentValue()->CssValue());
-    return;
-  }
-  SVGElement::CollectStyleForPresentationAttribute(name, value, style);
-}
-
 void SVGPatternElement::SvgAttributeChanged(
     const SvgAttributeChangedParams& params) {
   const QualifiedName& attr_name = params.name;
-  bool is_length_attr =
-      attr_name == svg_names::kXAttr || attr_name == svg_names::kYAttr ||
-      attr_name == svg_names::kWidthAttr || attr_name == svg_names::kHeightAttr;
 
   if (attr_name == svg_names::kPatternTransformAttr) {
-    InvalidateSVGPresentationAttributeStyle();
-    SetNeedsStyleRecalc(kLocalStyleChange,
-                        StyleChangeReasonForTracing::FromAttribute(attr_name));
+    UpdatePresentationAttributeStyle(*pattern_transform_);
   }
 
-  if (is_length_attr || attr_name == svg_names::kPatternUnitsAttr ||
+  if (attr_name == svg_names::kXAttr || attr_name == svg_names::kYAttr ||
+      attr_name == svg_names::kWidthAttr ||
+      attr_name == svg_names::kHeightAttr ||
+      attr_name == svg_names::kPatternUnitsAttr ||
       attr_name == svg_names::kPatternContentUnitsAttr ||
       attr_name == svg_names::kPatternTransformAttr ||
       SVGFitToViewBox::IsKnownAttribute(attr_name) ||
       SVGTests::IsKnownAttribute(attr_name)) {
-    SVGElement::InvalidationGuard invalidation_guard(this);
-
-    if (is_length_attr)
-      UpdateRelativeLengthsInformation();
-
     InvalidatePattern();
     return;
   }
 
   if (SVGURIReference::IsKnownAttribute(attr_name)) {
-    SVGElement::InvalidationGuard invalidation_guard(this);
     BuildPendingResource();
     return;
   }
@@ -246,6 +224,7 @@ const SVGPatternElement* SVGPatternElement::ReferencedElement() const {
 PatternAttributes SVGPatternElement::CollectPatternAttributes() const {
   HeapHashSet<Member<const SVGPatternElement>> processed_patterns;
   const SVGPatternElement* current = this;
+  bool is_in_canvas_subtree = IsInCanvasSubtree();
 
   PatternAttributes attributes;
   while (true) {
@@ -256,12 +235,17 @@ PatternAttributes SVGPatternElement::CollectPatternAttributes() const {
     // from that element to override values this pattern didn't set.
     current = current->ReferencedElement();
 
-    // Ignore the referenced pattern element if it is not attached.
-    if (!current || !current->GetLayoutObject())
+    // Ignore the referenced pattern element if it is not attached or if we
+    // are following a reference chain that started inside the canvas subtree
+    // and an element outside the subtree is found.
+    if (!current || !current->GetLayoutObject() ||
+        (is_in_canvas_subtree && !current->IsInCanvasSubtree())) {
       break;
+    }
     // Cycle detection.
-    if (processed_patterns.Contains(current))
+    if (processed_patterns.Contains(current)) {
       break;
+    }
   }
 
   // Fill out any ("complex") empty fields with values from this element (where
@@ -347,12 +331,8 @@ void SVGPatternElement::SynchronizeAllSVGAttributes() const {
 }
 
 void SVGPatternElement::CollectExtraStyleForPresentationAttribute(
-    MutableCSSPropertyValueSet* style) {
-  DCHECK(pattern_transform_->HasPresentationAttributeMapping());
-  if (pattern_transform_->IsAnimating()) {
-    CollectStyleForPresentationAttribute(pattern_transform_->AttributeName(),
-                                         g_empty_atom, style);
-  }
+    HeapVector<CSSPropertyValue, 8>& style) {
+  AddAnimatedPropertyToPresentationAttributeStyle(*pattern_transform_, style);
   SVGElement::CollectExtraStyleForPresentationAttribute(style);
 }
 

@@ -4,8 +4,9 @@
 
 #include "media/filters/hls_data_source_provider_impl.h"
 
+#include <algorithm>
+
 #include "base/logging.h"
-#include "base/ranges/algorithm.h"
 #include "base/task/bind_post_task.h"
 #include "base/trace_event/trace_event.h"
 #include "base/types/pass_key.h"
@@ -20,23 +21,24 @@ namespace {
 // a single chunk. Chosen somewhat arbitrarily otherwise.
 constexpr size_t kDefaultReadSize = 1024 * 16;
 
-void OnMultiBufferReadComplete(std::unique_ptr<HlsDataSourceStream> stream,
-                               HlsDataSourceProviderImpl::ReadCb callback,
-                               int requested_read_size,
-                               void* trace_key,
-                               int read_size) {
+void OnMultiBufferReadComplete(
+    std::unique_ptr<HlsDataSourceStream> stream,
+    HlsDataSourceProviderImpl::ReadCb callback,
+    int requested_read_size,
+    uint64_t trace_key,
+    int read_size) {
   TRACE_EVENT_NESTABLE_ASYNC_END1("media", "HLS::ReadExistingStream", trace_key,
                                   "size", read_size);
   switch (read_size) {
     case DataSource::kReadError: {
       stream->UnlockStreamPostWrite(0, true);
       return std::move(callback).Run(
-          HlsDataSourceProvider::ReadStatus::Codes::kError);
+          HlsDemuxerStatus::Codes::kNetworkReadError);
     }
     case DataSource::kAborted: {
       stream->UnlockStreamPostWrite(0, true);
       return std::move(callback).Run(
-          HlsDataSourceProvider::ReadStatus::Codes::kAborted);
+          HlsDemuxerStatus::Codes::kNetworkReadAborted);
     }
     default: {
       CHECK_GE(read_size, 0);
@@ -48,10 +50,8 @@ void OnMultiBufferReadComplete(std::unique_ptr<HlsDataSourceStream> stream,
 
 }  // namespace
 
-HlsDataSourceProviderImpl::DataSourceFactory::~DataSourceFactory() = default;
-
 HlsDataSourceProviderImpl::HlsDataSourceProviderImpl(
-    std::unique_ptr<DataSourceFactory> factory)
+    std::unique_ptr<CrossOriginDataSource::Factory> factory)
     : data_source_factory_(std::move(factory)) {}
 
 HlsDataSourceProviderImpl::~HlsDataSourceProviderImpl() {
@@ -88,14 +88,15 @@ void HlsDataSourceProviderImpl::ReadFromExistingStream(
   // try to make one. Creating a new data source will re-enter this function to
   // complete `callback`.
   if (stream->RequiresNextDataSource()) {
-    auto new_uri = stream->GetNextSegmentURI();
+    auto [new_uri, cache_mode, range_mode] =
+        stream->GetNextSegmentURIAndCacheStatus();
     TRACE_EVENT_NESTABLE_ASYNC_BEGIN1("media", "HLS::CreateDataSource", this,
                                       "uri", new_uri);
-    data_source_factory_->CreateDataSource(
-        std::move(new_uri),
+    data_source_factory_->Create(
+        std::move(new_uri), cache_mode,
         base::BindOnce(&HlsDataSourceProviderImpl::OnDataSourceCreated,
-                       weak_factory_.GetWeakPtr(), std::move(stream),
-                       std::move(callback)));
+                       weak_factory_.GetWeakPtr(), range_mode,
+                       std::move(stream), std::move(callback)));
     return;
   }
 
@@ -112,7 +113,7 @@ void HlsDataSourceProviderImpl::ReadFromExistingStream(
   auto it = data_source_map_.find(stream->stream_id());
   if (it == data_source_map_.end()) {
     TRACE_EVENT_NESTABLE_ASYNC_END0("media", "HLS::ReadExistingStream", this);
-    std::move(callback).Run(ReadStatus::Codes::kError);
+    std::move(callback).Run(HlsDemuxerStatus::Codes::kNetworkReadError);
     return;
   }
 
@@ -128,37 +129,49 @@ void HlsDataSourceProviderImpl::ReadFromExistingStream(
 
   auto int_read_size = base::checked_cast<int>(read_size);
   auto* buffer_data = stream->LockStreamForWriting(int_read_size);
+  uint64_t async_event_key = reinterpret_cast<std::uintptr_t>(this);
 
-  // `this` used here is _only_ for use as a key in
-  // TRACE_EVENT_NESTABLE_ASYNC_END.
-  it->second->Read(base::checked_cast<int64_t>(pos), int_read_size, buffer_data,
-                   base::BindOnce(&OnMultiBufferReadComplete, std::move(stream),
-                                  std::move(callback), int_read_size, this));
+  it->second->Read(
+      base::checked_cast<int64_t>(pos), int_read_size, buffer_data,
+      base::BindOnce(
+          &OnMultiBufferReadComplete, std::move(stream), std::move(callback),
+          int_read_size, async_event_key));
 }
 
 void HlsDataSourceProviderImpl::OnDataSourceCreated(
+    DataSource::RangeMode range_mode,
     std::unique_ptr<HlsDataSourceStream> stream,
     ReadCb callback,
-    std::unique_ptr<DataSource> data_source) {
+    std::unique_ptr<CrossOriginDataSource> data_source) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(data_source);
   auto stream_id = stream->stream_id();
   auto old_data_source = data_source_map_.find(stream_id);
   if (old_data_source != data_source_map_.end()) {
     old_data_source->second->Stop();
     data_source_map_.erase(old_data_source);
   }
-  auto pair = data_source_map_.try_emplace(stream_id, std::move(data_source));
-  // Cross origin data sources have an asynchronous initialize method which
-  // must be called after they're put into `data_source_map_`. Other types of
-  // data source (including the test framework ones) come from the factory ready
-  // to go, and don't have an async init process.
-  if (auto* cross_origin = pair.first->second->GetAsCrossOriginDataSource()) {
-    cross_origin->Initialize(base::BindPostTaskToCurrentDefault(base::BindOnce(
-        &HlsDataSourceProviderImpl::DataSourceInitialized,
-        weak_factory_.GetWeakPtr(), std::move(stream), std::move(callback))));
-  } else {
-    DataSourceInitialized(std::move(stream), std::move(callback), true);
+  would_taint_origin_ |= data_source->WouldTaintOrigin();
+  if (would_taint_origin_) {
+    stream->set_would_taint_origin();
   }
+  if (range_mode == DataSource::RangeMode::kRangeRequest) {
+    stream->set_requires_range_request();
+  }
+
+  if (stream->SecurityInfo().HasIncompatibleRangeAndOrigin()) {
+    std::move(callback).Run(
+        {HlsDemuxerStatus::Codes::kNetworkReadError,
+         "Range requests are not allowed for cross-origin content"});
+    TRACE_EVENT_END("media", perfetto::Track::FromPointer(this));
+    return;
+  }
+
+  auto pair = data_source_map_.try_emplace(stream_id, std::move(data_source));
+  pair.first->second->Initialize(
+      base::BindPostTaskToCurrentDefault(base::BindOnce(
+          &HlsDataSourceProviderImpl::DataSourceInitialized,
+          weak_factory_.GetWeakPtr(), std::move(stream), std::move(callback))));
 }
 
 void HlsDataSourceProviderImpl::DataSourceInitialized(
@@ -169,7 +182,47 @@ void HlsDataSourceProviderImpl::DataSourceInitialized(
     auto it = data_source_map_.find(stream->stream_id());
     CHECK(it != data_source_map_.end());
     data_source_map_.erase(it);
-    std::move(callback).Run(ReadStatus::Codes::kStopped);
+    std::move(callback).Run(HlsDemuxerStatus::Codes::kNetworkReadStopped);
+    TRACE_EVENT_END("media", perfetto::Track::FromPointer(this));
+    return;
+  }
+
+  auto it = data_source_map_.find(stream->stream_id());
+  if (it != data_source_map_.end()) {
+    would_taint_origin_ |= it->second->WouldTaintOrigin();
+    if (would_taint_origin_) {
+      stream->set_would_taint_origin();
+    }
+    if (it->second->DidRedirect()) {
+      stream->set_did_redirect();
+    }
+    const auto& response_uri = it->second->GetUrlAfterRedirects();
+    if (!response_uri.is_empty() && !response_uri.SchemeIs("data")) {
+      stream->TrackOrigin(url::Origin::Create(response_uri));
+    }
+    if (response_uri.SchemeIs("file")) {
+      // For a base page loaded via the file:// protocol, the chrome network
+      // stack allows media content loaded directly via src=, but for security
+      // reasons, does not allow arbitrary reads from other file:// urls (ie,
+      // via JS using `fetch()`).
+      // Since HLS provides the ability to play local manifests with variable
+      // substitution, a file:// hosted playlist could theoretically make
+      // range requests to any arbitrary other file:// uri and test for
+      // playback.
+
+      // As a result, the only thing we can do is block HLS from using the
+      // file:// protocol entirely.
+      std::move(callback).Run(HlsDemuxerStatus::Codes::kInvalidContentScheme);
+      TRACE_EVENT_END("media", perfetto::Track::FromPointer(this));
+      return;
+    }
+  }
+
+  if (stream->SecurityInfo().HasIncompatibleRangeAndOrigin()) {
+    std::move(callback).Run(
+        {HlsDemuxerStatus::Codes::kNetworkReadError,
+         "Range requests are not allowed for cross-origin content"});
+    TRACE_EVENT_END("media", perfetto::Track::FromPointer(this));
     return;
   }
 

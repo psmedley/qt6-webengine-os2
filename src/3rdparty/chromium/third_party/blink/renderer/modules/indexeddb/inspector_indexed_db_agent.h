@@ -48,10 +48,11 @@ class InspectedFrames;
 class MODULES_EXPORT InspectorIndexedDBAgent final
     : public InspectorBaseAgent<protocol::IndexedDB::Metainfo> {
  public:
-  InspectorIndexedDBAgent(InspectedFrames*, v8_inspector::V8InspectorSession*);
+  InspectorIndexedDBAgent(InspectedFrames*);
   ~InspectorIndexedDBAgent() override;
   void Trace(Visitor*) const override;
 
+  void Dispose() override;
   void Restore() override;
   void DidCommitLoadForLocalFrame(LocalFrame*) override;
 
@@ -59,59 +60,60 @@ class MODULES_EXPORT InspectorIndexedDBAgent final
   protocol::Response enable() override;
   protocol::Response disable() override;
   void requestDatabaseNames(
-      protocol::Maybe<String> security_origin,
-      protocol::Maybe<String> storage_key,
-      protocol::Maybe<protocol::Storage::StorageBucket> storage_bucket,
+      std::optional<String> security_origin,
+      std::optional<String> storage_key,
+      std::unique_ptr<protocol::Storage::StorageBucket> storage_bucket,
       std::unique_ptr<RequestDatabaseNamesCallback>) override;
   void requestDatabase(
-      protocol::Maybe<String> security_origin,
-      protocol::Maybe<String> storage_key,
-      protocol::Maybe<protocol::Storage::StorageBucket> in_storageBucket,
+      std::optional<String> security_origin,
+      std::optional<String> storage_key,
+      std::unique_ptr<protocol::Storage::StorageBucket> in_storageBucket,
       const String& database_name,
       std::unique_ptr<RequestDatabaseCallback>) override;
   void requestData(
-      protocol::Maybe<String> security_origin,
-      protocol::Maybe<String> storage_key,
-      protocol::Maybe<protocol::Storage::StorageBucket> storage_bucket,
+      std::optional<String> security_origin,
+      std::optional<String> storage_key,
+      std::unique_ptr<protocol::Storage::StorageBucket> storage_bucket,
       const String& database_name,
       const String& object_store_name,
       const String& index_name,
       int skip_count,
       int page_size,
-      protocol::Maybe<protocol::IndexedDB::KeyRange>,
+      std::unique_ptr<protocol::IndexedDB::KeyRange>,
       std::unique_ptr<RequestDataCallback>) override;
   void getMetadata(
-      protocol::Maybe<String> security_origin,
-      protocol::Maybe<String> storage_key,
-      protocol::Maybe<protocol::Storage::StorageBucket> storage_bucket,
+      std::optional<String> security_origin,
+      std::optional<String> storage_key,
+      std::unique_ptr<protocol::Storage::StorageBucket> storage_bucket,
       const String& database_name,
       const String& object_store_name,
       std::unique_ptr<GetMetadataCallback>) override;
   void deleteObjectStoreEntries(
-      protocol::Maybe<String> security_origin,
-      protocol::Maybe<String> storage_key,
-      protocol::Maybe<protocol::Storage::StorageBucket> storage_bucket,
+      std::optional<String> security_origin,
+      std::optional<String> storage_key,
+      std::unique_ptr<protocol::Storage::StorageBucket> storage_bucket,
       const String& database_name,
       const String& object_store_name,
       std::unique_ptr<protocol::IndexedDB::KeyRange>,
       std::unique_ptr<DeleteObjectStoreEntriesCallback>) override;
   void clearObjectStore(
-      protocol::Maybe<String> security_origin,
-      protocol::Maybe<String> storage_key,
-      protocol::Maybe<protocol::Storage::StorageBucket> storage_bucket,
+      std::optional<String> security_origin,
+      std::optional<String> storage_key,
+      std::unique_ptr<protocol::Storage::StorageBucket> storage_bucket,
       const String& database_name,
       const String& object_store_name,
       std::unique_ptr<ClearObjectStoreCallback>) override;
   void deleteDatabase(
-      protocol::Maybe<String> security_origin,
-      protocol::Maybe<String> storage_key,
-      protocol::Maybe<protocol::Storage::StorageBucket> storage_bucket,
+      std::optional<String> security_origin,
+      std::optional<String> storage_key,
+      std::unique_ptr<protocol::Storage::StorageBucket> storage_bucket,
       const String& database_name,
       std::unique_ptr<DeleteDatabaseCallback>) override;
 
  private:
+  void ReleaseObjectGroup();
+
   Member<InspectedFrames> inspected_frames_;
-  raw_ptr<v8_inspector::V8InspectorSession, ExperimentalRenderer> v8_session_;
   InspectorAgentState::Boolean enabled_;
 };
 

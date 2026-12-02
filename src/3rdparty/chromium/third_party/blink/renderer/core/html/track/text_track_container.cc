@@ -30,10 +30,11 @@
 #include "third_party/blink/renderer/core/html/track/text_track_container.h"
 
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/html/media/html_audio_element.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/core/html/track/cue_timeline.h"
 #include "third_party/blink/renderer/core/html/track/text_track.h"
-#include "third_party/blink/renderer/core/layout/layout_ng_block_flow.h"
+#include "third_party/blink/renderer/core/layout/layout_block_flow.h"
 #include "third_party/blink/renderer/core/layout/layout_video.h"
 #include "third_party/blink/renderer/core/resize_observer/resize_observer.h"
 #include "third_party/blink/renderer/core/resize_observer/resize_observer_entry.h"
@@ -105,7 +106,7 @@ void TextTrackContainer::RemovedFrom(ContainerNode& insertion_point) {
 
 LayoutObject* TextTrackContainer::CreateLayoutObject(
     const ComputedStyle& style) {
-  return MakeGarbageCollected<LayoutNGBlockFlow>(this);
+  return MakeGarbageCollected<LayoutBlockFlow>(this);
 }
 
 void TextTrackContainer::ObserveSizeChanges(Element& element) {
@@ -127,7 +128,7 @@ void TextTrackContainer::UpdateDefaultFontSize(
   LayoutUnit smallest_dimension = std::min(video_size.height, video_size.width);
   float font_size = smallest_dimension * 0.05f;
   if (media_layout_object->GetFrame())
-    font_size /= media_layout_object->GetFrame()->PageZoomFactor();
+    font_size /= media_layout_object->GetFrame()->LayoutZoomFactor();
 
   // Avoid excessive FP precision issue.
   // C11 5.2.4.2.2:9 requires assignment and cast to remove extra precision, but
@@ -187,7 +188,9 @@ void TextTrackContainer::UpdateDisplay(HTMLMediaElement& media_element,
   // 7. Let cues be an empty list of text track cues.
   // 8. For each track track in tracks, append to cues all the cues from
   // track's list of cues that have their text track cue active flag set.
-  const CueList& active_cues = video.GetCueTimeline().CurrentlyActiveCues();
+  // Note: Copy the list so that synchronous script (e.g. blur events on
+  // reparenting display boxes) cannot invalidate the iteration buffer.
+  const CueList active_cues = video.GetCueTimeline().CurrentlyActiveCues();
 
   // 9. If reset is false, then, for each text track cue cue in cues: if cue's
   // text track cue display state has a set of CSS boxes, then add those boxes
@@ -203,17 +206,23 @@ void TextTrackContainer::UpdateDisplay(HTMLMediaElement& media_element,
   // corresponding CSS boxes added to output, in text track cue order, run the
   // following substeps:
   double movie_time = video.currentTime();
-  for (const auto& active_cue : active_cues) {
-    TextTrackCue* cue = active_cue.Data();
-
-    DCHECK(cue->IsActive());
-    if (!cue->track() || !cue->track()->IsRendered() || !cue->IsActive())
+  for (const auto& cue : active_cues) {
+    // Cues may have been deactivated or removed if synchronous script ran
+    // during a previous iteration (e.g., via video.load() or
+    // track.removeCue()).
+    if (!cue->IsActive() || !cue->track() || !cue->track()->IsRendered()) {
       continue;
+    }
 
     if (!cue->track()->IsSpokenKind()) {
       cue->UpdateDisplay(*this);
     }
 
+    // Recheck IsActive() in case UpdateDisplay() synchronously ran script
+    // that deactivated cues.
+    if (!cue->IsActive()) {
+      continue;
+    }
     cue->UpdatePastAndFutureNodes(movie_time);
   }
 

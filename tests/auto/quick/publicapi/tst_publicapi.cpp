@@ -10,6 +10,8 @@
 #include <QtTest/QtTest>
 #include <QtWebEngineCore/QWebEngineCertificateError>
 #include <QtWebEngineCore/QWebEngineDesktopMediaRequest>
+#include <QtWebEngineCore/QWebEngineExtensionInfo>
+#include <QtWebEngineCore/QWebEngineExtensionManager>
 #include <QtWebEngineCore/QWebEngineFileSystemAccessRequest>
 #include <QtWebEngineCore/QWebEngineFindTextResult>
 #include <QtWebEngineCore/QWebEngineFullScreenRequest>
@@ -25,7 +27,6 @@
 #include <QtWebEngineCore/QWebEngineScript>
 #include <QtWebEngineCore/QWebEngineLoadingInfo>
 #include <QtWebEngineCore/QWebEngineWebAuthUxRequest>
-#include <QtWebEngineCore/QWebEngineFrame>
 #include <QtWebEngineCore/QWebEnginePermission>
 #include <QtWebEngineQuick/QQuickWebEngineDownloadRequest>
 #include <QtWebEngineQuick/QQuickWebEngineProfile>
@@ -37,6 +38,8 @@
 #include <private/qquickwebenginesettings_p.h>
 #include <private/qquickwebenginesingleton_p.h>
 #include <private/qquickwebenginetouchselectionmenurequest_p.h>
+#include <private/qquickwebengineprofileprototype_p.h>
+#include <private/qquickwebengineframe_p.h>
 
 class tst_publicapi : public QObject {
     Q_OBJECT
@@ -81,7 +84,13 @@ static const QList<const QMetaObject *> typesToCheck = QList<const QMetaObject *
     << &QWebEngineWebAuthUxRequest::staticMetaObject
     << &QWebEngineWebAuthPinRequest::staticMetaObject
     << &QWebEngineFrame::staticMetaObject
+    << &QQuickWebEngineFrame::staticMetaObject
     << &QWebEngineClientHints::staticMetaObject
+    << &QQuickWebEngineProfilePrototype::staticMetaObject
+#if QT_CONFIG(webengine_extensions)
+    << &QWebEngineExtensionInfo::staticMetaObject
+    << &QWebEngineExtensionManager::staticMetaObject
+#endif
     ;
 
 static QList<QMetaEnum> knownEnumNames = QList<QMetaEnum>()
@@ -102,6 +111,11 @@ static const QStringList hardcodedTypes = QStringList()
     << "QQmlComponent*"
     << "QMultiMap<QByteArray,QByteArray>"
     << "QList<QWebEnginePermission>"
+    << "QList<QWebEngineFrame>"
+    << "QList<QQuickWebEngineFrame>"
+#if QT_CONFIG(webengine_extensions)
+    << "QList<QWebEngineExtensionInfo>"
+#endif
     ;
 
 static const QStringList expectedAPI = QStringList()
@@ -158,6 +172,7 @@ static const QStringList expectedAPI = QStringList()
     << "QWebEngineClientHints.wow64 --> bool"
     << "QWebEngineClientHints.isAllClientHintsEnabled --> bool"
     << "QWebEngineClientHints.resetAll() --> void"
+    << "QWebEngineClientHints.formFactors --> QStringList"
     << "QQuickWebEngineClientCertificateOption.issuer --> QString"
     << "QQuickWebEngineClientCertificateOption.subject --> QString"
     << "QQuickWebEngineClientCertificateOption.effectiveDate --> QDateTime"
@@ -297,6 +312,28 @@ static const QStringList expectedAPI = QStringList()
     << "QWebEngineDesktopMediaRequest.selectScreen(QModelIndex) --> void"
     << "QWebEngineDesktopMediaRequest.selectWindow(QModelIndex) --> void"
     << "QWebEngineDesktopMediaRequest.cancel() --> void"
+#if QT_CONFIG(webengine_extensions)
+    << "QWebEngineExtensionInfo.name --> QString"
+    << "QWebEngineExtensionInfo.id --> QString"
+    << "QWebEngineExtensionInfo.description --> QString"
+    << "QWebEngineExtensionInfo.path --> QString"
+    << "QWebEngineExtensionInfo.error --> QString"
+    << "QWebEngineExtensionInfo.actionPopupUrl --> QUrl"
+    << "QWebEngineExtensionInfo.isEnabled --> bool"
+    << "QWebEngineExtensionInfo.isLoaded --> bool"
+    << "QWebEngineExtensionInfo.isInstalled --> bool"
+    << "QWebEngineExtensionManager.extensions --> QList<QWebEngineExtensionInfo>"
+    << "QWebEngineExtensionManager.loadExtension(QString) --> void"
+    << "QWebEngineExtensionManager.installExtension(QString) --> void"
+    << "QWebEngineExtensionManager.unloadExtension(QWebEngineExtensionInfo) --> void"
+    << "QWebEngineExtensionManager.uninstallExtension(QWebEngineExtensionInfo) --> void"
+    << "QWebEngineExtensionManager.setExtensionEnabled(QWebEngineExtensionInfo,bool) --> void"
+    << "QWebEngineExtensionManager.installPath --> QString"
+    << "QWebEngineExtensionManager.loadFinished(QWebEngineExtensionInfo) --> void"
+    << "QWebEngineExtensionManager.unloadFinished(QWebEngineExtensionInfo) --> void"
+    << "QWebEngineExtensionManager.installFinished(QWebEngineExtensionInfo) --> void"
+    << "QWebEngineExtensionManager.uninstallFinished(QWebEngineExtensionInfo) --> void"
+#endif
     << "QWebEngineFullScreenRequest.accept() --> void"
     << "QWebEngineFullScreenRequest.origin --> QUrl"
     << "QWebEngineFullScreenRequest.reject() --> void"
@@ -334,6 +371,7 @@ static const QStringList expectedAPI = QStringList()
     << "QWebEngineLoadingInfo.errorString --> QString"
     << "QWebEngineLoadingInfo.status --> QWebEngineLoadingInfo::LoadStatus"
     << "QWebEngineLoadingInfo.url --> QUrl"
+    << "QWebEngineLoadingInfo.isDownload --> bool"
     << "QWebEngineLoadingInfo.isErrorPage --> bool"
     << "QWebEngineLoadingInfo.LoadFailedStatus --> LoadStatus"
     << "QWebEngineLoadingInfo.LoadStartedStatus --> LoadStatus"
@@ -351,6 +389,7 @@ static const QStringList expectedAPI = QStringList()
     << "QWebEngineNavigationRequest.actionChanged() --> void"
     << "QWebEngineNavigationRequest.isMainFrame --> bool"
     << "QWebEngineNavigationRequest.hasFormData --> bool"
+    << "QWebEngineNavigationRequest.userInitiated --> bool"
     << "QWebEngineNavigationRequest.navigationType --> QWebEngineNavigationRequest::NavigationType"
     << "QWebEngineNavigationRequest.url --> QUrl"
     << "QWebEngineNavigationRequest.AcceptRequest --> NavigationRequestAction"
@@ -402,6 +441,7 @@ static const QStringList expectedAPI = QStringList()
     << "QQuickWebEngineProfile.MemoryHttpCache --> HttpCacheType"
     << "QQuickWebEngineProfile.NoCache --> HttpCacheType"
     << "QQuickWebEngineProfile.NoPersistentCookies --> PersistentCookiesPolicy"
+    << "QQuickWebEngineProfile.OnlyPersistentCookies --> PersistentCookiesPolicy"
     << "QQuickWebEngineProfile.PersistentPermissionsPolicy.AskEveryTime --> PersistentPermissionsPolicy"
     << "QQuickWebEngineProfile.PersistentPermissionsPolicy.StoreInMemory --> PersistentPermissionsPolicy"
     << "QQuickWebEngineProfile.PersistentPermissionsPolicy.StoreOnDisk --> PersistentPermissionsPolicy"
@@ -444,6 +484,9 @@ static const QStringList expectedAPI = QStringList()
     << "QQuickWebEngineProfile.storageName --> QString"
     << "QQuickWebEngineProfile.storageNameChanged() --> void"
     << "QQuickWebEngineProfile.userScripts --> QQuickWebEngineScriptCollection*"
+#if QT_CONFIG(webengine_extensions)
+    << "QQuickWebEngineProfile.extensionManager --> QWebEngineExtensionManager*"
+#endif
     << "QQuickWebEngineSettings.AllowAllUnknownUrlSchemes --> UnknownUrlSchemePolicy"
     << "QQuickWebEngineSettings.AllowUnknownUrlSchemesFromUserInteraction --> UnknownUrlSchemePolicy"
     << "QQuickWebEngineSettings.DisallowUnknownUrlSchemes --> UnknownUrlSchemePolicy"
@@ -499,8 +542,12 @@ static const QStringList expectedAPI = QStringList()
     << "QQuickWebEngineSettings.playbackRequiresUserGestureChanged() --> void"
     << "QQuickWebEngineSettings.pluginsEnabled --> bool"
     << "QQuickWebEngineSettings.pluginsEnabledChanged() --> void"
+    << "QQuickWebEngineSettings.preferCSSMarginsForPrinting --> bool"
+    << "QQuickWebEngineSettings.preferCSSMarginsForPrintingChanged() --> void"
     << "QQuickWebEngineSettings.printElementBackgrounds --> bool"
     << "QQuickWebEngineSettings.printElementBackgroundsChanged() --> void"
+    << "QQuickWebEngineSettings.printHeaderAndFooter --> bool"
+    << "QQuickWebEngineSettings.printHeaderAndFooterChanged() --> void"
     << "QQuickWebEngineSettings.screenCaptureEnabled --> bool"
     << "QQuickWebEngineSettings.screenCaptureEnabledChanged() --> void"
     << "QQuickWebEngineSettings.showScrollBars --> bool"
@@ -509,6 +556,8 @@ static const QStringList expectedAPI = QStringList()
     << "QQuickWebEngineSettings.spatialNavigationEnabledChanged() --> void"
     << "QQuickWebEngineSettings.touchIconsEnabled --> bool"
     << "QQuickWebEngineSettings.touchIconsEnabledChanged() --> void"
+    << "QQuickWebEngineSettings.trimAccessibilityIdentifiers --> bool"
+    << "QQuickWebEngineSettings.trimAccessibilityIdentifiersChanged() --> void"
     << "QQuickWebEngineSettings.unknownUrlSchemePolicy --> QQuickWebEngineSettings::UnknownUrlSchemePolicy"
     << "QQuickWebEngineSettings.unknownUrlSchemePolicyChanged() --> void"
     << "QQuickWebEngineSettings.webGLEnabled --> bool"
@@ -517,6 +566,10 @@ static const QStringList expectedAPI = QStringList()
     << "QQuickWebEngineSettings.webRTCPublicInterfacesOnlyChanged() --> void"
     << "QQuickWebEngineSettings.readingFromCanvasEnabled --> bool"
     << "QQuickWebEngineSettings.readingFromCanvasEnabledChanged() --> void"
+    << "QQuickWebEngineSettings.touchEventsApiEnabled --> bool"
+    << "QQuickWebEngineSettings.touchEventsApiEnabledChanged() --> void"
+    << "QQuickWebEngineSettings.backForwardCacheEnabled --> bool"
+    << "QQuickWebEngineSettings.backForwardCacheEnabledChanged() --> void"
     << "QQuickWebEngineSingleton.defaultProfile --> QQuickWebEngineProfile*"
     << "QQuickWebEngineSingleton.settings --> QQuickWebEngineSettings*"
     << "QQuickWebEngineSingleton.script() --> QWebEngineScript"
@@ -772,7 +825,7 @@ static const QStringList expectedAPI = QStringList()
     << "QQuickWebEngineView.featurePermissionRequested(QUrl,QQuickWebEngineView::Feature) --> void"
     << "QQuickWebEngineView.fileDialogRequested(QQuickWebEngineFileDialogRequest*) --> void"
     << "QQuickWebEngineView.fileSystemAccessRequested(QWebEngineFileSystemAccessRequest) --> void"
-    << "QQuickWebEngineView.findFrameByName(QString) --> QWebEngineFrame"
+    << "QQuickWebEngineView.findFrameByName(QString) --> QQuickWebEngineFrame"
     << "QQuickWebEngineView.findText(QString) --> void"
     << "QQuickWebEngineView.findText(QString,FindFlags) --> void"
     << "QQuickWebEngineView.findText(QString,FindFlags,QJSValue) --> void"
@@ -804,7 +857,7 @@ static const QStringList expectedAPI = QStringList()
     << "QQuickWebEngineView.loadProgressChanged() --> void"
     << "QQuickWebEngineView.loading --> bool"
     << "QQuickWebEngineView.loadingChanged(QWebEngineLoadingInfo) --> void"
-    << "QQuickWebEngineView.mainFrame --> QWebEngineFrame"
+    << "QQuickWebEngineView.mainFrame --> QQuickWebEngineFrame"
     << "QQuickWebEngineView.navigationRequested(QWebEngineNavigationRequest*) --> void"
     << "QQuickWebEngineView.newWindowRequested(QQuickWebEngineNewWindowRequest*) --> void"
     << "QQuickWebEngineView.AcceptRequest --> NavigationRequestAction"
@@ -823,7 +876,7 @@ static const QStringList expectedAPI = QStringList()
     << "QQuickWebEngineView.permissionRequested(QWebEnginePermission) --> void"
     << "QQuickWebEngineView.pdfPrintingFinished(QString,bool) --> void"
     << "QQuickWebEngineView.printRequested() --> void"
-    << "QQuickWebEngineView.printRequestedByFrame(QWebEngineFrame) --> void"
+    << "QQuickWebEngineView.printRequestedByFrame(QQuickWebEngineFrame) --> void"
     << "QQuickWebEngineView.printToPdf(QJSValue) --> void"
     << "QQuickWebEngineView.printToPdf(QJSValue,PrintedPageSizeId) --> void"
     << "QQuickWebEngineView.printToPdf(QJSValue,PrintedPageSizeId,PrintedPageOrientation) --> void"
@@ -902,6 +955,7 @@ static const QStringList expectedAPI = QStringList()
     << "QWebEngineWebAuthUxRequest.WebAuthUxState.RequestFailed --> WebAuthUxState"
     << "QWebEngineWebAuthUxRequest.WebAuthUxState.Cancelled --> WebAuthUxState"
     << "QWebEngineWebAuthUxRequest.WebAuthUxState.Completed --> WebAuthUxState"
+    << "QWebEngineWebAuthUxRequest.WebAuthUxState.Discovery --> WebAuthUxState"
     << "QWebEngineWebAuthUxRequest.PinEntryReason.Set --> PinEntryReason"
     << "QWebEngineWebAuthUxRequest.PinEntryReason.Change --> PinEntryReason"
     << "QWebEngineWebAuthUxRequest.PinEntryReason.Challenge --> PinEntryReason"
@@ -948,6 +1002,7 @@ static const QStringList expectedAPI = QStringList()
     << "QWebEngineFrame.isValid --> bool"
     << "QWebEngineFrame.name --> QString"
     << "QWebEngineFrame.printToPdf(QJSValue) --> void"
+    << "QWebEngineFrame.children --> QList<QWebEngineFrame>"
     << "QWebEngineFrame.printToPdf(QString) --> void"
     << "QWebEngineFrame.runJavaScript(QString) --> void"
     << "QWebEngineFrame.runJavaScript(QString,uint) --> void"
@@ -955,6 +1010,19 @@ static const QStringList expectedAPI = QStringList()
     << "QWebEngineFrame.runJavaScript(QString,uint,QJSValue) --> void"
     << "QWebEngineFrame.size --> QSizeF"
     << "QWebEngineFrame.url --> QUrl"
+    << "QQuickWebEngineFrame.children --> QList<QQuickWebEngineFrame>"
+    << "QQuickWebEngineFrame.printToPdf(QJSValue) --> void"
+    << "QQuickWebEngineFrame.runJavaScript(QString,QJSValue) --> void"
+    << "QQuickWebEngineFrame.runJavaScript(QString,uint,QJSValue) --> void"
+    << "QQuickWebEngineProfilePrototype.storageName --> QString"
+    << "QQuickWebEngineProfilePrototype.persistentStoragePath --> QString"
+    << "QQuickWebEngineProfilePrototype.cachePath --> QString"
+    << "QQuickWebEngineProfilePrototype.httpCacheType --> QQuickWebEngineProfile::HttpCacheType"
+    << "QQuickWebEngineProfilePrototype.persistentCookiesPolicy --> QQuickWebEngineProfile::PersistentCookiesPolicy"
+    << "QQuickWebEngineProfilePrototype.httpCacheMaximumSize --> int"
+    << "QQuickWebEngineProfilePrototype.persistentPermissionsPolicy --> QQuickWebEngineProfile::PersistentPermissionsPolicy"
+    << "QQuickWebEngineProfilePrototype.additionalTrustedCertificateFiles --> QStringList"
+    << "QQuickWebEngineProfilePrototype.instance() --> QQuickWebEngineProfile*"
     ;
 
 static bool isCheckedEnum(QMetaType t)

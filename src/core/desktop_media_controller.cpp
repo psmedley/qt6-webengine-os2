@@ -1,5 +1,6 @@
 // Copyright (C) 2023 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "desktop_media_controller.h"
 #include "desktop_media_controller_p.h"
@@ -58,7 +59,7 @@ std::unique_ptr<DesktopMediaList> createMediaList(DesktopMediaType type)
         auto capturer = std::make_unique<DesktopCapturerWrapper>(std::move(windowCapturer));
         return std::make_unique<NativeDesktopMediaList>(
                 listType, std::move(capturer),
-                !content::desktop_capture::ShouldEnumerateCurrentProcessWindows());
+                !content::desktop_capture::ShouldEnumerateCurrentProcessWindows(), /*auto_show_delegated_source_list:*/ false);
     }
     default: {
         Q_UNREACHABLE();

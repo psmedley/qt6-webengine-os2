@@ -6,7 +6,8 @@
 
 #include <stdint.h>
 
-#include "base/auto_reset.h"
+#include <vector>
+
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/metrics/user_metrics_action.h"
@@ -54,10 +55,7 @@ RendererWebMediaPlayerDelegate::RendererWebMediaPlayerDelegate(
 
 RendererWebMediaPlayerDelegate::~RendererWebMediaPlayerDelegate() {}
 
-bool RendererWebMediaPlayerDelegate::IsFrameHidden() {
-  if (is_frame_hidden_for_testing_)
-    return true;
-
+bool RendererWebMediaPlayerDelegate::IsPageHidden() {
   // There is always a render frame except perhaps during teardown (though
   // |this| should be deleted before that would be observable).
   if (!render_frame())
@@ -74,7 +72,20 @@ bool RendererWebMediaPlayerDelegate::IsFrameHidden() {
     case blink::mojom::PageVisibilityState::kHidden:
       return true;
   }
-  NOTREACHED_NORETURN();
+  NOTREACHED();
+}
+
+bool RendererWebMediaPlayerDelegate::IsFrameHidden() {
+  // There is always a render frame except perhaps during teardown (though
+  // `this` should be deleted before that would be observable).
+  CHECK(render_frame());
+
+  // If the view is gone it means we are tearing down.
+  if (!render_frame()->GetWebView()) {
+    return true;
+  }
+
+  return is_frame_hidden_;
 }
 
 int RendererWebMediaPlayerDelegate::AddObserver(Observer* observer) {
@@ -212,21 +223,38 @@ void RendererWebMediaPlayerDelegate::OnPageVisibilityChanged(
 
   if (is_shown) {
     RecordAction(base::UserMetricsAction("Media.Shown"));
-
-    for (base::IDMap<Observer*>::iterator it(&id_map_); !it.IsAtEnd();
-         it.Advance())
-      it.GetCurrentValue()->OnFrameShown();
-
-    ScheduleUpdateTask();
   } else {
     RecordAction(base::UserMetricsAction("Media.Hidden"));
-
-    for (base::IDMap<Observer*>::iterator it(&id_map_); !it.IsAtEnd();
-         it.Advance())
-      it.GetCurrentValue()->OnFrameHidden();
-
-    ScheduleUpdateTask();
   }
+
+  // Create a list of players before making any possibly reentrant calls to
+  // OnPageShown() or OnPageHidden().
+  std::vector<int> player_ids;
+  player_ids.reserve(id_map_.size());
+  for (base::IDMap<Observer*>::iterator it(&id_map_); !it.IsAtEnd();
+       it.Advance()) {
+    player_ids.push_back(it.GetCurrentKey());
+  }
+
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+  for (int player_id : player_ids) {
+    Observer* player = id_map_.Lookup(player_id);
+    if (!player) {
+      continue;
+    }
+
+    if (is_shown) {
+      player->OnPageShown();
+    } else {
+      player->OnPageHidden();
+    }
+
+    if (!weak_this) {
+      return;
+    }
+  }
+
+  ScheduleUpdateTask();
 }
 
 void RendererWebMediaPlayerDelegate::SetIdleCleanupParamsForTesting(
@@ -245,11 +273,13 @@ bool RendererWebMediaPlayerDelegate::IsIdleCleanupTimerRunningForTesting()
   return idle_cleanup_timer_.IsRunning();
 }
 
-void RendererWebMediaPlayerDelegate::SetFrameHiddenForTesting(bool is_hidden) {
-  if (is_hidden == is_frame_hidden_for_testing_)
+void RendererWebMediaPlayerDelegate::SetFrameHiddenForTesting(
+    bool is_frame_hidden) {
+  if (is_frame_hidden == is_frame_hidden_) {
     return;
+  }
 
-  is_frame_hidden_for_testing_ = is_hidden;
+  is_frame_hidden_ = is_frame_hidden;
 
   ScheduleUpdateTask();
 }
@@ -258,7 +288,7 @@ void RendererWebMediaPlayerDelegate::ScheduleUpdateTask() {
   if (!pending_update_task_) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&RendererWebMediaPlayerDelegate::UpdateTask,
-                                  AsWeakPtr()));
+                                  weak_ptr_factory_.GetWeakPtr()));
     pending_update_task_ = true;
   }
 }
@@ -324,6 +354,30 @@ void RendererWebMediaPlayerDelegate::CleanUpIdlePlayers(
       player->OnIdleTimeout();
     }
   }
+}
+
+void RendererWebMediaPlayerDelegate::OnFrameVisibilityChanged(
+    blink::mojom::FrameVisibility render_status) {
+  bool is_frame_hidden =
+      (render_status == blink::mojom::FrameVisibility::kNotRendered);
+  if (is_frame_hidden == is_frame_hidden_) {
+    return;
+  }
+
+  is_frame_hidden_ = is_frame_hidden;
+  if (is_frame_hidden_) {
+    for (base::IDMap<Observer*>::iterator it(&id_map_); !it.IsAtEnd();
+         it.Advance()) {
+      it.GetCurrentValue()->OnFrameHidden();
+    }
+  } else {
+    for (base::IDMap<Observer*>::iterator it(&id_map_); !it.IsAtEnd();
+         it.Advance()) {
+      it.GetCurrentValue()->OnFrameShown();
+    }
+  }
+
+  ScheduleUpdateTask();
 }
 
 void RendererWebMediaPlayerDelegate::OnDestruct() {

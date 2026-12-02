@@ -34,7 +34,6 @@
 namespace content {
 
 class ChromeBlobStorageContext;
-class ShareableBlobDataItem;
 
 namespace indexed_db_backing_store_unittest {
 class BlobStorageContextShim;
@@ -47,6 +46,7 @@ namespace storage {
 class BlobDataBuilder;
 class BlobDataHandle;
 class BlobDataSnapshot;
+class ShareableBlobDataItem;
 
 // This class handles the logistics of blob storage within the browser process.
 // This class is not threadsafe, access on IO thread. In Chromium there is one
@@ -183,8 +183,8 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobStorageContext
 
   enum class TransportQuotaType { MEMORY, FILE };
 
-  void IncrementBlobRefCount(const std::string& uuid);
-  void DecrementBlobRefCount(const std::string& uuid);
+  void IncrementBlobHandleCount(const std::string& uuid);
+  void DecrementBlobHandleCount(const std::string& uuid);
 
   // This will return an empty snapshot until the blob is complete.
   // TODO(dmurph): After we make the snapshot method in BlobHandle private, then
@@ -210,21 +210,22 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobStorageContext
 
  private:
   std::unique_ptr<BlobDataHandle> BuildBlobInternal(
-      BlobEntry* entry,
+      scoped_refptr<BlobEntry> entry,
       std::unique_ptr<BlobDataBuilder> input_builder,
       TransportAllowedCallback transport_allowed_callback);
 
   std::unique_ptr<BlobDataHandle> CreateHandle(const std::string& uuid,
-                                               BlobEntry* entry);
+                                               scoped_refptr<BlobEntry> entry);
 
-  void NotifyTransportCompleteInternal(BlobEntry* entry);
+  void NotifyTransportCompleteInternal(scoped_refptr<BlobEntry> entry);
 
-  void CancelBuildingBlobInternal(BlobEntry* entry, BlobStatus reason);
+  void CancelBuildingBlobInternal(scoped_refptr<BlobEntry> entry,
+                                  BlobStatus reason);
 
-  void FinishBuilding(BlobEntry* entry);
+  void FinishBuilding(scoped_refptr<BlobEntry> entry);
 
   void RequestTransport(
-      BlobEntry* entry,
+      scoped_refptr<BlobEntry> entry,
       std::vector<BlobMemoryController::FileCreationInfo> files);
 
   // The files array is empty for memory quota request responses.
@@ -237,8 +238,6 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobStorageContext
 
   void OnDependentBlobFinished(const std::string& owning_blob_uuid,
                                BlobStatus reason);
-
-  void ClearAndFreeMemory(BlobEntry* entry);
 
   // base::trace_event::MemoryDumpProvider implementation.
   bool OnMemoryDump(const base::trace_event::MemoryDumpArgs& args,
@@ -255,6 +254,7 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobStorageContext
                        const base::FilePath& path,
                        bool flush_on_write,
                        std::optional<base::Time> last_modified,
+                       uint64_t expected_size,
                        WriteBlobToFileCallback callback) override;
   void Clone(mojo::PendingReceiver<mojom::BlobStorageContext> cloned) override;
 

@@ -23,12 +23,14 @@
 
 #include "libavutil/buffer.h"
 #include "libavutil/frame.h"
+#include "libavutil/film_grain_params.h"
 
 #include "avcodec.h"
 #include "bytestream.h"
 #include "codec_id.h"
 #include "get_bits.h"
 #include "h2645_vui.h"
+#include "itut35.h"
 #include "sei.h"
 
 typedef struct H2645SEIA53Caption {
@@ -47,6 +49,10 @@ typedef struct HEVCSEIDynamicHDRPlus {
 typedef struct HEVCSEIDynamicHDRVivid {
     AVBufferRef *info;
 } HEVCSEIDynamicHDRVivid;
+
+typedef struct HEVCSEILCEVC {
+    AVBufferRef *info;
+} HEVCSEILCEVC;
 
 typedef struct H2645SEIUnregistered {
     AVBufferRef **buf_ref;
@@ -102,7 +108,7 @@ typedef struct H2645SEIFilmGrainCharacteristics {
     uint8_t intensity_interval_upper_bound[3][256];
     int16_t comp_model_value[3][256][6];
     int repetition_period;       //< H.264 only
-    int persistence_flag;        //< HEVC  only
+    int persistence_flag;        //< HEVC/VVC
 } H2645SEIFilmGrainCharacteristics;
 
 typedef struct H2645SEIMasteringDisplay {
@@ -120,18 +126,17 @@ typedef struct H2645SEIContentLight {
 } H2645SEIContentLight;
 
 typedef struct H2645SEI {
-    H2645SEIA53Caption a53_caption;
-    H2645SEIAFD afd;
-    HEVCSEIDynamicHDRPlus  dynamic_hdr_plus;     //< HEVC only
-    HEVCSEIDynamicHDRVivid dynamic_hdr_vivid;    //< HEVC only
+    FFITUTT35Meta itut_t35;
     H2645SEIUnregistered unregistered;
     H2645SEIFramePacking frame_packing;
     H2645SEIDisplayOrientation display_orientation;
     H2645SEIAlternativeTransfer alternative_transfer;
-    H2645SEIFilmGrainCharacteristics film_grain_characteristics;
     H2645SEIAmbientViewingEnvironment ambient_viewing_environment;
     H2645SEIMasteringDisplay mastering_display;
     H2645SEIContentLight content_light;
+
+    // Dynamic allocations due to large size.
+    H2645SEIFilmGrainCharacteristics *film_grain_characteristics;
 } H2645SEI;
 
 enum {
@@ -164,5 +169,7 @@ int ff_h2645_sei_to_frame(AVFrame *frame, H2645SEI *sei,
                           AVCodecContext *avctx, const H2645VUI *vui,
                           unsigned bit_depth_luma, unsigned bit_depth_chroma,
                           int seed);
+
+int ff_h2645_sei_to_context(AVCodecContext *avctx, H2645SEI *sei);
 
 #endif /* AVCODEC_H2645_SEI_H */

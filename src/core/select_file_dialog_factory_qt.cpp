@@ -1,5 +1,6 @@
 // Copyright (C) 2021 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "select_file_dialog_factory_qt.h"
 
@@ -65,7 +66,7 @@ public:
     void SelectFileImpl(Type type, const std::u16string &title, const base::FilePath &default_path,
                         const FileTypeInfo *file_types, int file_type_index,
                         const base::FilePath::StringType &default_extension,
-                        gfx::NativeWindow owning_window, void *params, const GURL *) override;
+                        gfx::NativeWindow owning_window, const GURL *) override;
 
     bool HasMultipleFileTypeChoicesImpl() override;
 
@@ -106,26 +107,26 @@ void SelectFileDialogQt::SelectFileImpl(Type type, const std::u16string &title,
                                         const base::FilePath &default_path,
                                         const FileTypeInfo *file_types, int file_type_index,
                                         const base::FilePath::StringType &default_extension,
-                                        gfx::NativeWindow owning_window, void *params, const GURL *caller)
+                                        gfx::NativeWindow owning_window, const GURL *caller)
 {
     Q_UNUSED(title);
     Q_UNUSED(file_type_index);
     Q_UNUSED(default_extension);
     Q_UNUSED(owning_window);
-    Q_UNUSED(params);
     Q_UNUSED(caller);
 
     QStringList acceptedSuffixes;
     if (file_types) {
-        for (const auto &type : file_types->extensions) {
-            for (const auto &extension : type)
+        for (const auto &typeExtensions : file_types->extensions) {
+            for (const auto &extension : typeExtensions)
                 acceptedSuffixes.append(u'.' + toQt(extension));
         }
     }
 
     m_filePickerController.reset(createFilePickerController(
             toFileChooserMode(type), listener_, toQt(default_path.value()), acceptedSuffixes));
-    QTimer::singleShot(0, [this]() { m_client->runFileChooser(m_filePickerController); });
+    QTimer::singleShot(0, m_client->holdingQObject(),
+                       [this]() { m_client->runFileChooser(m_filePickerController); });
 }
 
 SelectFileDialogFactoryQt::SelectFileDialogFactoryQt() = default;

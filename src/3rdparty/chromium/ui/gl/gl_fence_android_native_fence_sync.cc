@@ -23,9 +23,9 @@
 
 namespace gl {
 
-GLFenceAndroidNativeFenceSync::GLFenceAndroidNativeFenceSync() {}
+GLFenceAndroidNativeFenceSync::GLFenceAndroidNativeFenceSync() = default;
 
-GLFenceAndroidNativeFenceSync::~GLFenceAndroidNativeFenceSync() {}
+GLFenceAndroidNativeFenceSync::~GLFenceAndroidNativeFenceSync() = default;
 
 // static
 std::unique_ptr<GLFenceAndroidNativeFenceSync>
@@ -52,20 +52,33 @@ std::unique_ptr<GLFenceAndroidNativeFenceSync>
 GLFenceAndroidNativeFenceSync::CreateFromGpuFence(
     const gfx::GpuFence& gpu_fence) {
   gfx::GpuFenceHandle handle = gpu_fence.GetGpuFenceHandle().Clone();
-  DCHECK_GE(handle.Peek(), 0);
-  EGLint attribs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
-                      handle.Release().release(), EGL_NONE};
-  return CreateInternal(EGL_SYNC_NATIVE_FENCE_ANDROID, attribs);
+  base::ScopedFD fence_fd = handle.Release();
+  if (!fence_fd.is_valid()) {
+    return nullptr;
+  }
+  // Release `fence_fd` ownership before calling `CreateInternal()`:
+  // `eglCreateSyncKHR` assumes ownership of the FD and may close it before
+  // returning, which Android's fdsan requires to be unowned (tag 0).
+  EGLint raw_fd = fence_fd.release();
+  EGLint attribs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, raw_fd, EGL_NONE};
+  auto fence = CreateInternal(EGL_SYNC_NATIVE_FENCE_ANDROID, attribs);
+  if (!fence) {
+    base::ScopedFD close_fd(raw_fd);
+  }
+  return fence;
 }
 
 std::unique_ptr<gfx::GpuFence> GLFenceAndroidNativeFenceSync::GetGpuFence() {
   DCHECK(GLSurfaceEGL::GetGLDisplayEGL()->IsAndroidNativeFenceSyncSupported());
 
   const EGLint sync_fd = eglDupNativeFenceFDANDROID(display_, sync_);
+
   if (sync_fd < 0) {
+    LOG(ERROR)
+        << "eglDupNativeFenceFDANDROID duplication failure. Returned error="
+        << sync_fd;
     return nullptr;
   }
-
   gfx::GpuFenceHandle handle;
   handle.Adopt(base::ScopedFD(sync_fd));
 

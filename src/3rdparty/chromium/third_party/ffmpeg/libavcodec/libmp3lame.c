@@ -31,6 +31,7 @@
 #include "libavutil/float_dsp.h"
 #include "libavutil/intreadwrite.h"
 #include "libavutil/log.h"
+#include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "avcodec.h"
 #include "audio_frame_queue.h"
@@ -145,6 +146,10 @@ static av_cold int mp3lame_encode_init(AVCodecContext *avctx)
     /* original flag */
     lame_set_original(s->gfp, s->original);
 
+    /* strict ISO compliance */
+    if (avctx->strict_std_compliance >= FF_COMPLIANCE_STRICT)
+        lame_set_strict_ISO(s->gfp, 1);
+
     /* set specified parameters */
     if (lame_init_params(s->gfp) < 0) {
         ret = AVERROR_EXTERNAL;
@@ -199,8 +204,8 @@ static int mp3lame_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
                                 const AVFrame *frame, int *got_packet_ptr)
 {
     LAMEContext *s = avctx->priv_data;
-    MPADecodeHeader hdr;
-    int len, ret, ch, discard_padding;
+    MPADecodeHeader2 hdr;
+    int len, ret, ch;
     int lame_result;
     uint32_t h;
 
@@ -262,7 +267,7 @@ static int mp3lame_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
         return 0;
     h = AV_RB32(s->buffer);
 
-    ret = avpriv_mpegaudio_decode_header(&hdr, h);
+    ret = ff_mpegaudio_decode_header(&hdr, h);
     if (ret < 0) {
         av_log(avctx, AV_LOG_ERROR, "Invalid mp3 header at start of buffer\n");
         return AVERROR_BUG;
@@ -281,27 +286,9 @@ static int mp3lame_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
         memmove(s->buffer, s->buffer + len, s->buffer_index);
 
         /* Get the next frame pts/duration */
-        ff_af_queue_remove(&s->afq, avctx->frame_size, &avpkt->pts,
-                           &avpkt->duration);
-
-        discard_padding = avctx->frame_size - avpkt->duration;
-        // Check if subtraction resulted in an overflow
-        if ((discard_padding < avctx->frame_size) != (avpkt->duration > 0)) {
-            av_log(avctx, AV_LOG_ERROR, "discard padding overflow\n");
-            return AVERROR(EINVAL);
-        }
-        if ((!s->delay_sent && avctx->initial_padding > 0) || discard_padding > 0) {
-            uint8_t* side_data = av_packet_new_side_data(avpkt,
-                                                         AV_PKT_DATA_SKIP_SAMPLES,
-                                                         10);
-            if (!side_data)
-                return AVERROR(ENOMEM);
-            if (!s->delay_sent) {
-                AV_WL32(side_data, avctx->initial_padding);
-                s->delay_sent = 1;
-            }
-            AV_WL32(side_data + 4, discard_padding);
-        }
+        ret = ff_af_queue_remove(&s->afq, avctx->frame_size, avpkt);
+        if (ret < 0)
+            return ret;
 
         *got_packet_ptr = 1;
     }
@@ -347,16 +334,9 @@ const FFCodec ff_libmp3lame_encoder = {
     .init                  = mp3lame_encode_init,
     FF_CODEC_ENCODE_CB(mp3lame_encode_frame),
     .close                 = mp3lame_encode_close,
-    .p.sample_fmts         = (const enum AVSampleFormat[]) { AV_SAMPLE_FMT_S32P,
-                                                             AV_SAMPLE_FMT_FLTP,
-                                                             AV_SAMPLE_FMT_S16P,
-                                                             AV_SAMPLE_FMT_NONE },
-    .p.supported_samplerates = libmp3lame_sample_rates,
-    CODEC_OLD_CHANNEL_LAYOUTS(AV_CH_LAYOUT_MONO, AV_CH_LAYOUT_STEREO)
-    .p.ch_layouts          = (const AVChannelLayout[]) { AV_CHANNEL_LAYOUT_MONO,
-                                                         AV_CHANNEL_LAYOUT_STEREO,
-                                                         { 0 },
-    },
+    CODEC_SAMPLEFMTS(AV_SAMPLE_FMT_S32P, AV_SAMPLE_FMT_FLTP, AV_SAMPLE_FMT_S16P),
+    CODEC_SAMPLERATES_ARRAY(libmp3lame_sample_rates),
+    CODEC_CH_LAYOUTS(AV_CHANNEL_LAYOUT_MONO, AV_CHANNEL_LAYOUT_STEREO),
     .p.priv_class          = &libmp3lame_class,
     .defaults              = libmp3lame_defaults,
     .p.wrapper_name        = "libmp3lame",

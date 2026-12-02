@@ -45,7 +45,6 @@
 namespace blink {
 
 using mojom::blink::FormControlType;
-using protocol::Maybe;
 
 namespace {
 
@@ -62,11 +61,11 @@ std::unique_ptr<protocol::DOM::Rect> LegacyBuildRectForPhysicalRect(
 }  // namespace
 
 struct LegacyDOMSnapshotAgent::VectorStringHashTraits
-    : public WTF::GenericHashTraits<Vector<String>> {
+    : public GenericHashTraits<Vector<String>> {
   static unsigned GetHash(const Vector<String>& vec) {
-    unsigned h = WTF::GetHash(vec.size());
+    unsigned h = blink::GetHash(vec.size());
     for (const String& s : vec) {
-      h = WTF::HashInts(h, WTF::GetHash(s));
+      h = HashInts(h, blink::GetHash(s));
     }
     return h;
   }
@@ -82,8 +81,8 @@ struct LegacyDOMSnapshotAgent::VectorStringHashTraits
   }
 
   static void ConstructDeletedValue(Vector<String>& vec) {
-    new (WTF::NotNullTag::kNotNull, &vec)
-        Vector<String>(WTF::kHashTableDeletedValue);
+    new (base::NotNullTag::kNotNull, &vec)
+        Vector<String>(kHashTableDeletedValue);
   }
 
   static bool IsDeletedValue(const Vector<String>& vec) {
@@ -107,9 +106,9 @@ LegacyDOMSnapshotAgent::~LegacyDOMSnapshotAgent() = default;
 protocol::Response LegacyDOMSnapshotAgent::GetSnapshot(
     Document* document,
     std::unique_ptr<protocol::Array<String>> style_filter,
-    protocol::Maybe<bool> include_event_listeners,
-    protocol::Maybe<bool> include_paint_order,
-    protocol::Maybe<bool> include_user_agent_shadow_tree,
+    std::optional<bool> include_event_listeners,
+    std::optional<bool> include_paint_order,
+    std::optional<bool> include_user_agent_shadow_tree,
     std::unique_ptr<protocol::Array<protocol::DOMSnapshot::DOMNode>>* dom_nodes,
     std::unique_ptr<protocol::Array<protocol::DOMSnapshot::LayoutTreeNode>>*
         layout_tree_nodes,
@@ -269,9 +268,9 @@ int LegacyDOMSnapshotAgent::VisitNode(Node* node,
     if (auto* option_element = DynamicTo<HTMLOptionElement>(*element))
       value->setOptionSelected(option_element->Selected());
 
-    if (element->GetPseudoId()) {
-      value->setPseudoType(
-          InspectorDOMAgent::ProtocolPseudoElementType(element->GetPseudoId()));
+    if (element->IsPseudoElement()) {
+      value->setPseudoType(InspectorDOMAgent::ProtocolPseudoElementType(
+          element->GetPseudoIdForStyling()));
     }
     value->setPseudoElementIndexes(
         VisitPseudoElements(element, index, include_event_listeners,
@@ -339,14 +338,17 @@ LegacyDOMSnapshotAgent::VisitPseudoElements(
     bool include_event_listeners,
     bool include_user_agent_shadow_tree) {
   if (!parent->GetPseudoElement(kPseudoIdFirstLetter) &&
+      !parent->GetPseudoElement(kPseudoIdCheckMark) &&
       !parent->GetPseudoElement(kPseudoIdBefore) &&
-      !parent->GetPseudoElement(kPseudoIdAfter)) {
+      !parent->GetPseudoElement(kPseudoIdAfter) &&
+      !parent->GetPseudoElement(kPseudoIdPickerIcon)) {
     return nullptr;
   }
 
   auto pseudo_elements = std::make_unique<protocol::Array<int>>();
   for (PseudoId pseudo_id :
-       {kPseudoIdFirstLetter, kPseudoIdBefore, kPseudoIdAfter}) {
+       {kPseudoIdFirstLetter, kPseudoIdCheckMark, kPseudoIdBefore,
+        kPseudoIdAfter, kPseudoIdPickerIcon}) {
     if (Node* pseudo_node = parent->GetPseudoElement(pseudo_id)) {
       pseudo_elements->emplace_back(VisitNode(pseudo_node,
                                               include_event_listeners,
@@ -378,8 +380,8 @@ int LegacyDOMSnapshotAgent::VisitLayoutTreeNode(LayoutObject* layout_object,
   if (!layout_object)
     return -1;
 
-  if (node->GetPseudoId()) {
-    // For pseudo elements, visit the children of the layout object.
+  if (node->IsPseudoElement()) {
+    // For pseudo-elements, visit the children of the layout object.
     for (LayoutObject* child = layout_object->SlowFirstChild(); child;
          child = child->NextSibling()) {
       if (child->IsAnonymous())
@@ -465,7 +467,8 @@ int LegacyDOMSnapshotAgent::GetStyleIndexForNode(Node* node) {
     if (const CSSValue* css_value =
             CSSProperty::Get(pair.second)
                 .CSSValueFromComputedStyle(*computed_style,
-                                           node->GetLayoutObject(), true)) {
+                                           node->GetLayoutObject(), true,
+                                           CSSValuePhase::kResolvedValue)) {
       value = css_value->CssText();
     }
     if (!value.empty())

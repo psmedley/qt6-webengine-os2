@@ -5,9 +5,10 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_LAYOUT_TEXT_COMBINE_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_LAYOUT_TEXT_COMBINE_H_
 
-#include "third_party/abseil-cpp/absl/types/optional.h"
+#include <optional>
+
 #include "third_party/blink/renderer/core/core_export.h"
-#include "third_party/blink/renderer/core/layout/layout_ng_block_flow.h"
+#include "third_party/blink/renderer/core/layout/layout_block_flow.h"
 #include "third_party/blink/renderer/core/paint/line_relative_rect.h"
 
 namespace blink {
@@ -21,7 +22,7 @@ class LayoutText;
 // vertical writing mode, e.g. <i style="text-upright:all"><b>12</b>34<i>.
 // Note: When the element is in horizontal writing mode, we don't use this.
 // Note: Children of this class must be |LayoutText| associated to |Text| node.
-class CORE_EXPORT LayoutTextCombine final : public LayoutNGBlockFlow {
+class CORE_EXPORT LayoutTextCombine final : public LayoutBlockFlow {
  public:
   // Note: Mark constructor public for |MakeGarbageCollected|. We should not
   // call this directly.
@@ -30,7 +31,7 @@ class CORE_EXPORT LayoutTextCombine final : public LayoutNGBlockFlow {
 
   void Trace(Visitor* visitor) const override {
     visitor->Trace(compressed_font_);
-    LayoutNGBlockFlow::Trace(visitor);
+    LayoutBlockFlow::Trace(visitor);
   }
 
   float DesiredWidth() const;
@@ -124,7 +125,7 @@ class CORE_EXPORT LayoutTextCombine final : public LayoutNGBlockFlow {
 
   // |scale_x_| holds scale factor to width of text content to 1em. When we
   // use |scale_x_|, we use |StyleRef().GetFont()| instead of compressed font.
-  absl::optional<float> scale_x_;
+  std::optional<float> scale_x_;
 
   // |compressed_font_| hold width variant of |StyleRef().GetFont()|.
   Member<const Font> compressed_font_;
@@ -133,12 +134,15 @@ class CORE_EXPORT LayoutTextCombine final : public LayoutNGBlockFlow {
 // static
 inline bool LayoutTextCombine::ShouldBeParentOf(
     const LayoutObject& layout_object) {
-  if (LIKELY(layout_object.IsHorizontalWritingMode()) ||
-      !layout_object.IsText() || layout_object.IsSVGInlineText()) {
+  if (layout_object.IsHorizontalWritingMode() || !layout_object.IsText() ||
+      layout_object.IsSVGInlineText()) [[likely]] {
     return false;
   }
-  return UNLIKELY(layout_object.StyleRef().HasTextCombine()) &&
-         layout_object.IsLayoutNGObject();
+  if (layout_object.StyleRef().HasTextCombine() &&
+      layout_object.IsLayoutNGObject()) [[unlikely]] {
+    return true;
+  }
+  return false;
 }
 
 template <>

@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/logging.h"
 #include "base/memory/memory_pressure_listener.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -145,8 +146,8 @@ class MEDIA_EXPORT SourceBufferStream {
   // then base::TimeDelta() is returned.
   base::TimeDelta GetBufferedDuration() const;
 
-  // Returns the size of the buffered data in bytes.
-  size_t GetBufferedSize() const;
+  // Returns the memory usage of the buffered data in bytes.
+  size_t GetMemoryUsage() const;
 
   // Notifies this object that end of stream has been signalled.
   void MarkEndOfStream();
@@ -177,7 +178,11 @@ class MEDIA_EXPORT SourceBufferStream {
   base::TimeDelta GetMaxInterbufferDistance() const;
 
   void set_memory_limit(size_t memory_limit) {
+    DVLOG(2) << __func__ << ": Override memory limit from " << memory_limit_
+             << " to " << memory_limit << ".";
+
     memory_limit_ = memory_limit;
+    memory_limit_overridden_ = true;
   }
 
   // A helper function for detecting video/audio config change, so that we
@@ -459,6 +464,7 @@ class MEDIA_EXPORT SourceBufferStream {
   base::TimeDelta last_appended_buffer_timestamp_ = kNoTimestamp;
   base::TimeDelta last_appended_buffer_duration_ = kNoTimestamp;
   bool last_appended_buffer_is_keyframe_ = false;
+  base::TimeDelta last_appended_gop_keyframe_timestamp_ = kNoTimestamp;
 
   // When buffering GOPs by keyframe PTS and intra-gop by nonkeyframe DTS, to
   // verify monotonically increasing intra-GOP DTS sequence and to update max
@@ -497,6 +503,11 @@ class MEDIA_EXPORT SourceBufferStream {
   // eviction heuristic can cause the result to vary from the value set in
   // constructor.
   size_t memory_limit_;
+
+  // Set to true in |set_memory_limit()| to signal that the |memory_limit_| has
+  // been overridden, and |memory_limit_| shouldn't be updated again in
+  // |UpdateAudioConfig()| or |UpdateVideoConfig()|.
+  bool memory_limit_overridden_ = false;
 
   // Indicates that a kConfigChanged status has been reported by GetNextBuffer()
   // and GetCurrentXXXDecoderConfig() must be called to update the current

@@ -63,6 +63,11 @@ public:
         NavigateOnDropEnabled,
         ReadingFromCanvasEnabled,
         ForceDarkMode,
+        PrintHeaderAndFooter,
+        PreferCSSMarginsForPrinting,
+        TouchEventsApiEnabled,
+        BackForwardCacheEnabled,
+        TrimAccessibilityIdentifiers,
     };
 
     enum FontSize {

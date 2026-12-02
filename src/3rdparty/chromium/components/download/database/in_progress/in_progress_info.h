@@ -13,7 +13,6 @@
 #include "components/download/public/common/download_item.h"
 #include "components/download/public/common/download_url_parameters.h"
 #include "services/network/public/mojom/fetch_api.mojom-shared.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
 #include "url/gurl.h"
 
 namespace download {
@@ -128,6 +127,10 @@ struct InProgressInfo {
   // The credentials mode of the request.
   ::network::mojom::CredentialsMode credentials_mode =
       ::network::mojom::CredentialsMode::kInclude;
+
+  // The fetch request mode of the request.
+  ::network::mojom::RequestMode fetch_request_mode =
+      ::network::mojom::RequestMode::kNavigate;
 
   int64_t range_request_from = kInvalidRange;
   int64_t range_request_to = kInvalidRange;

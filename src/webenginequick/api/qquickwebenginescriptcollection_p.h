@@ -1,5 +1,6 @@
 // Copyright (C) 2020 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #ifndef QQUICKWEBENGINESCRIPTCOLLECTION_H
 #define QQUICKWEBENGINESCRIPTCOLLECTION_H
@@ -19,6 +20,7 @@
 #include <QtCore/qobject.h>
 #include <QtCore/qscopedpointer.h>
 #include <QtCore/qvariant.h>
+#include <QtQml/qqmlregistration.h>
 #include <QtWebEngineCore/qwebenginescript.h>
 #include <QtWebEngineQuick/private/qtwebenginequickglobal_p.h>
 
@@ -28,6 +30,8 @@ class QWebEngineScriptCollection;
 class Q_WEBENGINEQUICK_EXPORT QQuickWebEngineScriptCollection : public QObject
 {
     Q_OBJECT
+    QML_ANONYMOUS
+
 public:
     Q_PROPERTY(QList<QWebEngineScript> collection READ collection WRITE setCollection NOTIFY collectionChanged)
     ~QQuickWebEngineScriptCollection();

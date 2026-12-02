@@ -7,6 +7,7 @@
 
 #include "base/task/single_thread_task_runner.h"
 #include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
+#include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-blink-forward.h"
 #include "third_party/blink/public/common/frame/frame_visual_properties.h"
 #include "third_party/blink/public/mojom/frame/frame_owner_properties.mojom-blink-forward.h"
@@ -121,7 +122,7 @@ class CORE_EXPORT RemoteFrame final : public Frame,
   void DidChangeVisibleToHitTesting() override;
 
   void SetReplicatedPermissionsPolicyHeader(
-      const ParsedPermissionsPolicy& parsed_header);
+      const network::ParsedPermissionsPolicy& parsed_header);
 
   void SetReplicatedSandboxFlags(network::mojom::blink::WebSandboxFlags);
   void SetInsecureRequestPolicy(mojom::blink::InsecureRequestPolicy);
@@ -145,10 +146,10 @@ class CORE_EXPORT RemoteFrame final : public Frame,
   void DidChangeScreenInfos(const display::ScreenInfos& screen_info);
   // Called when the main frame's zoom level is changed and should be propagated
   // to the remote's associated view.
-  void ZoomLevelChanged(double zoom_level);
-  // Called when the local root's window segments change.
-  void DidChangeRootWindowSegments(
-      const std::vector<gfx::Rect>& root_widget_window_segments);
+  void ZoomFactorChanged(double zoom_factor);
+  // Called when the local root's viewport segments change.
+  void DidChangeRootViewportSegments(
+      const std::vector<gfx::Rect>& root_widget_viewport_segments);
   // Called when the local page scale factor changed.
   void PageScaleFactorChanged(float page_scale_factor,
                               bool is_pinch_gesture_active);
@@ -200,7 +201,7 @@ class CORE_EXPORT RemoteFrame final : public Frame,
       mojom::blink::IntrinsicSizingInfoPtr sizing_info) override;
   void DidSetFramePolicyHeaders(
       network::mojom::blink::WebSandboxFlags,
-      const WTF::Vector<ParsedPermissionsPolicyDeclaration>&) override;
+      const WTF::Vector<network::ParsedPermissionsPolicyDeclaration>&) override;
   // Updates the snapshotted policy attributes (sandbox flags and permissions
   // policy container policy) in the frame's FrameOwner. This is used when this
   // frame's parent is in another process and it dynamically updates this
@@ -208,7 +209,7 @@ class CORE_EXPORT RemoteFrame final : public Frame,
   // until the next navigation.
   void DidUpdateFramePolicy(const FramePolicy& frame_policy) override;
   void UpdateOpener(
-      const absl::optional<blink::FrameToken>& opener_frame_token) override;
+      const std::optional<blink::FrameToken>& opener_frame_token) override;
   void DetachAndDispose() override;
   void EnableAutoResize(const gfx::Size& min_size,
                         const gfx::Size& max_size) override;
@@ -220,7 +221,7 @@ class CORE_EXPORT RemoteFrame final : public Frame,
   void ChildProcessGone() override;
   void CreateRemoteChild(
       const RemoteFrameToken& token,
-      const absl::optional<FrameToken>& opener_frame_token,
+      const std::optional<FrameToken>& opener_frame_token,
       mojom::blink::TreeScopeType tree_scope_type,
       mojom::blink::FrameReplicationStatePtr replication_state,
       mojom::blink::FrameOwnerPropertiesPtr owner_properties,
@@ -229,7 +230,11 @@ class CORE_EXPORT RemoteFrame final : public Frame,
       mojom::blink::RemoteFrameInterfacesFromBrowserPtr remote_frame_interfaces)
       override;
   void CreateRemoteChildren(
-      Vector<mojom::blink::CreateRemoteChildParamsPtr> params) override;
+      Vector<mojom::blink::CreateRemoteChildParamsPtr> params,
+      const std::optional<base::UnguessableToken>& navigation_metrics_token)
+      override;
+  void ForwardFencedFrameEventToEmbedder(
+      const WTF::String& event_type) override;
 
   // Called only when this frame has a local frame owner.
   gfx::Size GetOutermostMainFrameSize() const override;
@@ -287,11 +292,11 @@ class CORE_EXPORT RemoteFrame final : public Frame,
 
   Member<RemoteFrameView> view_;
   RemoteSecurityContext security_context_;
-  absl::optional<blink::FrameVisualProperties> sent_visual_properties_;
+  std::optional<blink::FrameVisualProperties> sent_visual_properties_;
   blink::FrameVisualProperties pending_visual_properties_;
   scoped_refptr<cc::Layer> cc_layer_;
   bool is_surface_layer_ = false;
-  ParsedPermissionsPolicy permissions_policy_header_;
+  network::ParsedPermissionsPolicy permissions_policy_header_;
   String unique_name_;
 
   viz::FrameSinkId frame_sink_id_;

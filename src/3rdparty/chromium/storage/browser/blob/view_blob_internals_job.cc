@@ -100,7 +100,6 @@ std::string StatusToString(BlobStatus status) {
              "on resolving the UUIDs of refereneced blobs.";
   }
   NOTREACHED();
-  return "Invalid blob state.";
 }
 
 void EndHTML(std::string* out) {
@@ -145,10 +144,10 @@ std::string ViewBlobInternalsJob::GenerateHTML(
       AddHTMLBoldText(uuid_entry_pair.first, &out);
       BlobEntry* entry = uuid_entry_pair.second.get();
       GenerateHTMLForBlobData(*entry, entry->content_type(),
-                              entry->content_disposition(), entry->refcount(),
+                              entry->content_disposition(), entry->handle_count(),
                               &out);
     }
-    // TODO(https://crbug.com/1112483): Bring back information about blob URLs.
+    // TODO(crbug.com/40709731): Bring back information about blob URLs.
   }
   EndHTML(&out);
   return out;

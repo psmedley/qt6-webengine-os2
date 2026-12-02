@@ -26,7 +26,6 @@ namespace rx
 
 namespace
 {
-
 template <typename T>
 GLuint ReadIndexValueFromIndices(const uint8_t *data, size_t index)
 {
@@ -124,8 +123,12 @@ class Buffer11::BufferStorage : angle::NonCopyable
                                           size_t sourceOffset,
                                           size_t size,
                                           size_t destOffset,
-                                          CopyResult *resultOut)                             = 0;
-    virtual angle::Result resize(const gl::Context *context, size_t size, bool preserveData) = 0;
+                                          CopyResult *resultOut,
+                                          BufferFeedback *feedback) = 0;
+    virtual angle::Result resize(const gl::Context *context,
+                                 size_t size,
+                                 bool preserveData,
+                                 BufferFeedback *feedback)          = 0;
 
     virtual angle::Result map(const gl::Context *context,
                               size_t offset,
@@ -155,7 +158,7 @@ class Buffer11::BufferStorage : angle::NonCopyable
 class Buffer11::NativeStorage : public Buffer11::BufferStorage
 {
   public:
-    NativeStorage(Renderer11 *renderer, BufferUsage usage, const angle::Subject *onStorageChanged);
+    NativeStorage(Renderer11 *renderer, BufferUsage usage);
     ~NativeStorage() override;
 
     bool isCPUAccessible(GLbitfield access) const override;
@@ -168,8 +171,12 @@ class Buffer11::NativeStorage : public Buffer11::BufferStorage
                                   size_t sourceOffset,
                                   size_t size,
                                   size_t destOffset,
-                                  CopyResult *resultOut) override;
-    angle::Result resize(const gl::Context *context, size_t size, bool preserveData) override;
+                                  CopyResult *resultOut,
+                                  BufferFeedback *feedback) override;
+    angle::Result resize(const gl::Context *context,
+                         size_t size,
+                         bool preserveData,
+                         BufferFeedback *feedback) override;
 
     angle::Result map(const gl::Context *context,
                       size_t offset,
@@ -188,7 +195,6 @@ class Buffer11::NativeStorage : public Buffer11::BufferStorage
 
   protected:
     d3d11::Buffer mBuffer;
-    const angle::Subject *mOnStorageChanged;
 
   private:
     static void FillBufferDesc(D3D11_BUFFER_DESC *bufferDesc,
@@ -205,13 +211,12 @@ class Buffer11::NativeStorage : public Buffer11::BufferStorage
 class Buffer11::StructuredBufferStorage : public Buffer11::NativeStorage
 {
   public:
-    StructuredBufferStorage(Renderer11 *renderer,
-                            BufferUsage usage,
-                            const angle::Subject *onStorageChanged);
+    StructuredBufferStorage(Renderer11 *renderer, BufferUsage usage);
     ~StructuredBufferStorage() override;
     angle::Result resizeStructuredBuffer(const gl::Context *context,
                                          unsigned int size,
-                                         unsigned int structureByteStride);
+                                         unsigned int structureByteStride,
+                                         BufferFeedback *feedback);
     angle::Result getStructuredBufferRangeSRV(const gl::Context *context,
                                               unsigned int offset,
                                               unsigned int size,
@@ -220,47 +225,6 @@ class Buffer11::StructuredBufferStorage : public Buffer11::NativeStorage
 
   private:
     d3d11::ShaderResourceView mStructuredBufferResourceView;
-};
-
-// A emulated indexed buffer storage represents an underlying D3D11 buffer for data
-// that has been expanded to match the indices list used. This storage is only
-// used for FL9_3 pointsprite rendering emulation.
-class Buffer11::EmulatedIndexedStorage : public Buffer11::BufferStorage
-{
-  public:
-    EmulatedIndexedStorage(Renderer11 *renderer);
-    ~EmulatedIndexedStorage() override;
-
-    bool isCPUAccessible(GLbitfield access) const override { return true; }
-
-    bool isGPUAccessible() const override { return false; }
-
-    angle::Result getBuffer(const gl::Context *context,
-                            SourceIndexData *indexInfo,
-                            const TranslatedAttribute &attribute,
-                            GLint startVertex,
-                            const d3d11::Buffer **bufferOut);
-
-    angle::Result copyFromStorage(const gl::Context *context,
-                                  BufferStorage *source,
-                                  size_t sourceOffset,
-                                  size_t size,
-                                  size_t destOffset,
-                                  CopyResult *resultOut) override;
-
-    angle::Result resize(const gl::Context *context, size_t size, bool preserveData) override;
-
-    angle::Result map(const gl::Context *context,
-                      size_t offset,
-                      size_t length,
-                      GLbitfield access,
-                      uint8_t **mapPointerOut) override;
-    void unmap() override;
-
-  private:
-    d3d11::Buffer mBuffer;                     // contains expanded data for use by D3D
-    angle::MemoryBuffer mMemoryBuffer;         // original data (not expanded)
-    angle::MemoryBuffer mIndicesMemoryBuffer;  // indices data
 };
 
 // Pack storage represents internal storage for pack buffers. We implement pack buffers
@@ -280,8 +244,12 @@ class Buffer11::PackStorage : public Buffer11::BufferStorage
                                   size_t sourceOffset,
                                   size_t size,
                                   size_t destOffset,
-                                  CopyResult *resultOut) override;
-    angle::Result resize(const gl::Context *context, size_t size, bool preserveData) override;
+                                  CopyResult *resultOut,
+                                  BufferFeedback *feedback) override;
+    angle::Result resize(const gl::Context *context,
+                         size_t size,
+                         bool preserveData,
+                         BufferFeedback *feedback) override;
 
     angle::Result map(const gl::Context *context,
                       size_t offset,
@@ -322,8 +290,12 @@ class Buffer11::SystemMemoryStorage : public Buffer11::BufferStorage
                                   size_t sourceOffset,
                                   size_t size,
                                   size_t destOffset,
-                                  CopyResult *resultOut) override;
-    angle::Result resize(const gl::Context *context, size_t size, bool preserveData) override;
+                                  CopyResult *resultOut,
+                                  BufferFeedback *feedback) override;
+    angle::Result resize(const gl::Context *context,
+                         size_t size,
+                         bool preserveData,
+                         BufferFeedback *feedback) override;
 
     angle::Result map(const gl::Context *context,
                       size_t offset,
@@ -377,25 +349,27 @@ angle::Result Buffer11::setData(const gl::Context *context,
                                 gl::BufferBinding target,
                                 const void *data,
                                 size_t size,
-                                gl::BufferUsage usage)
+                                gl::BufferUsage usage,
+                                BufferFeedback *feedback)
 {
-    updateD3DBufferUsage(context, usage);
-    return setSubData(context, target, data, size, 0);
+    updateD3DBufferUsage(context, usage, feedback);
+    return setSubData(context, target, data, size, 0, feedback);
 }
 
 angle::Result Buffer11::getData(const gl::Context *context, const uint8_t **outData)
 {
     if (mSize == 0)
     {
-        // TODO(http://anglebug.com/2840): This ensures that we don't crash or assert in robust
+        // TODO(http://anglebug.com/42261543): This ensures that we don't crash or assert in robust
         // buffer access behavior mode if there are buffers without any data. However, technically
         // it should still be possible to draw, with fetches from this buffer returning zero.
         return angle::Result::Stop;
     }
 
     SystemMemoryStorage *systemMemoryStorage = nullptr;
-    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_SYSTEM_MEMORY, &systemMemoryStorage));
-
+    BufferFeedback feedback;
+    ANGLE_TRY(
+        getBufferStorage(context, BUFFER_USAGE_SYSTEM_MEMORY, &systemMemoryStorage, &feedback));
     ASSERT(systemMemoryStorage->getSize() >= mSize);
 
     *outData = systemMemoryStorage->getSystemCopy()->data();
@@ -406,7 +380,8 @@ angle::Result Buffer11::setSubData(const gl::Context *context,
                                    gl::BufferBinding target,
                                    const void *data,
                                    size_t size,
-                                   size_t offset)
+                                   size_t offset,
+                                   BufferFeedback *feedback)
 {
     size_t requiredSize = size + offset;
 
@@ -426,20 +401,22 @@ angle::Result Buffer11::setSubData(const gl::Context *context,
                 size <= static_cast<UINT>(mRenderer->getNativeCaps().maxUniformBlockSize) &&
                 !mRenderer->getFeatures().useSystemMemoryForConstantBuffers.enabled)
             {
-                BufferStorage *latestStorage = nullptr;
-                ANGLE_TRY(getLatestBufferStorage(context, &latestStorage));
-                if (latestStorage && (latestStorage->getUsage() == BUFFER_USAGE_STRUCTURED))
-                {
-                    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_STRUCTURED, &writeBuffer));
-                }
-                else
-                {
-                    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_UNIFORM, &writeBuffer));
-                }
+                // Always use BUFFER_USAGE_UNIFORM here. StructuredBufferStorage requires a
+                // shader-dependent structureByteStride at draw time, lives exclusively in
+                // mStructuredBufferRangeStoragesCache, and is always synced downstream from
+                // mLatestBufferStorage (SYSTEM_MEMORY, STAGING, or UNIFORM) in
+                // getStructuredBufferRangeSRV. Because onCopyStorage only updates
+                // mLatestBufferStorage to lower BufferUsage enum values and onStorageUpdate is
+                // never called on range-cache entries, mLatestBufferStorage can never be
+                // BUFFER_USAGE_STRUCTURED.
+                ASSERT(!mLatestBufferStorage ||
+                       mLatestBufferStorage->getUsage() != BUFFER_USAGE_STRUCTURED);
+                ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_UNIFORM, &writeBuffer, feedback));
             }
             else
             {
-                ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_SYSTEM_MEMORY, &writeBuffer));
+                ANGLE_TRY(
+                    getBufferStorage(context, BUFFER_USAGE_SYSTEM_MEMORY, &writeBuffer, feedback));
             }
         }
         else if (supportsDirectBinding())
@@ -448,7 +425,8 @@ angle::Result Buffer11::setSubData(const gl::Context *context,
         }
         else
         {
-            ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_SYSTEM_MEMORY, &writeBuffer));
+            ANGLE_TRY(
+                getBufferStorage(context, BUFFER_USAGE_SYSTEM_MEMORY, &writeBuffer, feedback));
         }
 
         ASSERT(writeBuffer);
@@ -458,7 +436,7 @@ angle::Result Buffer11::setSubData(const gl::Context *context,
         if (writeBuffer->getSize() < requiredSize)
         {
             bool preserveData = (offset > 0);
-            ANGLE_TRY(writeBuffer->resize(context, requiredSize, preserveData));
+            ANGLE_TRY(writeBuffer->resize(context, requiredSize, preserveData, feedback));
         }
 
         ANGLE_TRY(writeBuffer->setData(context, static_cast<const uint8_t *>(data), offset, size));
@@ -466,7 +444,7 @@ angle::Result Buffer11::setSubData(const gl::Context *context,
     }
 
     mSize = std::max(mSize, requiredSize);
-    invalidateStaticData(context);
+    invalidateStaticData(context, feedback);
 
     return angle::Result::Continue;
 }
@@ -475,21 +453,29 @@ angle::Result Buffer11::copySubData(const gl::Context *context,
                                     BufferImpl *source,
                                     GLintptr sourceOffset,
                                     GLintptr destOffset,
-                                    GLsizeiptr size)
+                                    GLsizeiptr size,
+                                    BufferFeedback *feedback)
 {
     Buffer11 *sourceBuffer = GetAs<Buffer11>(source);
     ASSERT(sourceBuffer != nullptr);
 
     BufferStorage *copyDest = nullptr;
-    ANGLE_TRY(getLatestBufferStorage(context, &copyDest));
+    ANGLE_TRY(getLatestBufferStorage(context, &copyDest, feedback));
+    // copyDest comes from mLatestBufferStorage, which only tracks canonical storages in
+    // mBufferStorages and can never be a BUFFER_USAGE_STRUCTURED range-cache entry.
+    ASSERT(!copyDest || copyDest->getUsage() != BUFFER_USAGE_STRUCTURED);
 
-    if (!copyDest)
+    // BUFFER_USAGE_UNIFORM uses D3D11_USAGE_DYNAMIC + D3D11_BIND_CONSTANT_BUFFER, which maps with
+    // D3D11_MAP_WRITE_DISCARD (discarding the entire buffer on partial CPU writes) and cannot
+    // preserve existing data when copyFromStorage uses the CPU setData path. Route through
+    // BUFFER_USAGE_STAGING so existing bytes outside [destOffset, destOffset + size) are preserved.
+    if (!copyDest || copyDest->getUsage() == BUFFER_USAGE_UNIFORM)
     {
         ANGLE_TRY(getStagingStorage(context, &copyDest));
     }
 
     BufferStorage *copySource = nullptr;
-    ANGLE_TRY(sourceBuffer->getLatestBufferStorage(context, &copySource));
+    ANGLE_TRY(sourceBuffer->getLatestBufferStorage(context, &copySource, feedback));
 
     if (!copySource)
     {
@@ -515,8 +501,8 @@ angle::Result Buffer11::copySubData(const gl::Context *context,
     {
         if (copySource->getUsage() == BUFFER_USAGE_STAGING)
         {
-            ANGLE_TRY(
-                getBufferStorage(context, BUFFER_USAGE_VERTEX_OR_TRANSFORM_FEEDBACK, &copySource));
+            ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_VERTEX_OR_TRANSFORM_FEEDBACK,
+                                       &copySource, feedback));
         }
         else
         {
@@ -526,33 +512,37 @@ angle::Result Buffer11::copySubData(const gl::Context *context,
 
     CopyResult copyResult = CopyResult::NOT_RECREATED;
     ANGLE_TRY(copyDest->copyFromStorage(context, copySource, sourceOffset, size, destOffset,
-                                        &copyResult));
+                                        &copyResult, feedback));
     onStorageUpdate(copyDest);
 
     mSize = std::max<size_t>(mSize, destOffset + size);
-    invalidateStaticData(context);
+    invalidateStaticData(context, feedback);
 
     return angle::Result::Continue;
 }
 
-angle::Result Buffer11::map(const gl::Context *context, GLenum access, void **mapPtr)
+angle::Result Buffer11::map(const gl::Context *context,
+                            GLenum access,
+                            void **mapPtr,
+                            BufferFeedback *feedback)
 {
     // GL_OES_mapbuffer uses an enum instead of a bitfield for it's access, convert to a bitfield
     // and call mapRange.
     ASSERT(access == GL_WRITE_ONLY_OES);
-    return mapRange(context, 0, mSize, GL_MAP_WRITE_BIT, mapPtr);
+    return mapRange(context, 0, mSize, GL_MAP_WRITE_BIT, mapPtr, feedback);
 }
 
 angle::Result Buffer11::mapRange(const gl::Context *context,
                                  size_t offset,
                                  size_t length,
                                  GLbitfield access,
-                                 void **mapPtr)
+                                 void **mapPtr,
+                                 BufferFeedback *feedback)
 {
     ASSERT(!mMappedStorage);
 
     BufferStorage *latestStorage = nullptr;
-    ANGLE_TRY(getLatestBufferStorage(context, &latestStorage));
+    ANGLE_TRY(getLatestBufferStorage(context, &latestStorage, feedback));
 
     if (latestStorage && (latestStorage->getUsage() == BUFFER_USAGE_PIXEL_PACK ||
                           latestStorage->getUsage() == BUFFER_USAGE_STAGING))
@@ -574,7 +564,7 @@ angle::Result Buffer11::mapRange(const gl::Context *context,
     {
         // Update the data revision immediately, since the data might be changed at any time
         onStorageUpdate(mMappedStorage);
-        invalidateStaticData(context);
+        invalidateStaticData(context, feedback);
     }
 
     uint8_t *mappedBuffer = nullptr;
@@ -585,7 +575,9 @@ angle::Result Buffer11::mapRange(const gl::Context *context,
     return angle::Result::Continue;
 }
 
-angle::Result Buffer11::unmap(const gl::Context *context, GLboolean *result)
+angle::Result Buffer11::unmap(const gl::Context *context,
+                              GLboolean *result,
+                              BufferFeedback *feedback)
 {
     ASSERT(mMappedStorage);
     mMappedStorage->unmap();
@@ -597,9 +589,10 @@ angle::Result Buffer11::unmap(const gl::Context *context, GLboolean *result)
     return angle::Result::Continue;
 }
 
-angle::Result Buffer11::markTransformFeedbackUsage(const gl::Context *context)
+angle::Result Buffer11::markTransformFeedbackUsage(const gl::Context *context,
+                                                   BufferFeedback *feedback)
 {
-    ANGLE_TRY(markBufferUsage(context, BUFFER_USAGE_VERTEX_OR_TRANSFORM_FEEDBACK));
+    ANGLE_TRY(markBufferUsage(context, BUFFER_USAGE_VERTEX_OR_TRANSFORM_FEEDBACK, feedback));
     return angle::Result::Continue;
 }
 
@@ -625,15 +618,26 @@ void Buffer11::updateDeallocThreshold(BufferUsage usage)
 }
 
 // Free the storage if we decide it isn't being used very often.
-angle::Result Buffer11::checkForDeallocation(const gl::Context *context, BufferUsage usage)
+angle::Result Buffer11::checkForDeallocation(const gl::Context *context,
+                                             BufferUsage usage,
+                                             BufferFeedback *feedback)
 {
     mIdleness[usage]++;
 
     BufferStorage *&storage = mBufferStorages[usage];
+
+    // TODO(http://anglebug.com/505771894): Add validation that a buffer is not mapped in calls that
+    // use it (draw, etc.). Once fixed, turn this into an assert.
+    if (storage != nullptr && storage == mMappedStorage)
+    {
+        ANGLE_TRY_HR(SafeGetImplAs<Context11>(context), E_FAIL,
+                     "Error deallocating mapped storage");
+    }
+
     if (storage != nullptr && mIdleness[usage] > mDeallocThresholds[usage])
     {
         BufferStorage *latestStorage = nullptr;
-        ANGLE_TRY(getLatestBufferStorage(context, &latestStorage));
+        ANGLE_TRY(getLatestBufferStorage(context, &latestStorage, feedback));
         if (latestStorage != storage)
         {
             SafeDelete(storage);
@@ -661,60 +665,49 @@ void Buffer11::markBufferUsage(BufferUsage usage)
     mIdleness[usage] = 0;
 }
 
-angle::Result Buffer11::markBufferUsage(const gl::Context *context, BufferUsage usage)
+angle::Result Buffer11::markBufferUsage(const gl::Context *context,
+                                        BufferUsage usage,
+                                        BufferFeedback *feedback)
 {
     BufferStorage *bufferStorage = nullptr;
-    ANGLE_TRY(getBufferStorage(context, usage, &bufferStorage));
+    ANGLE_TRY(getBufferStorage(context, usage, &bufferStorage, feedback));
 
     if (bufferStorage)
     {
         onStorageUpdate(bufferStorage);
     }
 
-    invalidateStaticData(context);
+    invalidateStaticData(context, feedback);
     return angle::Result::Continue;
 }
 
 angle::Result Buffer11::garbageCollection(const gl::Context *context, BufferUsage currentUsage)
 {
+    BufferFeedback feedback;
+
     if (currentUsage != BUFFER_USAGE_SYSTEM_MEMORY && canDeallocateSystemMemory())
     {
-        ANGLE_TRY(checkForDeallocation(context, BUFFER_USAGE_SYSTEM_MEMORY));
+        ANGLE_TRY(checkForDeallocation(context, BUFFER_USAGE_SYSTEM_MEMORY, &feedback));
     }
 
     if (currentUsage != BUFFER_USAGE_STAGING)
     {
-        ANGLE_TRY(checkForDeallocation(context, BUFFER_USAGE_STAGING));
+        ANGLE_TRY(checkForDeallocation(context, BUFFER_USAGE_STAGING, &feedback));
     }
+
+    ASSERT(feedback.bufferStateChanged == false);
 
     return angle::Result::Continue;
 }
 
 angle::Result Buffer11::getBuffer(const gl::Context *context,
                                   BufferUsage usage,
-                                  ID3D11Buffer **bufferOut)
+                                  ID3D11Buffer **bufferOut,
+                                  BufferFeedback *feedback)
 {
     NativeStorage *storage = nullptr;
-    ANGLE_TRY(getBufferStorage(context, usage, &storage));
+    ANGLE_TRY(getBufferStorage(context, usage, &storage, feedback));
     *bufferOut = storage->getBuffer().get();
-    return angle::Result::Continue;
-}
-
-angle::Result Buffer11::getEmulatedIndexedBuffer(const gl::Context *context,
-                                                 SourceIndexData *indexInfo,
-                                                 const TranslatedAttribute &attribute,
-                                                 GLint startVertex,
-                                                 ID3D11Buffer **bufferOut)
-{
-    ASSERT(indexInfo);
-
-    EmulatedIndexedStorage *emulatedStorage = nullptr;
-    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_EMULATED_INDEXED_VERTEX, &emulatedStorage));
-
-    const d3d11::Buffer *nativeBuffer = nullptr;
-    ANGLE_TRY(
-        emulatedStorage->getBuffer(context, indexInfo, attribute, startVertex, &nativeBuffer));
-    *bufferOut = nativeBuffer->get();
     return angle::Result::Continue;
 }
 
@@ -723,19 +716,20 @@ angle::Result Buffer11::getConstantBufferRange(const gl::Context *context,
                                                GLsizeiptr size,
                                                const d3d11::Buffer **bufferOut,
                                                UINT *firstConstantOut,
-                                               UINT *numConstantsOut)
+                                               UINT *numConstantsOut,
+                                               BufferFeedback *feedback)
 {
     NativeStorage *bufferStorage = nullptr;
     if ((offset == 0 &&
          size < static_cast<GLsizeiptr>(mRenderer->getNativeCaps().maxUniformBlockSize)) ||
         mRenderer->getRenderer11DeviceCaps().supportsConstantBufferOffsets)
     {
-        ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_UNIFORM, &bufferStorage));
+        ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_UNIFORM, &bufferStorage, feedback));
         CalculateConstantBufferParams(offset, size, firstConstantOut, numConstantsOut);
     }
     else
     {
-        ANGLE_TRY(getConstantBufferRangeStorage(context, offset, size, &bufferStorage));
+        ANGLE_TRY(getConstantBufferRangeStorage(context, offset, size, &bufferStorage, feedback));
         *firstConstantOut = 0;
         *numConstantsOut  = 0;
     }
@@ -744,25 +738,26 @@ angle::Result Buffer11::getConstantBufferRange(const gl::Context *context,
     return angle::Result::Continue;
 }
 
-angle::Result Buffer11::markRawBufferUsage(const gl::Context *context)
+angle::Result Buffer11::markRawBufferUsage(const gl::Context *context, BufferFeedback *feedback)
 {
-    ANGLE_TRY(markBufferUsage(context, BUFFER_USAGE_RAW_UAV));
+    ANGLE_TRY(markBufferUsage(context, BUFFER_USAGE_RAW_UAV, feedback));
     return angle::Result::Continue;
 }
 
-angle::Result Buffer11::markTypedBufferUsage(const gl::Context *context)
+angle::Result Buffer11::markTypedBufferUsage(const gl::Context *context, BufferFeedback *feedback)
 {
-    ANGLE_TRY(markBufferUsage(context, BUFFER_USAGE_TYPED_UAV));
+    ANGLE_TRY(markBufferUsage(context, BUFFER_USAGE_TYPED_UAV, feedback));
     return angle::Result::Continue;
 }
 
 angle::Result Buffer11::getRawUAVRange(const gl::Context *context,
                                        GLintptr offset,
                                        GLsizeiptr size,
-                                       d3d11::UnorderedAccessView **uavOut)
+                                       d3d11::UnorderedAccessView **uavOut,
+                                       BufferFeedback *feedback)
 {
     NativeStorage *nativeStorage = nullptr;
-    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_RAW_UAV, &nativeStorage));
+    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_RAW_UAV, &nativeStorage, feedback));
 
     return nativeStorage->getRawUAV(context, static_cast<unsigned int>(offset),
                                     static_cast<unsigned int>(size), uavOut);
@@ -770,23 +765,30 @@ angle::Result Buffer11::getRawUAVRange(const gl::Context *context,
 
 angle::Result Buffer11::getSRV(const gl::Context *context,
                                DXGI_FORMAT srvFormat,
-                               const d3d11::ShaderResourceView **srvOut)
+                               const d3d11::ShaderResourceView **srvOut,
+                               BufferFeedback *feedback)
 {
     NativeStorage *nativeStorage = nullptr;
-    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_PIXEL_UNPACK, &nativeStorage));
+    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_PIXEL_UNPACK, &nativeStorage, feedback));
     return nativeStorage->getSRVForFormat(context, srvFormat, srvOut);
 }
 
 angle::Result Buffer11::packPixels(const gl::Context *context,
                                    const gl::FramebufferAttachment &readAttachment,
-                                   const PackPixelsParams &params)
+                                   const PackPixelsParams &params,
+                                   BufferFeedback *feedback)
 {
     PackStorage *packStorage = nullptr;
-    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_PIXEL_PACK, &packStorage));
+    ANGLE_TRY(getBufferStorage(context, BUFFER_USAGE_PIXEL_PACK, &packStorage, feedback));
 
     ASSERT(packStorage);
     ANGLE_TRY(packStorage->packPixels(context, readAttachment, params));
     onStorageUpdate(packStorage);
+
+    // Pixel pack writes new data into this buffer. If the buffer is also bound as a vertex or
+    // index buffer, we must invalidate any cached static translated vertex/index buffers and set
+    // feedback->bufferStateChanged so bound VertexArrays re-sync on the next draw.
+    invalidateStaticData(context, feedback);
 
     return angle::Result::Continue;
 }
@@ -807,9 +809,13 @@ size_t Buffer11::getTotalCPUBufferMemoryBytes() const
 template <typename StorageOutT>
 angle::Result Buffer11::getBufferStorage(const gl::Context *context,
                                          BufferUsage usage,
-                                         StorageOutT **storageOut)
+                                         StorageOutT **storageOut,
+                                         BufferFeedback *feedback)
 {
     ASSERT(0 <= usage && usage < BUFFER_USAGE_COUNT);
+    // Structured buffers require a shader-dependent structureByteStride (via
+    // resizeStructuredBuffer) and are managed exclusively in mStructuredBufferRangeStoragesCache.
+    ASSERT(usage != BUFFER_USAGE_STRUCTURED);
     BufferStorage *&newStorage = mBufferStorages[usage];
 
     if (!newStorage)
@@ -822,12 +828,12 @@ angle::Result Buffer11::getBufferStorage(const gl::Context *context,
     // resize buffer
     if (newStorage->getSize() < mSize)
     {
-        ANGLE_TRY(newStorage->resize(context, mSize, true));
+        ANGLE_TRY(newStorage->resize(context, mSize, true, feedback));
     }
 
     ASSERT(newStorage);
 
-    ANGLE_TRY(updateBufferStorage(context, newStorage, 0, mSize));
+    ANGLE_TRY(updateBufferStorage(context, newStorage, 0, mSize, feedback));
     ANGLE_TRY(garbageCollection(context, usage));
 
     *storageOut = GetAs<StorageOutT>(newStorage);
@@ -843,28 +849,28 @@ Buffer11::BufferStorage *Buffer11::allocateStorage(BufferUsage usage)
             return new PackStorage(mRenderer);
         case BUFFER_USAGE_SYSTEM_MEMORY:
             return new SystemMemoryStorage(mRenderer);
-        case BUFFER_USAGE_EMULATED_INDEXED_VERTEX:
-            return new EmulatedIndexedStorage(mRenderer);
         case BUFFER_USAGE_INDEX:
         case BUFFER_USAGE_VERTEX_OR_TRANSFORM_FEEDBACK:
-            return new NativeStorage(mRenderer, usage, this);
+            return new NativeStorage(mRenderer, usage);
         case BUFFER_USAGE_STRUCTURED:
-            return new StructuredBufferStorage(mRenderer, usage, nullptr);
+            return new StructuredBufferStorage(mRenderer, usage);
         default:
-            return new NativeStorage(mRenderer, usage, nullptr);
+            return new NativeStorage(mRenderer, usage);
     }
 }
 
 angle::Result Buffer11::getConstantBufferRangeStorage(const gl::Context *context,
                                                       GLintptr offset,
                                                       GLsizeiptr size,
-                                                      Buffer11::NativeStorage **storageOut)
+                                                      Buffer11::NativeStorage **storageOut,
+                                                      BufferFeedback *feedback)
 {
     BufferStorage *newStorage;
     {
         // Keep the cacheEntry in a limited scope because it may be invalidated later in the code if
         // we need to reclaim some space.
-        BufferCacheEntry *cacheEntry = &mConstantBufferRangeStoragesCache[offset];
+        ConstantBufferKey constantBufferKey(offset, size);
+        BufferCacheEntry *cacheEntry = &mConstantBufferRangeStoragesCache[constantBufferKey];
 
         if (!cacheEntry->storage)
         {
@@ -893,7 +899,14 @@ angle::Result Buffer11::getConstantBufferRangeStorage(const gl::Context *context
                     return a.second.lruCount < b.second.lruCount;
                 });
 
-            ASSERT(iter->second.storage != newStorage);
+            // Don't remove the newly added storage. This can only happen if it is the last entry
+            // since it has the most recent LRU value.
+            if (iter->second.storage == newStorage)
+            {
+                ASSERT(mConstantBufferRangeStoragesCache.size() == 1);
+                break;
+            }
+
             ASSERT(mConstantBufferStorageAdditionalSize >= iter->second.storage->getSize());
 
             mConstantBufferStorageAdditionalSize -= iter->second.storage->getSize();
@@ -901,7 +914,7 @@ angle::Result Buffer11::getConstantBufferRangeStorage(const gl::Context *context
             mConstantBufferRangeStoragesCache.erase(iter);
         }
 
-        ANGLE_TRY(newStorage->resize(context, size, false));
+        ANGLE_TRY(newStorage->resize(context, size, false, feedback));
         mConstantBufferStorageAdditionalSize += sizeDelta;
 
         // We don't copy the old data when resizing the constant buffer because the data may be
@@ -910,7 +923,7 @@ angle::Result Buffer11::getConstantBufferRangeStorage(const gl::Context *context
         newStorage->setDataRevision(0);
     }
 
-    ANGLE_TRY(updateBufferStorage(context, newStorage, offset, size));
+    ANGLE_TRY(updateBufferStorage(context, newStorage, offset, size, feedback));
     ANGLE_TRY(garbageCollection(context, BUFFER_USAGE_UNIFORM));
     *storageOut = GetAs<NativeStorage>(newStorage);
     return angle::Result::Continue;
@@ -920,14 +933,15 @@ angle::Result Buffer11::getStructuredBufferRangeSRV(const gl::Context *context,
                                                     unsigned int offset,
                                                     unsigned int size,
                                                     unsigned int structureByteStride,
-                                                    const d3d11::ShaderResourceView **srvOut)
+                                                    const d3d11::ShaderResourceView **srvOut,
+                                                    BufferFeedback *feedback)
 {
     BufferStorage *newStorage;
 
     {
         // Keep the cacheEntry in a limited scope because it may be invalidated later in the code if
         // we need to reclaim some space.
-        StructuredBufferKey structuredBufferKey = StructuredBufferKey(offset, structureByteStride);
+        StructuredBufferKey structuredBufferKey(offset, size, structureByteStride);
         BufferCacheEntry *cacheEntry = &mStructuredBufferRangeStoragesCache[structuredBufferKey];
 
         if (!cacheEntry->storage)
@@ -959,7 +973,14 @@ angle::Result Buffer11::getStructuredBufferRangeSRV(const gl::Context *context,
                                              return a.second.lruCount < b.second.lruCount;
                                          });
 
-            ASSERT(iter->second.storage != newStorage);
+            // Don't remove the newly added storage. This can only happen if it is the last entry
+            // since it has the most recent LRU value.
+            if (iter->second.storage == newStorage)
+            {
+                ASSERT(mStructuredBufferRangeStoragesCache.size() == 1);
+                break;
+            }
+
             ASSERT(mStructuredBufferStorageAdditionalSize >= iter->second.storage->getSize());
 
             mStructuredBufferStorageAdditionalSize -= iter->second.storage->getSize();
@@ -967,8 +988,8 @@ angle::Result Buffer11::getStructuredBufferRangeSRV(const gl::Context *context,
             mStructuredBufferRangeStoragesCache.erase(iter);
         }
 
-        ANGLE_TRY(
-            structuredBufferStorage->resizeStructuredBuffer(context, size, structureByteStride));
+        ANGLE_TRY(structuredBufferStorage->resizeStructuredBuffer(context, size,
+                                                                  structureByteStride, feedback));
         mStructuredBufferStorageAdditionalSize += sizeDelta;
 
         // We don't copy the old data when resizing the structured buffer because the data may be
@@ -977,7 +998,8 @@ angle::Result Buffer11::getStructuredBufferRangeSRV(const gl::Context *context,
         newStorage->setDataRevision(0);
     }
 
-    ANGLE_TRY(updateBufferStorage(context, newStorage, offset, static_cast<size_t>(size)));
+    ANGLE_TRY(
+        updateBufferStorage(context, newStorage, offset, static_cast<size_t>(size), feedback));
     ANGLE_TRY(garbageCollection(context, BUFFER_USAGE_STRUCTURED));
     ANGLE_TRY(structuredBufferStorage->getStructuredBufferRangeSRV(context, offset, size,
                                                                    structureByteStride, srvOut));
@@ -987,16 +1009,37 @@ angle::Result Buffer11::getStructuredBufferRangeSRV(const gl::Context *context,
 angle::Result Buffer11::updateBufferStorage(const gl::Context *context,
                                             BufferStorage *storage,
                                             size_t sourceOffset,
-                                            size_t storageSize)
+                                            size_t storageSize,
+                                            BufferFeedback *feedback)
 {
     BufferStorage *latestBuffer = nullptr;
-    ANGLE_TRY(getLatestBufferStorage(context, &latestBuffer));
+    ANGLE_TRY(getLatestBufferStorage(context, &latestBuffer, feedback));
 
     ASSERT(storage);
 
     if (!latestBuffer)
     {
-        onStorageUpdate(storage);
+        // updateBufferStorage is called by getBufferStorage (for canonical full-buffer storages in
+        // mBufferStorages) as well as getConstantBufferRangeStorage and
+        // getStructuredBufferRangeSRV (for sub-range cache entries stored in
+        // mConstantBufferRangeStoragesCache and mStructuredBufferRangeStoragesCache).
+        //
+        // When mLatestBufferStorage is nullptr (e.g., after glBufferData with data == nullptr), we
+        // must only promote |storage| to mLatestBufferStorage if:
+        // 1. mBufferStorages[storage->getUsage()] == storage: |storage| is a canonical storage in
+        //    mBufferStorages and not a range-cache entry (range-cache entries only cover a
+        //    sub-range, can be freed by LRU eviction without checking mLatestBufferStorage, and
+        //    StructuredBufferStorage cannot be resized via NativeStorage::resize).
+        // 2. storage->getSize() >= mSize: |storage| covers the full buffer size. For
+        //    BUFFER_USAGE_UNIFORM on D3D11.0 devices (!supportsConstantBufferOffsets),
+        //    FillBufferDesc clamps ByteWidth to maxUniformBlockSize. If
+        //    mSize > maxUniformBlockSize, a clamped uniform storage has getSize() < mSize and would
+        //    cause getLatestBufferStorage to repeatedly reallocate the buffer on every call while
+        //    truncating data above maxUniformBlockSize.
+        if (mBufferStorages[storage->getUsage()] == storage && storage->getSize() >= mSize)
+        {
+            onStorageUpdate(storage);
+        }
         return angle::Result::Continue;
     }
 
@@ -1023,15 +1066,15 @@ angle::Result Buffer11::updateBufferStorage(const gl::Context *context,
 
         CopyResult copyResult = CopyResult::NOT_RECREATED;
         ANGLE_TRY(stagingBuffer->copyFromStorage(context, latestBuffer, 0, latestBuffer->getSize(),
-                                                 0, &copyResult));
+                                                 0, &copyResult, feedback));
         onCopyStorage(stagingBuffer, latestBuffer);
 
         latestBuffer = stagingBuffer;
     }
 
     CopyResult copyResult = CopyResult::NOT_RECREATED;
-    ANGLE_TRY(
-        storage->copyFromStorage(context, latestBuffer, sourceOffset, storageSize, 0, &copyResult));
+    ANGLE_TRY(storage->copyFromStorage(context, latestBuffer, sourceOffset, storageSize, 0,
+                                       &copyResult, feedback));
     // If the D3D buffer has been recreated, we should update our serial.
     if (copyResult == CopyResult::RECREATED)
     {
@@ -1042,12 +1085,13 @@ angle::Result Buffer11::updateBufferStorage(const gl::Context *context,
 }
 
 angle::Result Buffer11::getLatestBufferStorage(const gl::Context *context,
-                                               Buffer11::BufferStorage **storageOut) const
+                                               Buffer11::BufferStorage **storageOut,
+                                               BufferFeedback *feedback) const
 {
     // resize buffer
     if (mLatestBufferStorage && mLatestBufferStorage->getSize() < mSize)
     {
-        ANGLE_TRY(mLatestBufferStorage->resize(context, mSize, true));
+        ANGLE_TRY(mLatestBufferStorage->resize(context, mSize, true, feedback));
     }
 
     *storageOut = mLatestBufferStorage;
@@ -1057,7 +1101,8 @@ angle::Result Buffer11::getLatestBufferStorage(const gl::Context *context,
 template <typename StorageOutT>
 angle::Result Buffer11::getStagingStorage(const gl::Context *context, StorageOutT **storageOut)
 {
-    return getBufferStorage(context, BUFFER_USAGE_STAGING, storageOut);
+    BufferFeedback feedback;
+    return getBufferStorage(context, BUFFER_USAGE_STAGING, storageOut, &feedback);
 }
 
 size_t Buffer11::getSize() const
@@ -1072,16 +1117,16 @@ bool Buffer11::supportsDirectBinding() const
     return (mUsage == D3DBufferUsage::STATIC);
 }
 
-void Buffer11::initializeStaticData(const gl::Context *context)
+void Buffer11::initializeStaticData(const gl::Context *context, BufferFeedback *feedback)
 {
-    BufferD3D::initializeStaticData(context);
-    onStateChange(angle::SubjectMessage::SubjectChanged);
+    BufferD3D::initializeStaticData(context, feedback);
+    feedback->bufferStateChanged = true;
 }
 
-void Buffer11::invalidateStaticData(const gl::Context *context)
+void Buffer11::invalidateStaticData(const gl::Context *context, BufferFeedback *feedback)
 {
-    BufferD3D::invalidateStaticData(context);
-    onStateChange(angle::SubjectMessage::SubjectChanged);
+    BufferD3D::invalidateStaticData(context, feedback);
+    feedback->bufferStateChanged = true;
 }
 
 void Buffer11::onCopyStorage(BufferStorage *dest, BufferStorage *source)
@@ -1098,12 +1143,17 @@ void Buffer11::onCopyStorage(BufferStorage *dest, BufferStorage *source)
 
 void Buffer11::onStorageUpdate(BufferStorage *updatedStorage)
 {
+    // StructuredBufferStorage instances live exclusively in mStructuredBufferRangeStoragesCache as
+    // downstream range caches (which may only cover a sub-range of the buffer and can be evicted by
+    // LRU). They cannot be read back or copied from (copyFromStorage only supports
+    // SystemMemoryStorage and NativeStorage sources), so they must never become
+    // mLatestBufferStorage.
+    ASSERT(updatedStorage->getUsage() != BUFFER_USAGE_STRUCTURED);
     updatedStorage->setDataRevision(updatedStorage->getDataRevision() + 1);
     mLatestBufferStorage = updatedStorage;
 }
 
 // Buffer11::BufferStorage implementation
-
 Buffer11::BufferStorage::BufferStorage(Renderer11 *renderer, BufferUsage usage)
     : mRenderer(renderer), mRevision(0), mUsage(usage), mBufferSize(0)
 {}
@@ -1117,12 +1167,37 @@ angle::Result Buffer11::BufferStorage::setData(const gl::Context *context,
 
     // Uniform storage can have a different internal size than the buffer size. Ensure we don't
     // overflow.
-    size_t mapSize = std::min(size, mBufferSize - offset);
+    const size_t copySize = std::min(size, mBufferSize - offset);
+
+    // Uniform and structured buffers are D3D11_USAGE_DYNAMIC and mapped with
+    // D3D11_MAP_WRITE_DISCARD, which discards the entire buffer and returns fresh uninitialized
+    // memory. Therefore, when copySize < mBufferSize (e.g., due to constant buffer alignment
+    // padding or a range binding extending past the source buffer), we must map up to the
+    // end of the buffer and zero-fill the remaining tail bytes. Non-discard storages
+    // (SYSTEM_MEMORY, STAGING, PIXEL_PACK) preserve untouched bytes and only map copySize bytes.
+    const bool zeroTail  = (mUsage == BUFFER_USAGE_UNIFORM || mUsage == BUFFER_USAGE_STRUCTURED);
+    const size_t mapSize = zeroTail ? (mBufferSize - offset) : copySize;
+    if (mapSize == 0)
+    {
+        return angle::Result::Continue;
+    }
 
     uint8_t *writePointer = nullptr;
     ANGLE_TRY(map(context, offset, mapSize, GL_MAP_WRITE_BIT, &writePointer));
 
-    memcpy(writePointer, data, mapSize);
+    if (copySize > 0)
+    {
+        memcpy(writePointer, data, copySize);
+    }
+
+    if (zeroTail)
+    {
+        ASSERT(offset == 0);
+        if (copySize < mapSize)
+        {
+            memset(writePointer + copySize, 0, mapSize - copySize);
+        }
+    }
 
     unmap();
 
@@ -1131,10 +1206,8 @@ angle::Result Buffer11::BufferStorage::setData(const gl::Context *context,
 
 // Buffer11::NativeStorage implementation
 
-Buffer11::NativeStorage::NativeStorage(Renderer11 *renderer,
-                                       BufferUsage usage,
-                                       const angle::Subject *onStorageChanged)
-    : BufferStorage(renderer, usage), mBuffer(), mOnStorageChanged(onStorageChanged)
+Buffer11::NativeStorage::NativeStorage(Renderer11 *renderer, BufferUsage usage)
+    : BufferStorage(renderer, usage), mBuffer()
 {}
 
 Buffer11::NativeStorage::~NativeStorage()
@@ -1161,7 +1234,8 @@ angle::Result Buffer11::NativeStorage::copyFromStorage(const gl::Context *contex
                                                        size_t sourceOffset,
                                                        size_t size,
                                                        size_t destOffset,
-                                                       CopyResult *resultOut)
+                                                       CopyResult *resultOut,
+                                                       BufferFeedback *feedback)
 {
     size_t requiredSize = destOffset + size;
 
@@ -1169,7 +1243,7 @@ angle::Result Buffer11::NativeStorage::copyFromStorage(const gl::Context *contex
     bool preserveData = (destOffset > 0);
     if (!mBuffer.valid() || mBufferSize < requiredSize)
     {
-        ANGLE_TRY(resize(context, requiredSize, preserveData));
+        ANGLE_TRY(resize(context, requiredSize, preserveData, feedback));
         *resultOut = CopyResult::RECREATED;
     }
     else
@@ -1177,24 +1251,43 @@ angle::Result Buffer11::NativeStorage::copyFromStorage(const gl::Context *contex
         *resultOut = CopyResult::NOT_RECREATED;
     }
 
-    size_t clampedSize = size;
-    if (mUsage == BUFFER_USAGE_UNIFORM)
-    {
-        clampedSize = std::min(clampedSize, mBufferSize - destOffset);
-    }
+    // Clamp the copy size to both the available source bytes and destination capacity:
+    // - sourceOffset + size can exceed source->getSize() when a shader uniform/structured block or
+    //   glBindBufferRange window is larger than the source storage.
+    // - destOffset + size can exceed mBufferSize when BUFFER_USAGE_UNIFORM is capped at
+    //   maxUniformBlockSize in FillBufferDesc.
+    size_t sourceAvailable =
+        (sourceOffset < source->getSize()) ? (source->getSize() - sourceOffset) : 0;
+    size_t destAvailable = (destOffset < mBufferSize) ? (mBufferSize - destOffset) : 0;
+    size_t clampedSize   = std::min({size, sourceAvailable, destAvailable});
 
     if (clampedSize == 0)
     {
+        // If no source bytes are available (e.g., sourceOffset >= source->getSize()), uniform and
+        // structured buffers must still be zero-filled via setData so the shader does not read
+        // uninitialized D3D11 memory.
+        if (mUsage == BUFFER_USAGE_UNIFORM || mUsage == BUFFER_USAGE_STRUCTURED)
+        {
+            ANGLE_TRY(setData(context, nullptr, destOffset, 0));
+        }
         return angle::Result::Continue;
     }
 
+    // Route uniform and structured buffers with clampedSize < mBufferSize through CPU map + setData
+    // instead of GPU CopySubresourceRegion. CopySubresourceRegion can only copy clampedSize bytes
+    // from the source buffer (since srcBox must fit within source), which would leave the remaining
+    // [clampedSize, mBufferSize) tail bytes uninitialized in a newly allocated or previously
+    // discarded buffer. setData maps with D3D11_MAP_WRITE_DISCARD and zero-fills the tail.
     if (source->getUsage() == BUFFER_USAGE_PIXEL_PACK ||
-        source->getUsage() == BUFFER_USAGE_SYSTEM_MEMORY)
+        source->getUsage() == BUFFER_USAGE_SYSTEM_MEMORY ||
+        ((mUsage == BUFFER_USAGE_UNIFORM || mUsage == BUFFER_USAGE_STRUCTURED) &&
+         clampedSize < mBufferSize))
     {
         ASSERT(source->isCPUAccessible(GL_MAP_READ_BIT) && isCPUAccessible(GL_MAP_WRITE_BIT));
 
-        // Uniform buffers must be mapped with write/discard.
-        ASSERT(!(preserveData && mUsage == BUFFER_USAGE_UNIFORM));
+        // Uniform and structured buffers must be mapped with write/discard.
+        ASSERT(!(preserveData &&
+                 (mUsage == BUFFER_USAGE_UNIFORM || mUsage == BUFFER_USAGE_STRUCTURED)));
 
         uint8_t *sourcePointer = nullptr;
         ANGLE_TRY(source->map(context, sourceOffset, clampedSize, GL_MAP_READ_BIT, &sourcePointer));
@@ -1226,7 +1319,8 @@ angle::Result Buffer11::NativeStorage::copyFromStorage(const gl::Context *contex
 
 angle::Result Buffer11::NativeStorage::resize(const gl::Context *context,
                                               size_t size,
-                                              bool preserveData)
+                                              bool preserveData,
+                                              BufferFeedback *feedback)
 {
     if (size == 0)
     {
@@ -1272,11 +1366,7 @@ angle::Result Buffer11::NativeStorage::resize(const gl::Context *context,
     // Free the UAVs.
     clearUAVs();
 
-    // Notify that the storage has changed.
-    if (mOnStorageChanged)
-    {
-        mOnStorageChanged->onStateChange(angle::SubjectMessage::SubjectChanged);
-    }
+    feedback->bufferStateChanged = true;
 
     return angle::Result::Continue;
 }
@@ -1459,10 +1549,8 @@ void Buffer11::NativeStorage::clearUAVs()
     mBufferRawUAVs.clear();
 }
 
-Buffer11::StructuredBufferStorage::StructuredBufferStorage(Renderer11 *renderer,
-                                                           BufferUsage usage,
-                                                           const angle::Subject *onStorageChanged)
-    : NativeStorage(renderer, usage, onStorageChanged), mStructuredBufferResourceView()
+Buffer11::StructuredBufferStorage::StructuredBufferStorage(Renderer11 *renderer, BufferUsage usage)
+    : NativeStorage(renderer, usage), mStructuredBufferResourceView()
 {}
 
 Buffer11::StructuredBufferStorage::~StructuredBufferStorage()
@@ -1473,7 +1561,8 @@ Buffer11::StructuredBufferStorage::~StructuredBufferStorage()
 angle::Result Buffer11::StructuredBufferStorage::resizeStructuredBuffer(
     const gl::Context *context,
     unsigned int size,
-    unsigned int structureByteStride)
+    unsigned int structureByteStride,
+    BufferFeedback *feedback)
 {
     if (size == 0)
     {
@@ -1502,11 +1591,7 @@ angle::Result Buffer11::StructuredBufferStorage::resizeStructuredBuffer(
 
     mStructuredBufferResourceView.reset();
 
-    // Notify that the storage has changed.
-    if (mOnStorageChanged)
-    {
-        mOnStorageChanged->onStateChange(angle::SubjectMessage::SubjectChanged);
-    }
+    feedback->bufferStateChanged = true;
 
     return angle::Result::Continue;
 }
@@ -1538,169 +1623,6 @@ angle::Result Buffer11::StructuredBufferStorage::getStructuredBufferRangeSRV(
     return angle::Result::Continue;
 }
 
-// Buffer11::EmulatedIndexStorage implementation
-Buffer11::EmulatedIndexedStorage::EmulatedIndexedStorage(Renderer11 *renderer)
-    : BufferStorage(renderer, BUFFER_USAGE_EMULATED_INDEXED_VERTEX), mBuffer()
-{}
-
-Buffer11::EmulatedIndexedStorage::~EmulatedIndexedStorage() {}
-
-angle::Result Buffer11::EmulatedIndexedStorage::getBuffer(const gl::Context *context,
-                                                          SourceIndexData *indexInfo,
-                                                          const TranslatedAttribute &attribute,
-                                                          GLint startVertex,
-                                                          const d3d11::Buffer **bufferOut)
-{
-    Context11 *context11 = GetImplAs<Context11>(context);
-
-    // If a change in the indices applied from the last draw call is detected, then the emulated
-    // indexed buffer needs to be invalidated.  After invalidation, the change detected flag should
-    // be cleared to avoid unnecessary recreation of the buffer.
-    if (!mBuffer.valid() || indexInfo->srcIndicesChanged)
-    {
-        mBuffer.reset();
-
-        // Copy the source index data. This ensures that the lifetime of the indices pointer
-        // stays with this storage until the next time we invalidate.
-        size_t indicesDataSize = 0;
-        switch (indexInfo->srcIndexType)
-        {
-            case gl::DrawElementsType::UnsignedInt:
-                indicesDataSize = sizeof(GLuint) * indexInfo->srcCount;
-                break;
-            case gl::DrawElementsType::UnsignedShort:
-                indicesDataSize = sizeof(GLushort) * indexInfo->srcCount;
-                break;
-            case gl::DrawElementsType::UnsignedByte:
-                indicesDataSize = sizeof(GLubyte) * indexInfo->srcCount;
-                break;
-            default:
-                indicesDataSize = sizeof(GLushort) * indexInfo->srcCount;
-                break;
-        }
-
-        ANGLE_CHECK_GL_ALLOC(context11, mIndicesMemoryBuffer.resize(indicesDataSize));
-
-        memcpy(mIndicesMemoryBuffer.data(), indexInfo->srcIndices, indicesDataSize);
-
-        indexInfo->srcIndicesChanged = false;
-    }
-
-    if (!mBuffer.valid())
-    {
-        unsigned int offset = 0;
-        ANGLE_TRY(attribute.computeOffset(context, startVertex, &offset));
-
-        // Expand the memory storage upon request and cache the results.
-        unsigned int expandedDataSize =
-            static_cast<unsigned int>((indexInfo->srcCount * attribute.stride) + offset);
-        angle::MemoryBuffer expandedData;
-        ANGLE_CHECK_GL_ALLOC(context11, expandedData.resize(expandedDataSize));
-
-        // Clear the contents of the allocated buffer
-        ZeroMemory(expandedData.data(), expandedDataSize);
-
-        uint8_t *curr      = expandedData.data();
-        const uint8_t *ptr = static_cast<const uint8_t *>(indexInfo->srcIndices);
-
-        // Ensure that we start in the correct place for the emulated data copy operation to
-        // maintain offset behaviors.
-        curr += offset;
-
-        ReadIndexValueFunction readIndexValue = ReadIndexValueFromIndices<GLushort>;
-
-        switch (indexInfo->srcIndexType)
-        {
-            case gl::DrawElementsType::UnsignedInt:
-                readIndexValue = ReadIndexValueFromIndices<GLuint>;
-                break;
-            case gl::DrawElementsType::UnsignedShort:
-                readIndexValue = ReadIndexValueFromIndices<GLushort>;
-                break;
-            case gl::DrawElementsType::UnsignedByte:
-                readIndexValue = ReadIndexValueFromIndices<GLubyte>;
-                break;
-            default:
-                UNREACHABLE();
-                return angle::Result::Stop;
-        }
-
-        // Iterate over the cached index data and copy entries indicated into the emulated buffer.
-        for (GLuint i = 0; i < indexInfo->srcCount; i++)
-        {
-            GLuint idx = readIndexValue(ptr, i);
-            memcpy(curr, mMemoryBuffer.data() + (attribute.stride * idx), attribute.stride);
-            curr += attribute.stride;
-        }
-
-        // Finally, initialize the emulated indexed native storage object with the newly copied data
-        // and free the temporary buffers used.
-        D3D11_BUFFER_DESC bufferDesc;
-        bufferDesc.ByteWidth           = expandedDataSize;
-        bufferDesc.MiscFlags           = 0;
-        bufferDesc.StructureByteStride = 0;
-        bufferDesc.Usage               = D3D11_USAGE_DEFAULT;
-        bufferDesc.BindFlags           = D3D11_BIND_VERTEX_BUFFER;
-        bufferDesc.CPUAccessFlags      = 0;
-
-        D3D11_SUBRESOURCE_DATA subResourceData = {expandedData.data(), 0, 0};
-
-        ANGLE_TRY(mRenderer->allocateResource(GetImplAs<Context11>(context), bufferDesc,
-                                              &subResourceData, &mBuffer));
-        mBuffer.setInternalName("Buffer11::EmulatedIndexedStorage");
-    }
-
-    *bufferOut = &mBuffer;
-    return angle::Result::Continue;
-}
-
-angle::Result Buffer11::EmulatedIndexedStorage::copyFromStorage(const gl::Context *context,
-                                                                BufferStorage *source,
-                                                                size_t sourceOffset,
-                                                                size_t size,
-                                                                size_t destOffset,
-                                                                CopyResult *resultOut)
-{
-    ASSERT(source->isCPUAccessible(GL_MAP_READ_BIT));
-    uint8_t *sourceData = nullptr;
-    ANGLE_TRY(source->map(context, sourceOffset, size, GL_MAP_READ_BIT, &sourceData));
-    ASSERT(destOffset + size <= mMemoryBuffer.size());
-    memcpy(mMemoryBuffer.data() + destOffset, sourceData, size);
-    source->unmap();
-    *resultOut = CopyResult::RECREATED;
-    return angle::Result::Continue;
-}
-
-angle::Result Buffer11::EmulatedIndexedStorage::resize(const gl::Context *context,
-                                                       size_t size,
-                                                       bool preserveData)
-{
-    if (mMemoryBuffer.size() < size)
-    {
-        Context11 *context11 = GetImplAs<Context11>(context);
-        ANGLE_CHECK_GL_ALLOC(context11, mMemoryBuffer.resize(size));
-        mBufferSize = size;
-    }
-
-    return angle::Result::Continue;
-}
-
-angle::Result Buffer11::EmulatedIndexedStorage::map(const gl::Context *context,
-                                                    size_t offset,
-                                                    size_t length,
-                                                    GLbitfield access,
-                                                    uint8_t **mapPointerOut)
-{
-    ASSERT(!mMemoryBuffer.empty() && offset + length <= mMemoryBuffer.size());
-    *mapPointerOut = mMemoryBuffer.data() + offset;
-    return angle::Result::Continue;
-}
-
-void Buffer11::EmulatedIndexedStorage::unmap()
-{
-    // No-op
-}
-
 // Buffer11::PackStorage implementation
 
 Buffer11::PackStorage::PackStorage(Renderer11 *renderer)
@@ -1714,7 +1636,8 @@ angle::Result Buffer11::PackStorage::copyFromStorage(const gl::Context *context,
                                                      size_t sourceOffset,
                                                      size_t size,
                                                      size_t destOffset,
-                                                     CopyResult *resultOut)
+                                                     CopyResult *resultOut,
+                                                     BufferFeedback *feedback)
 {
     ANGLE_TRY(flushQueuedPackCommand(context));
 
@@ -1731,7 +1654,8 @@ angle::Result Buffer11::PackStorage::copyFromStorage(const gl::Context *context,
 
 angle::Result Buffer11::PackStorage::resize(const gl::Context *context,
                                             size_t size,
-                                            bool preserveData)
+                                            bool preserveData,
+                                            BufferFeedback *feedback)
 {
     if (size != mBufferSize)
     {
@@ -1842,7 +1766,8 @@ angle::Result Buffer11::SystemMemoryStorage::copyFromStorage(const gl::Context *
                                                              size_t sourceOffset,
                                                              size_t size,
                                                              size_t destOffset,
-                                                             CopyResult *resultOut)
+                                                             CopyResult *resultOut,
+                                                             BufferFeedback *feedback)
 {
     ASSERT(source->isCPUAccessible(GL_MAP_READ_BIT));
     uint8_t *sourceData = nullptr;
@@ -1856,7 +1781,8 @@ angle::Result Buffer11::SystemMemoryStorage::copyFromStorage(const gl::Context *
 
 angle::Result Buffer11::SystemMemoryStorage::resize(const gl::Context *context,
                                                     size_t size,
-                                                    bool preserveData)
+                                                    bool preserveData,
+                                                    BufferFeedback *feedback)
 {
     if (mSystemCopy.size() < size)
     {

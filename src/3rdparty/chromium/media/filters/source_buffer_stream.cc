@@ -2,6 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#ifdef UNSAFE_BUFFERS_BUILD
+// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
+#pragma allow_unsafe_buffers
+#endif
+
 #include "media/filters/source_buffer_stream.h"
 
 #include <algorithm>
@@ -11,7 +16,6 @@
 #include <string>
 
 #include "base/functional/bind.h"
-#include "base/logging.h"
 #include "base/trace_event/trace_event.h"
 #include "media/base/demuxer_memory_limit.h"
 #include "media/base/media_switches.h"
@@ -80,12 +84,12 @@ std::string StatusToString(const SourceBufferStreamStatus& status) {
     case SourceBufferStreamStatus::kEndOfStream:
       return "kEndOfStream";
   }
-  NOTREACHED_NORETURN();
+  NOTREACHED();
 }
 
 // Helper method for logging, converts a range into a readable string.
 std::string RangeToString(const SourceBufferRange& range) {
-  if (range.size_in_bytes() == 0) {
+  if (range.GetMemoryUsage() == 0) {
     return "[]";
   }
   std::stringstream ss;
@@ -166,9 +170,8 @@ SourceBufferStream::SourceBufferStream(const VideoDecoderConfig& video_config,
       highest_output_buffer_timestamp_(kNoTimestamp),
       max_interbuffer_distance_(
           base::Milliseconds(kMinimumInterbufferDistanceInMs)),
-      memory_limit_(
-          GetDemuxerStreamVideoMemoryLimit(Demuxer::DemuxerTypes::kChunkDemuxer,
-                                           &video_config)) {
+      memory_limit_(GetDemuxerStreamVideoMemoryLimit(DemuxerType::kChunkDemuxer,
+                                                     &video_config)) {
   DCHECK(video_config.IsValidConfig());
   video_configs_.push_back(video_config);
   DVLOG(2) << __func__ << ": video_buffer_size= " << memory_limit_;
@@ -297,6 +300,8 @@ void SourceBufferStream::Append(const BufferQueue& buffers) {
     last_appended_buffer_is_keyframe_ = buffers.back()->is_key_frame();
     last_appended_buffer_decode_timestamp_ =
         buffers.back()->GetDecodeTimestamp();
+    last_appended_gop_keyframe_timestamp_ =
+        (*range_for_next_append_)->GetLastGOPKeyframeTimestamp();
     highest_timestamp_in_append_sequence_ =
         (*range_for_next_append_)->GetEndTimestamp();
     highest_buffered_end_time_in_append_sequence_ =
@@ -359,6 +364,8 @@ void SourceBufferStream::Append(const BufferQueue& buffers) {
         buffers_for_new_range->back()->is_key_frame();
     last_appended_buffer_decode_timestamp_ =
         buffers_for_new_range->back()->GetDecodeTimestamp();
+    last_appended_gop_keyframe_timestamp_ =
+        (*range_for_next_append_)->GetLastGOPKeyframeTimestamp();
     highest_timestamp_in_append_sequence_ =
         (*range_for_next_append_)->GetEndTimestamp();
     highest_buffered_end_time_in_append_sequence_ =
@@ -579,7 +586,7 @@ void SourceBufferStream::RemoveInternal(base::TimeDelta start,
     }
 
     if (range == selected_range_ && !range->HasNextBufferPosition())
-      SetSelectedRange(NULL);
+      SetSelectedRange(nullptr);
 
     // If the current range now is completely covered by the removal
     // range then delete it and move on.
@@ -615,7 +622,7 @@ void SourceBufferStream::RemoveInternal(base::TimeDelta start,
 }
 
 void SourceBufferStream::ResetSeekState() {
-  SetSelectedRange(NULL);
+  SetSelectedRange(nullptr);
   track_buffer_.clear();
   config_change_pending_ = false;
   highest_output_buffer_timestamp_ = kNoTimestamp;
@@ -629,6 +636,7 @@ void SourceBufferStream::ResetLastAppendedState() {
   last_appended_buffer_duration_ = kNoTimestamp;
   last_appended_buffer_is_keyframe_ = false;
   last_appended_buffer_decode_timestamp_ = kNoDecodeTimestamp;
+  last_appended_gop_keyframe_timestamp_ = kNoTimestamp;
   highest_timestamp_in_append_sequence_ = kNoTimestamp;
   highest_buffered_end_time_in_append_sequence_ = kNoTimestamp;
 }
@@ -758,7 +766,7 @@ bool SourceBufferStream::GarbageCollectIfNeeded(base::TimeDelta media_time,
   if (!base::FeatureList::IsEnabled(kMemoryPressureBasedSourceBufferGC))
     DCHECK(!end_of_stream_);
   // Compute size of |ranges_|.
-  size_t ranges_size = GetBufferedSize();
+  size_t ranges_size = GetMemoryUsage();
 
   // Sanity and overflow checks
   if ((newDataSize > memory_limit_) ||
@@ -1000,7 +1008,7 @@ size_t SourceBufferStream::FreeBuffers(size_t total_bytes_to_free,
   std::unique_ptr<SourceBufferRange> new_range_for_append;
 
   while (!ranges_.empty() && bytes_freed < total_bytes_to_free) {
-    SourceBufferRange* current_range = NULL;
+    SourceBufferRange* current_range = nullptr;
     BufferQueue buffers;
     size_t bytes_deleted = 0;
 
@@ -1040,8 +1048,10 @@ size_t SourceBufferStream::FreeBuffers(size_t total_bytes_to_free,
 
     // Check to see if we've just deleted the GOP that was last appended.
     base::TimeDelta end_timestamp = buffers.back()->timestamp();
-    if (end_timestamp == last_appended_buffer_timestamp_) {
+    if (end_timestamp == last_appended_buffer_timestamp_ &&
+        buffers.front()->timestamp() == last_appended_gop_keyframe_timestamp_) {
       DCHECK(last_appended_buffer_timestamp_ != kNoTimestamp);
+      DCHECK(last_appended_gop_keyframe_timestamp_ != kNoTimestamp);
       DCHECK(!new_range_for_append);
 
       // Create a new range containing these buffers.
@@ -1055,13 +1065,12 @@ size_t SourceBufferStream::FreeBuffers(size_t total_bytes_to_free,
       bytes_freed += bytes_deleted;
     }
 
-    if (current_range->size_in_bytes() == 0) {
-      DCHECK_NE(current_range, selected_range_);
-      DCHECK(range_for_next_append_ == ranges_.end() ||
-             range_for_next_append_->get() != current_range);
-
-      // Delete |current_range| by popping it out of |ranges_|.
-      reverse_direction ? ranges_.pop_back() : ranges_.pop_front();
+    if (current_range->GetMemoryUsage() == 0) {
+      CHECK_NE(current_range, selected_range_);
+      auto range_to_delete =
+          reverse_direction ? std::prev(ranges_.end()) : ranges_.begin();
+      current_range = nullptr;
+      DeleteAndRemoveRange(&range_to_delete);
     }
 
     if (reverse_direction && new_range_for_append) {
@@ -1195,8 +1204,9 @@ void SourceBufferStream::TrimSpliceOverlap(const BufferQueue& new_buffers) {
   }
 
   // Trim overlap from the existing buffer.
+  auto existing_discard = overlapped_buffer->discard_padding();
   DecoderBuffer::DiscardPadding discard_padding =
-      overlapped_buffer->discard_padding();
+      existing_discard.value_or(DecoderBuffer::DiscardPadding());
   discard_padding.second += overlap_duration;
   overlapped_buffer->set_discard_padding(discard_padding);
   overlapped_buffer->set_duration(overlapped_buffer->duration() -
@@ -1349,6 +1359,9 @@ void SourceBufferStream::GetTimestampInterval(const BufferQueue& buffers,
 
 bool SourceBufferStream::IsNextGopAdjacentToEndOfCurrentAppendSequence(
     base::TimeDelta next_gop_timestamp) const {
+  if (highest_timestamp_in_append_sequence_ == kNoTimestamp) {
+    return false;
+  }
   base::TimeDelta upper_bound = highest_timestamp_in_append_sequence_ +
                                 ComputeFudgeRoom(GetMaxInterbufferDistance());
   DVLOG(4) << __func__ << " " << GetStreamTypeName()
@@ -1503,7 +1516,7 @@ void SourceBufferStream::OnSetDuration(base::TimeDelta duration) {
 
     if (!deleted_buffers.empty()) {
       // Truncation removed current position. Clear selected range.
-      SetSelectedRange(NULL);
+      SetSelectedRange(nullptr);
     }
   }
 }
@@ -1715,11 +1728,11 @@ base::TimeDelta SourceBufferStream::GetBufferedDuration() const {
   return ranges_.back()->GetBufferedEndTimestamp();
 }
 
-size_t SourceBufferStream::GetBufferedSize() const {
-  size_t ranges_size = 0;
+size_t SourceBufferStream::GetMemoryUsage() const {
+  size_t memory_usage = 0;
   for (const auto& range_ptr : ranges_)
-    ranges_size += range_ptr->size_in_bytes();
-  return ranges_size;
+    memory_usage += range_ptr->GetMemoryUsage();
+  return memory_usage;
 }
 
 void SourceBufferStream::MarkEndOfStream() {
@@ -1804,6 +1817,21 @@ bool SourceBufferStream::UpdateAudioConfig(const AudioDecoderConfig& config,
   DVLOG(2) << "New audio config - index: " << append_config_index_;
   audio_configs_.resize(audio_configs_.size() + 1);
   audio_configs_[append_config_index_] = config;
+
+  if (memory_limit_overridden_) {
+    DVLOG(2)
+        << __func__
+        << ": Skipping updating memory limit as memory limit was overridden.";
+  } else {
+    // Dynamically increase |memory_limit_| on audio config changes.
+    size_t new_memory_limit = GetDemuxerStreamAudioMemoryLimit(&config);
+    if (new_memory_limit > memory_limit_) {
+      DVLOG(2) << __func__ << ": Increase memory limit from " << memory_limit_
+               << " to " << new_memory_limit << ".";
+      memory_limit_ = new_memory_limit;
+    }
+  }
+
   return true;
 }
 
@@ -1838,6 +1866,22 @@ bool SourceBufferStream::UpdateVideoConfig(const VideoDecoderConfig& config,
   DVLOG(2) << "New video config - index: " << append_config_index_;
   video_configs_.resize(video_configs_.size() + 1);
   video_configs_[append_config_index_] = config;
+
+  if (memory_limit_overridden_) {
+    DVLOG(2)
+        << __func__
+        << ": Skipping updating memory limit as memory limit was overridden.";
+  } else {
+    // Dynamically increase |memory_limit_| on video config changes.
+    size_t new_memory_limit =
+        GetDemuxerStreamVideoMemoryLimit(DemuxerType::kChunkDemuxer, &config);
+    if (new_memory_limit > memory_limit_) {
+      DVLOG(2) << __func__ << ": Increase memory limit from " << memory_limit_
+               << " to " << new_memory_limit << ".";
+      memory_limit_ = new_memory_limit;
+    }
+  }
+
   return true;
 }
 
@@ -1892,9 +1936,15 @@ void SourceBufferStream::SetSelectedRangeIfNeeded(
     return;
   }
 
+  auto* range = FindExistingRangeFor(seek_timestamp)->get();
+  if (!range->CanSeekTo(seek_timestamp)) {
+    DVLOG(2) << __func__ << " " << GetStreamTypeName()
+             << " couldn't find range seekable to timestamp";
+    return;
+  }
+
   DCHECK(track_buffer_.empty());
-  SeekAndSetSelectedRange(FindExistingRangeFor(seek_timestamp)->get(),
-                          seek_timestamp);
+  SeekAndSetSelectedRange(range, seek_timestamp);
 }
 
 base::TimeDelta SourceBufferStream::FindNewSelectedRangeSeekTimestamp(
@@ -1956,7 +2006,7 @@ std::string SourceBufferStream::GetStreamTypeName() const {
     case SourceBufferStreamType::kVideo:
       return "VIDEO";
   }
-  NOTREACHED_NORETURN();
+  NOTREACHED();
 }
 
 SourceBufferStreamType SourceBufferStream::GetType() const {
@@ -1972,7 +2022,7 @@ void SourceBufferStream::DeleteAndRemoveRange(RangeList::iterator* itr) {
   DCHECK(*itr != ranges_.end());
   if ((*itr)->get() == selected_range_) {
     DVLOG(1) << __func__ << " deleting selected range.";
-    SetSelectedRange(NULL);
+    SetSelectedRange(nullptr);
   }
 
   if (*itr == range_for_next_append_) {

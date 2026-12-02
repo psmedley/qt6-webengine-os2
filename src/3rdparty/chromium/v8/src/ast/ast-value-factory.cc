@@ -29,10 +29,12 @@
 
 #include "src/base/hashmap-entry.h"
 #include "src/base/logging.h"
+#include "src/base/small-vector.h"
 #include "src/common/globals.h"
 #include "src/heap/factory-inl.h"
 #include "src/heap/local-factory-inl.h"
-#include "src/objects/string.h"
+#include "src/objects/string-inl.h"
+#include "src/roots/roots.h"
 #include "src/strings/string-hasher.h"
 #include "src/utils/utils-inl.h"
 
@@ -60,7 +62,7 @@ class OneByteStringStream {
 template <typename IsolateT>
 void AstRawString::Internalize(IsolateT* isolate) {
   DCHECK(!has_string_);
-  if (literal_bytes_.length() == 0) {
+  if (literal_bytes_.empty()) {
     set_string(isolate->factory()->empty_string());
   } else if (is_one_byte()) {
     OneByteStringKey key(raw_hash_field_, literal_bytes_);
@@ -81,6 +83,7 @@ bool AstRawString::AsArrayIndex(uint32_t* index) const {
   // The StringHasher will set up the hash. Bail out early if we know it
   // can't be convertible to an array index.
   if (!IsIntegerIndex()) return false;
+  DCHECK(is_one_byte());
   if (length() <= Name::kMaxCachedArrayIndexLength) {
     *index = Name::ArrayIndexValueBits::decode(raw_hash_field_);
     return true;
@@ -99,7 +102,7 @@ bool AstRawString::IsIntegerIndex() const {
 bool AstRawString::IsOneByteEqualTo(const char* data) const {
   if (!is_one_byte()) return false;
 
-  size_t length = static_cast<size_t>(literal_bytes_.length());
+  size_t length = literal_bytes_.size();
   if (length != strlen(data)) return false;
 
   return 0 == strncmp(reinterpret_cast<const char*>(literal_bytes_.begin()),
@@ -291,24 +294,29 @@ std::forward_list<const AstRawString*> AstConsString::ToRawStrings() const {
   return result;
 }
 
-AstStringConstants::AstStringConstants(Isolate* isolate, uint64_t hash_seed)
+AstStringConstants::AstStringConstants(Isolate* isolate,
+                                       const HashSeed hash_seed)
     : zone_(isolate->allocator(), ZONE_NAME),
       string_table_(),
       hash_seed_(hash_seed) {
   DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
-#define F(name, str)                                                         \
-  {                                                                          \
-    const char* data = str;                                                  \
-    base::Vector<const uint8_t> literal(                                     \
-        reinterpret_cast<const uint8_t*>(data),                              \
-        static_cast<int>(strlen(data)));                                     \
-    uint32_t raw_hash_field = StringHasher::HashSequentialString<uint8_t>(   \
-        literal.begin(), literal.length(), hash_seed_);                      \
-    name##_string_ = zone_.New<AstRawString>(true, literal, raw_hash_field); \
-    /* The Handle returned by the factory is located on the roots */         \
-    /* array, not on the temporary HandleScope, so this is safe.  */         \
-    name##_string_->set_string(isolate->factory()->name##_string());         \
-    string_table_.InsertNew(name##_string_, name##_string_->Hash());         \
+#define F(name, str)                                                  \
+  {                                                                   \
+    static const char data[] = str;                                   \
+    base::Vector<const uint8_t> literal(                              \
+        reinterpret_cast<const uint8_t*>(data),                       \
+        static_cast<int>(arraysize(data) - 1));                       \
+    IndirectHandle<String> handle = isolate->factory()->name();       \
+    uint32_t raw_hash_field = handle->raw_hash_field();               \
+    DCHECK_EQ(raw_hash_field,                                         \
+              StringHasher::HashSequentialString<uint8_t>(            \
+                  literal.begin(), literal.length(), hash_seed_));    \
+    DCHECK_EQ(literal.length(), handle->length());                    \
+    name##_ = zone_.New<AstRawString>(true, literal, raw_hash_field); \
+    /* The Handle returned by the factory is located on the roots */  \
+    /* array, not on the temporary HandleScope, so this is safe.  */  \
+    name##_->set_string(handle);                                      \
+    string_table_.InsertNew(name##_, name##_->Hash());                \
   }
   AST_STRING_CONSTANTS(F)
 #undef F
@@ -316,14 +324,11 @@ AstStringConstants::AstStringConstants(Isolate* isolate, uint64_t hash_seed)
 
 const AstRawString* AstValueFactory::GetOneByteStringInternal(
     base::Vector<const uint8_t> literal) {
-  if (literal.length() == 1 && literal[0] < kMaxOneCharStringValue) {
-    int key = literal[0];
-    if (V8_UNLIKELY(one_character_strings_[key] == nullptr)) {
-      uint32_t raw_hash_field = StringHasher::HashSequentialString<uint8_t>(
-          literal.begin(), literal.length(), hash_seed_);
-      one_character_strings_[key] = GetString(raw_hash_field, true, literal);
+  if (literal.length() == 1) {
+    uint8_t key = literal[0];
+    if (key < AstStringConstants::kMaxOneCharStringValue) {
+      return string_constants_->one_character_string(key);
     }
-    return one_character_strings_[key];
   }
   uint32_t raw_hash_field = StringHasher::HashSequentialString<uint8_t>(
       literal.begin(), literal.length(), hash_seed_);
@@ -332,6 +337,7 @@ const AstRawString* AstValueFactory::GetOneByteStringInternal(
 
 const AstRawString* AstValueFactory::GetTwoByteStringInternal(
     base::Vector<const uint16_t> literal) {
+  DCHECK(!String::IsOneByte(literal.begin(), literal.length()));
   uint32_t raw_hash_field = StringHasher::HashSequentialString<uint16_t>(
       literal.begin(), literal.length(), hash_seed_);
   return GetString(raw_hash_field, false,
@@ -341,16 +347,20 @@ const AstRawString* AstValueFactory::GetTwoByteStringInternal(
 const AstRawString* AstValueFactory::GetString(
     Tagged<String> literal,
     const SharedStringAccessGuardIfNeeded& access_guard) {
-  const AstRawString* result = nullptr;
   DisallowGarbageCollection no_gc;
   String::FlatContent content = literal->GetFlatContent(no_gc, access_guard);
   if (content.IsOneByte()) {
-    result = GetOneByteStringInternal(content.ToOneByteVector());
-  } else {
-    DCHECK(content.IsTwoByte());
-    result = GetTwoByteStringInternal(content.ToUC16Vector());
+    return GetOneByteStringInternal(content.ToOneByteVector());
   }
-  return result;
+  DCHECK(content.IsTwoByte());
+  base::Vector<const uint16_t> vector = content.ToUC16Vector();
+  if (String::IsOneByte(vector.begin(), vector.length())) {
+    base::SmallVector<uint8_t, 64> one_byte(vector.length());
+    CopyChars(one_byte.data(), vector.begin(), vector.length());
+    return GetOneByteStringInternal(
+        base::Vector<const uint8_t>(one_byte.data(), vector.length()));
+  }
+  return GetTwoByteStringInternal(vector);
 }
 
 AstConsString* AstValueFactory::NewConsString() {

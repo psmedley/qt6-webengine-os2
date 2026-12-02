@@ -42,9 +42,10 @@ mojom::NetworkRequestStatus ConvertInterruptReasonToMojoNetworkRequestStatus(
       return mojom::NetworkRequestStatus::USER_CANCELED;
     case DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED:
       return mojom::NetworkRequestStatus::NETWORK_FAILED;
+    case DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR:
+      return mojom::NetworkRequestStatus::NETWORK_FAILED;
     default:
       NOTREACHED();
-      return mojom::NetworkRequestStatus::NETWORK_FAILED;
   }
 }
 
@@ -63,7 +64,8 @@ DownloadResponseHandler::DownloadResponseHandler(
     DownloadSource download_source,
     bool require_safety_checks,
     std::vector<GURL> url_chain,
-    bool is_background_mode)
+    bool is_background_mode,
+    ::network::mojom::RequestMode fetch_request_mode)
     : delegate_(delegate),
       started_(false),
       save_info_(std::move(save_info)),
@@ -80,6 +82,7 @@ DownloadResponseHandler::DownloadResponseHandler(
       download_source_(download_source),
       has_strong_validators_(false),
       credentials_mode_(resource_request->credentials_mode),
+      fetch_request_mode_(fetch_request_mode),
       is_partial_request_(save_info_->offset > 0),
       completed_(false),
       require_safety_checks_(require_safety_checks),
@@ -103,7 +106,7 @@ void DownloadResponseHandler::OnReceiveEarlyHints(
 void DownloadResponseHandler::OnReceiveResponse(
     network::mojom::URLResponseHeadPtr head,
     mojo::ScopedDataPipeConsumerHandle body,
-    absl::optional<mojo_base::BigBuffer> cached_metadata) {
+    std::optional<mojo_base::BigBuffer> cached_metadata) {
   create_info_ = CreateDownloadCreateInfo(*head);
   cert_status_ = head->cert_status;
 
@@ -171,6 +174,7 @@ DownloadResponseHandler::CreateDownloadCreateInfo(
   create_info->download_source = download_source_;
   create_info->request_initiator = request_initiator_;
   create_info->credentials_mode = credentials_mode_;
+  create_info->fetch_request_mode = fetch_request_mode_;
   create_info->isolation_info = isolation_info_;
   create_info->require_safety_checks = require_safety_checks_;
 

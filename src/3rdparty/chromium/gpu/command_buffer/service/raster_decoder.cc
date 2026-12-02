@@ -2,25 +2,37 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#ifdef UNSAFE_BUFFERS_BUILD
+// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
+#pragma allow_unsafe_buffers
+#endif
+
 #include "gpu/command_buffer/service/raster_decoder.h"
 
 #include <stdint.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/atomic_sequence_num.h"
+#include "base/command_line.h"
 #include "base/containers/flat_map.h"
 #include "base/debug/crash_logging.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notimplemented.h"
 #include "base/numerics/checked_math.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
@@ -48,8 +60,8 @@
 #include "gpu/command_buffer/service/feature_info.h"
 #include "gpu/command_buffer/service/gl_utils.h"
 #include "gpu/command_buffer/service/gpu_tracer.h"
+#include "gpu/command_buffer/service/graphite_shared_context.h"
 #include "gpu/command_buffer/service/logger.h"
-#include "gpu/command_buffer/service/mailbox_manager.h"
 #include "gpu/command_buffer/service/query_manager.h"
 #include "gpu/command_buffer/service/raster_cmd_validation.h"
 #include "gpu/command_buffer/service/service_font_manager.h"
@@ -75,14 +87,15 @@
 #include "third_party/skia/include/core/SkTypeface.h"
 #include "third_party/skia/include/core/SkYUVAInfo.h"
 #include "third_party/skia/include/core/SkYUVAPixmaps.h"
-#include "third_party/skia/include/gpu/GrBackendSemaphore.h"
-#include "third_party/skia/include/gpu/GrBackendSurface.h"
-#include "third_party/skia/include/gpu/GrDirectContext.h"
-#include "third_party/skia/include/gpu/GrTypes.h"
-#include "third_party/skia/include/gpu/GrYUVABackendTextures.h"
+#include "third_party/skia/include/gpu/ganesh/GrBackendSemaphore.h"
+#include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
+#include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
+#include "third_party/skia/include/gpu/ganesh/GrTypes.h"
+#include "third_party/skia/include/gpu/ganesh/GrYUVABackendTextures.h"
 #include "third_party/skia/include/gpu/ganesh/SkSurfaceGanesh.h"
 #include "third_party/skia/include/gpu/graphite/Context.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
+#include "third_party/skia/include/utils/SkNoDrawCanvas.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/gfx/buffer_format_util.h"
 #include "ui/gfx/geometry/skia_conversions.h"
@@ -106,6 +119,10 @@
 #include "gpu/command_buffer/service/dawn_context_provider.h"
 #endif  // BUILDFLAG(USE_DAWN)
 
+#if BUILDFLAG(SKIA_USE_DAWN) && BUILDFLAG(IS_CHROMEOS)
+#include "gpu/command_buffer/service/drm_modifiers_filter_dawn.h"
+#endif  // BUILDFLAG(SKIA_USE_DAWN) && BUILDFLAG(IS_CHROMEOS)
+
 // Local versions of the SET_GL_ERROR macros
 #define LOCAL_SET_GL_ERROR(error, function_name, msg) \
   ERRORSTATE_SET_GL_ERROR(error_state_.get(), error, function_name, msg)
@@ -128,6 +145,17 @@ namespace raster {
 namespace {
 
 base::AtomicSequenceNumber g_raster_decoder_id;
+
+// Controls whether we may yield during rasterization.
+BASE_FEATURE(kGpuYieldRasterization,
+             "GpuYieldRasterization",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Controls how many ops are rastered before checking if we should yield.
+const base::FeatureParam<int> kGpuYieldRasterizationOpCount(
+    &kGpuYieldRasterization,
+    "gpu_yield_rasterization_op_count",
+    500);
 
 // This class prevents any GL errors that occur when it is in scope from
 // being reported to the client.
@@ -182,12 +210,14 @@ class SharedImageProviderImpl final : public cc::SharedImageProvider {
       scoped_refptr<SharedContextState> shared_context_state,
       SkSurface* output_surface,
       std::vector<GrBackendSemaphore>* end_semaphores,
-      gles2::ErrorState* error_state)
+      gles2::ErrorState* error_state,
+      const gpu::Mailbox& active_write_mailbox)
       : shared_image_factory_(shared_image_factory),
         shared_context_state_(std::move(shared_context_state)),
         output_surface_(output_surface),
         end_semaphores_(end_semaphores),
-        error_state_(error_state) {
+        error_state_(error_state),
+        active_write_mailbox_(active_write_mailbox) {
     DCHECK(shared_image_factory_);
     DCHECK(shared_context_state_);
     DCHECK(output_surface_);
@@ -201,6 +231,16 @@ class SharedImageProviderImpl final : public cc::SharedImageProvider {
 
   sk_sp<SkImage> OpenSharedImageForRead(const gpu::Mailbox& mailbox,
                                         Error& error) override {
+    if (mailbox == active_write_mailbox_) {
+      ERRORSTATE_SET_GL_ERROR(error_state_, GL_INVALID_OPERATION,
+                              "SharedImageProviderImpl::OpenSharedImageForRead",
+                              ("Attempting to read from the active output mailbox:" +
+                               mailbox.ToDebugString())
+                                  .c_str());
+      error = Error::kNoAccess;
+      return nullptr;
+    }
+
     auto it = read_accessors_.find(mailbox);
     error = Error::kNoError;
     if (it != read_accessors_.end()) {
@@ -257,9 +297,18 @@ class SharedImageProviderImpl final : public cc::SharedImageProvider {
   }
 
   void ApplyEndAccessState() {
-    for (auto& accessor : read_accessors_) {
-      accessor.second.scoped_read_access->ApplyBackendSurfaceEndState();
+    for (auto& [mailbox, access] : read_accessors_) {
+      access.scoped_read_access->ApplyBackendSurfaceEndState();
     }
+  }
+
+  bool NeedGraphiteContextSubmit() {
+    bool need_graphite_submit = false;
+    for (auto& [mailbox, access] : read_accessors_) {
+      need_graphite_submit |=
+          access.scoped_read_access->NeedGraphiteContextSubmit();
+    }
+    return need_graphite_submit;
   }
 
  private:
@@ -277,6 +326,7 @@ class SharedImageProviderImpl final : public cc::SharedImageProvider {
     sk_sp<SkImage> read_access_sk_image;
   };
   base::flat_map<gpu::Mailbox, SharedImageReadAccess> read_accessors_;
+  gpu::Mailbox active_write_mailbox_;
 };
 
 class RasterCommandsCompletedQuery : public QueryManager::Query {
@@ -311,7 +361,7 @@ class RasterCommandsCompletedQuery : public QueryManager::Query {
       gr_context->flush(info);
       gr_context->submit();
     } else {
-      CHECK(shared_context_state_->graphite_context());
+      CHECK(shared_context_state_->graphite_shared_context());
       auto recording =
           shared_context_state_->gpu_main_graphite_recorder()->snap();
       if (recording) {
@@ -322,8 +372,18 @@ class RasterCommandsCompletedQuery : public QueryManager::Query {
         };
         info.fFinishedContext = new base::WeakPtr<RasterCommandsCompletedQuery>(
             weak_ptr_factory_.GetWeakPtr());
-        shared_context_state_->graphite_context()->insertRecording(info);
-        shared_context_state_->graphite_context()->submit();
+        shared_context_state_->graphite_shared_context()->insertRecording(info);
+
+        // Canvas typically uses Commands Completed query to implement
+        // backpressures. We need to flush any delayed commands to make sure the
+        // query can be completed in finite time.
+        // Furthermore, some websites use setTimeout() to implement canvas'
+        // rendering loop. Hence within a vsync interval, a canvas could be
+        // redrawn multiple times. Flushing here ensures that we send the draw
+        // commands to GPU earlier, reducing the chance the canvas' rate limiter
+        // kicks in.
+        shared_context_state_->graphite_shared_context()
+            ->submitAndFlushBackend();
       } else {
         finished_ = true;
       }
@@ -383,7 +443,7 @@ class RasterQueryManager : public QueryManager {
                      QuerySync* sync) override {
     if (target == GL_COMMANDS_COMPLETED_CHROMIUM &&
         (shared_context_state_->gr_context() ||
-         shared_context_state_->graphite_context())) {
+         shared_context_state_->graphite_shared_context())) {
       auto query = base::MakeRefCounted<RasterCommandsCompletedQuery>(
           shared_context_state_, this, target, std::move(buffer), sync);
       std::pair<QueryMap::iterator, bool> result =
@@ -410,7 +470,7 @@ SkYUVAPixmapInfo::DataType ToSkYUVADataType(viz::SharedImageFormat format) {
     case viz::SharedImageFormat::ChannelFormat::k16F:
       return SkYUVAPixmapInfo::DataType::kFloat16;
   }
-  NOTREACHED_NORETURN();
+  NOTREACHED();
 }
 
 }  // namespace
@@ -430,7 +490,7 @@ class RasterDecoderImpl final : public RasterDecoder,
                     gles2::Outputter* outputter,
                     const GpuFeatureInfo& gpu_feature_info,
                     const GpuPreferences& gpu_preferences,
-                    MemoryTracker* memory_tracker,
+                    scoped_refptr<MemoryTracker> memory_tracker,
                     SharedImageManager* shared_image_manager,
                     scoped_refptr<SharedContextState> shared_context_state,
                     bool is_privileged);
@@ -512,21 +572,12 @@ class RasterDecoderImpl final : public RasterDecoder,
                           const volatile void* buffer,
                           int num_entries,
                           int* entries_processed) override;
-  base::StringPiece GetLogPrefix() override;
+  std::string_view GetLogPrefix() override;
 
   gles2::ContextGroup* GetContextGroup() override;
   gles2::ErrorState* GetErrorState() override;
-#if !BUILDFLAG(IS_ANDROID)
-  std::unique_ptr<gles2::AbstractTexture> CreateAbstractTexture(
-      GLenum target,
-      GLenum internal_format,
-      GLsizei width,
-      GLsizei height,
-      GLsizei depth,
-      GLint border,
-      GLenum format,
-      GLenum type) override;
-#endif
+  void BindFramebuffer(unsigned target, uint32_t service_id) const override;
+
   bool IsCompressedTextureFormat(unsigned format) override;
   bool ClearLevel(gles2::Texture* texture,
                   unsigned target,
@@ -568,6 +619,8 @@ class RasterDecoderImpl final : public RasterDecoder,
   void SetOOMErrorForTest() override;
   void DisableFlushWorkaroundForTest() override;
 
+  cc::SharedImageProvider* GetSharedImageProviderForTest() const override;
+
   // ErrorClientState implementation.
   void OnContextLostError() override;
   void OnOutOfMemoryError() override;
@@ -587,15 +640,14 @@ class RasterDecoderImpl final : public RasterDecoder,
   gles2::ContextState* state() const {
     if (use_passthrough_) {
       NOTREACHED();
-      return nullptr;
     }
     return shared_context_state_->context_state();
   }
   GrDirectContext* gr_context() const {
     return shared_context_state_->gr_context();
   }
-  skgpu::graphite::Context* graphite_context() const {
-    return shared_context_state_->graphite_context();
+  GraphiteSharedContext* graphite_shared_context() const {
+    return shared_context_state_->graphite_shared_context();
   }
   skgpu::graphite::Recorder* graphite_recorder() const {
     return shared_context_state_->gpu_main_graphite_recorder();
@@ -669,11 +721,9 @@ class RasterDecoderImpl final : public RasterDecoder,
                                  GLint y,
                                  GLsizei width,
                                  GLsizei height,
-                                 GLboolean unpack_flip_y,
                                  const volatile GLbyte* mailboxes);
   void DoWritePixelsINTERNAL(GLint x_offset,
                              GLint y_offset,
-                             GLint plane_index,
                              GLuint src_width,
                              GLuint src_height,
                              GLuint row_bytes,
@@ -701,7 +751,6 @@ class RasterDecoderImpl final : public RasterDecoder,
   bool DoWritePixelsINTERNALDirectTextureUpload(
       SkiaImageRepresentation* dest_shared_image,
       const SkImageInfo& src_info,
-      const int plane_index,
       const void* pixel_data,
       size_t row_bytes);
   void DoReadbackARGBImagePixelsINTERNAL(GLint src_x,
@@ -729,19 +778,6 @@ class RasterDecoderImpl final : public RasterDecoder,
                                         GLuint v_stride,
                                         const volatile GLbyte* mailbox);
 
-  void DoConvertYUVAMailboxesToRGBINTERNAL(GLint src_x,
-                                           GLint src_y,
-                                           GLsizei width,
-                                           GLsizei height,
-                                           GLenum yuv_color_space,
-                                           GLenum plane_config,
-                                           GLenum subsampling,
-                                           const volatile GLbyte* mailboxes);
-  void DoConvertRGBAToYUVAMailboxesINTERNAL(GLenum yuv_color_space,
-                                            GLenum plane_config,
-                                            GLenum subsampling,
-                                            const volatile GLbyte* mailboxes);
-
   void DoLoseContextCHROMIUM(GLenum current, GLenum other);
   void DoBeginRasterCHROMIUM(GLfloat r,
                              GLfloat g,
@@ -754,12 +790,12 @@ class RasterDecoderImpl final : public RasterDecoder,
                              GLboolean visible,
                              GLfloat hdr_headroom,
                              const volatile GLbyte* key);
-  void DoRasterCHROMIUM(GLuint raster_shm_id,
-                        GLuint raster_shm_offset,
-                        GLuint raster_shm_size,
-                        GLuint font_shm_id,
-                        GLuint font_shm_offset,
-                        GLuint font_shm_size);
+  error::Error DoRasterCHROMIUM(GLuint raster_shm_id,
+                                GLuint raster_shm_offset,
+                                GLuint raster_shm_size,
+                                GLuint font_shm_id,
+                                GLuint font_shm_offset,
+                                GLuint font_shm_size);
   void DoEndRasterCHROMIUM();
   void DoCreateTransferCacheEntryINTERNAL(GLuint entry_type,
                                           GLuint entry_id,
@@ -773,94 +809,11 @@ class RasterDecoderImpl final : public RasterDecoder,
   void RestoreStateForAttrib(GLuint attrib, bool restore_array_binding);
   void DeletePaintCachePathsINTERNALHelper(
       GLsizei n,
-      const volatile GLuint* paint_cache_ids);
+      const volatile GLuint64* paint_cache_ids);
+  void DeletePaintCacheEffectsINTERNALHelper(
+      GLsizei n,
+      const volatile GLuint64* paint_cache_ids);
   void DoClearPaintCacheINTERNAL();
-
-  void GraphiteFlushAndSubmitWithRecording(
-      std::unique_ptr<skgpu::graphite::Recording> recording,
-      skgpu::graphite::SyncToCpu sync_to_cpu =
-          skgpu::graphite::SyncToCpu::kNo) {
-    if (recording) {
-      skgpu::graphite::InsertRecordingInfo info = {};
-      info.fRecording = recording.get();
-      graphite_context()->insertRecording(info);
-    }
-    graphite_context()->submit(sync_to_cpu);
-  }
-
-  void GraphiteFlushAndSubmit(skgpu::graphite::SyncToCpu sync_to_cpu =
-                                  skgpu::graphite::SyncToCpu::kNo) {
-    GraphiteFlushAndSubmitWithRecording(graphite_recorder()->snap(),
-                                        sync_to_cpu);
-  }
-
-  void FlushSurface(SkiaImageRepresentation::ScopedWriteAccess* access) {
-    static int flush_count = 0;
-    const base::TimeTicks start = base::TimeTicks::Now();
-    int num_planes = access->representation()->format().NumberOfPlanes();
-    for (int plane_index = 0; plane_index < num_planes; plane_index++) {
-      auto* surface = access->surface(plane_index);
-      DCHECK(surface);
-      skgpu::ganesh::Flush(surface);
-    }
-    access->ApplyBackendSurfaceEndState();
-
-    if (graphite_context()) {
-      // SkSurface::flush doesn't flush GPU work, so it's necessary to snap and
-      // insert a recording here. It's also necessary to submit before dropping
-      // the scoped access since we want the Dawn texture to be alive on submit.
-      GraphiteFlushAndSubmit();
-    }
-
-    if (flush_count < 100) {
-      ++flush_count;
-      base::UmaHistogramCustomMicrosecondsTimes(
-          "GPU.RasterDecoder.TimeToFlush", base::TimeTicks::Now() - start,
-          base::Microseconds(1), base::Seconds(1), 100);
-    }
-  }
-
-  void SubmitIfNecessary(std::vector<GrBackendSemaphore> signal_semaphores) {
-    // Note that when DrDc is enabled, we need to call
-    // AddVulkanCleanupTaskForSkiaFlush() on gpu main thread and do skia flush.
-    // This will ensure that vulkan memory allocated on gpu main thread will be
-    // cleaned up.
-    if (!signal_semaphores.empty() || is_drdc_enabled_) {
-      // NOTE: The Graphite SharedImage representation does not set semaphores,
-      // and we are not enabling DrDC with Graphite.
-      CHECK(gr_context());
-      GrFlushInfo flush_info = {
-          .fNumSemaphores = signal_semaphores.size(),
-          .fSignalSemaphores = signal_semaphores.data(),
-      };
-      gpu::AddVulkanCleanupTaskForSkiaFlush(
-          shared_context_state_->vk_context_provider(), &flush_info);
-
-      auto result = gr_context()->flush(flush_info);
-      DCHECK_EQ(result, GrSemaphoresSubmitted::kYes);
-    }
-
-    bool sync_cpu = gpu::ShouldVulkanSyncCpuForSkiaSubmit(
-        shared_context_state_->vk_context_provider());
-
-    // If DrDc is enabled, submit the gr_context() to ensure correct ordering
-    // of vulkan commands between raster and display compositor.
-    // TODO(vikassoni): This submit could be happening more often than
-    // intended resulting in perf penalty. Explore ways to reduce it by
-    // trying to issue submit only once per draw call for both gpu main and
-    // drdc thread gr_context. Also add metric to see how often submits are
-    // happening per frame.
-    const bool need_submit =
-        sync_cpu || !signal_semaphores.empty() || is_drdc_enabled_;
-
-    if (need_submit) {
-      // NOTE: Graphite uses Metal (via Dawn), the Graphite SharedImage
-      // representation does not set semaphores, and we are not enabling DrDC
-      // with Graphite.
-      CHECK(gr_context());
-      gr_context()->submit(sync_cpu ? GrSyncCpu::kYes : GrSyncCpu::kNo);
-    }
-  }
 
 #if defined(NDEBUG)
   void LogClientServiceMapping(const char* /* function_name */,
@@ -914,7 +867,6 @@ class RasterDecoderImpl final : public RasterDecoder,
   static const CommandInfo command_info[kNumCommands - kFirstRasterCommand];
 
   const int raster_decoder_id_;
-  const bool disable_legacy_mailbox_;
 
   // Number of commands remaining to be processed in DoCommands().
   int commands_to_process_ = 0;
@@ -946,7 +898,7 @@ class RasterDecoderImpl final : public RasterDecoder,
   bool lose_context_when_out_of_memory_ = false;
 
   std::unique_ptr<gles2::GPUTracer> gpu_tracer_;
-  const unsigned char* gpu_decoder_category_;
+  raw_ptr<const unsigned char> gpu_decoder_category_;
   static constexpr int gpu_trace_level_ = 2;
   bool gpu_trace_commands_ = false;
   bool gpu_debug_commands_ = false;
@@ -956,6 +908,7 @@ class RasterDecoderImpl final : public RasterDecoder,
   std::unique_ptr<SkiaImageRepresentation> shared_image_;
   std::unique_ptr<SkiaImageRepresentation::ScopedWriteAccess>
       scoped_shared_image_write_;
+  bool should_clear_shared_image_ = false;
 
   std::unique_ptr<RasterImageRepresentation> shared_image_raster_;
   std::unique_ptr<RasterImageRepresentation::ScopedWriteAccess>
@@ -969,8 +922,17 @@ class RasterDecoderImpl final : public RasterDecoder,
   std::vector<GrBackendSemaphore> end_semaphores_;
   std::unique_ptr<cc::ServicePaintCache> paint_cache_;
 
+  std::unique_ptr<SkNoDrawCanvas> no_draw_canvas_;
   raw_ptr<SkCanvas> raster_canvas_ = nullptr;
   std::vector<SkDiscardableHandleId> locked_handles_;
+
+  // Cached value of `kGpuYieldRasterizationOpCount`. This is only set if
+  // `kGpuYieldRasterization` is enabled.
+  std::optional<int> check_for_yield_op_count_;
+
+  // If set, indicates rasterization was deferred. The value gives how far into
+  // the buffer was processed.
+  std::optional<size_t> deferred_raster_paint_buffer_offset_;
 
   // Tracing helpers.
   int raster_chromium_id_ = 0;
@@ -984,8 +946,6 @@ class RasterDecoderImpl final : public RasterDecoder,
   bool is_privileged_ = false;
 
   const bool is_raw_draw_enabled_;
-
-  const bool is_drdc_enabled_;
 
   base::WeakPtrFactory<DecoderContext> weak_ptr_factory_{this};
 };
@@ -1009,13 +969,13 @@ RasterDecoder* RasterDecoder::Create(
     gles2::Outputter* outputter,
     const GpuFeatureInfo& gpu_feature_info,
     const GpuPreferences& gpu_preferences,
-    MemoryTracker* memory_tracker,
+    scoped_refptr<MemoryTracker> memory_tracker,
     SharedImageManager* shared_image_manager,
     scoped_refptr<SharedContextState> shared_context_state,
     bool is_privileged) {
   return new RasterDecoderImpl(client, command_buffer_service, outputter,
                                gpu_feature_info, gpu_preferences,
-                               memory_tracker, shared_image_manager,
+                               std::move(memory_tracker), shared_image_manager,
                                std::move(shared_context_state), is_privileged);
 }
 
@@ -1056,7 +1016,7 @@ gles2::Outputter* RasterDecoder::outputter() const {
   return outputter_;
 }
 
-base::StringPiece RasterDecoder::GetLogPrefix() {
+std::string_view RasterDecoder::GetLogPrefix() {
   return GetLogger()->GetLogPrefix();
 }
 
@@ -1066,17 +1026,13 @@ RasterDecoderImpl::RasterDecoderImpl(
     gles2::Outputter* outputter,
     const GpuFeatureInfo& gpu_feature_info,
     const GpuPreferences& gpu_preferences,
-    MemoryTracker* memory_tracker,
+    scoped_refptr<MemoryTracker> memory_tracker,
     SharedImageManager* shared_image_manager,
     scoped_refptr<SharedContextState> shared_context_state,
     bool is_privileged)
     : RasterDecoder(client, command_buffer_service, outputter),
       raster_decoder_id_(g_raster_decoder_id.GetNext() + 1),
-      disable_legacy_mailbox_(
-          shared_image_manager &&
-          shared_image_manager->display_context_on_another_thread()),
-      use_passthrough_(gles2::PassthroughCommandDecoderSupported() &&
-                       gpu_preferences.use_passthrough_cmd_decoder),
+      use_passthrough_(gpu_preferences.use_passthrough_cmd_decoder),
       gpu_preferences_(gpu_preferences),
       logger_(&debug_marker_manager_,
               base::BindRepeating(&DecoderClient::OnConsoleMessage,
@@ -1087,18 +1043,23 @@ RasterDecoderImpl::RasterDecoderImpl(
       shared_context_state_(std::move(shared_context_state)),
       validators_(new Validators),
       shared_image_representation_factory_(shared_image_manager,
-                                           memory_tracker),
+                                           std::move(memory_tracker)),
       gpu_decoder_category_(TRACE_EVENT_API_GET_CATEGORY_GROUP_ENABLED(
           TRACE_DISABLED_BY_DEFAULT("gpu.decoder"))),
       font_manager_(base::MakeRefCounted<ServiceFontManager>(
           this,
           gpu_preferences_.disable_oopr_debug_crash_dump)),
       is_privileged_(is_privileged),
-      is_raw_draw_enabled_(features::IsUsingRawDraw()),
-      is_drdc_enabled_(features::IsDrDcEnabled() &&
-                       !feature_info()->workarounds().disable_drdc) {
+      is_raw_draw_enabled_(features::IsUsingRawDraw()) {
   DCHECK(shared_context_state_);
   shared_context_state_->AddContextLostObserver(this);
+  const base::CommandLine* cmdline = base::CommandLine::ForCurrentProcess();
+  if (cmdline->HasSwitch(switches::kDisableGLDrawingForTests)) {
+    no_draw_canvas_ = std::make_unique<SkNoDrawCanvas>(0, 0);
+  }
+  if (base::FeatureList::IsEnabled(kGpuYieldRasterization)) {
+    check_for_yield_op_count_ = kGpuYieldRasterizationOpCount.Get();
+  }
 }
 
 RasterDecoderImpl::~RasterDecoderImpl() {
@@ -1145,8 +1106,8 @@ ContextResult RasterDecoderImpl::Initialize(
 
   query_manager_ = std::make_unique<RasterQueryManager>(shared_context_state_);
 
-  if (attrib_helper.enable_oop_rasterization) {
-    DCHECK(gr_context() || graphite_context());
+  if (attrib_helper.enable_gpu_rasterization) {
+    DCHECK(gr_context() || graphite_shared_context());
     use_gpu_raster_ = true;
     paint_cache_ = std::make_unique<cc::ServicePaintCache>();
   }
@@ -1158,7 +1119,7 @@ void RasterDecoderImpl::Destroy(bool have_context) {
   if (!initialized())
     return;
 
-  DCHECK(!have_context || shared_context_state_->context()->IsCurrent(nullptr));
+  DCHECK(!have_context || shared_context_state_->IsCurrent(nullptr));
 
   // Client can call BeginRasterChromium and then channel can be closed and
   // decoder destroyed. Finish raster first.
@@ -1168,10 +1129,8 @@ void RasterDecoderImpl::Destroy(bool have_context) {
     DoEndRasterCHROMIUM();
   }
 
-  if (have_context) {
-    if (use_gpu_raster_) {
-      transfer_cache()->DeleteAllEntriesForDecoder(raster_decoder_id_);
-    }
+  if (have_context && use_gpu_raster_ && transfer_cache()) {
+    transfer_cache()->DeleteAllEntriesForDecoder(raster_decoder_id_);
   }
 
   if (query_manager_) {
@@ -1226,8 +1185,6 @@ Capabilities RasterDecoderImpl::GetCapabilities() {
   caps.gpu_rasterization = use_gpu_raster_;
   caps.gpu_memory_buffer_formats =
       feature_info()->feature_flags().gpu_memory_buffer_formats;
-  caps.texture_target_exception_list =
-      gpu_preferences_.texture_target_exception_list;
   caps.texture_format_bgra8888 =
       feature_info()->feature_flags().ext_texture_format_bgra8888;
   caps.texture_rg = feature_info()->feature_flags().ext_texture_rg;
@@ -1242,19 +1199,13 @@ Capabilities RasterDecoderImpl::GetCapabilities() {
       !feature_info()->workarounds().etc1_power_of_two_only;
   caps.image_ycbcr_420v =
       feature_info()->feature_flags().chromium_image_ycbcr_420v;
-  caps.image_ycbcr_420v_disabled_for_video_frames =
-      gpu_preferences_.disable_biplanar_gpu_memory_buffers_for_video_frames;
   caps.image_ar30 = feature_info()->feature_flags().chromium_image_ar30;
   caps.image_ab30 = feature_info()->feature_flags().chromium_image_ab30;
   caps.image_ycbcr_p010 =
       feature_info()->feature_flags().chromium_image_ycbcr_p010;
   caps.render_buffer_format_bgra8888 =
       feature_info()->feature_flags().ext_render_buffer_format_bgra8888;
-  // Vulkan currently doesn't support single-component cross-thread shared
-  // images.
-  caps.disable_one_component_textures =
-      workarounds().avoid_one_component_egl_images ||
-      (disable_legacy_mailbox_ && features::IsUsingVulkan());
+
   caps.angle_rgbx_internal_format =
       feature_info()->feature_flags().angle_rgbx_internal_format;
   caps.chromium_gpu_fence = feature_info()->feature_flags().chromium_gpu_fence;
@@ -1278,38 +1229,44 @@ Capabilities RasterDecoderImpl::GetCapabilities() {
         gr_context()->colorTypeSupportedAsImage(kA16_unorm_SkColorType);
     caps.texture_half_float_linear =
         gr_context()->colorTypeSupportedAsImage(kA16_float_SkColorType);
-  } else if (graphite_context()) {
-    // TODO(b/281151641): Determine if there are checks to be made here.
-    caps.texture_norm16 = true;
+  } else if (graphite_shared_context()) {
+    caps.context_supports_distance_field_text = true;
     caps.texture_half_float_linear = true;
+#if BUILDFLAG(SKIA_USE_DAWN)
+    if (shared_context_state_->IsGraphiteDawn()) {
+      caps.texture_norm16 =
+          shared_context_state_->dawn_context_provider()->SupportsFeature(
+              wgpu::FeatureName::Unorm16TextureFormats);
+    }
+#endif
+#if BUILDFLAG(SKIA_USE_METAL)
+    if (shared_context_state_->IsGraphiteMetal()) {
+      caps.texture_norm16 = true;
+    }
+#endif
   } else {
     caps.texture_norm16 = feature_info()->feature_flags().ext_texture_norm16;
     caps.texture_half_float_linear =
         feature_info()->feature_flags().enable_texture_half_float_linear;
   }
-  caps.disable_legacy_mailbox = disable_legacy_mailbox_;
 
-  if (graphite_context()) {
+  if (graphite_shared_context()) {
     bool supports_multiplanar_rendering = false;
 #if BUILDFLAG(SKIA_USE_DAWN)
-    auto* dawn_context_provider =
-        shared_context_state_->dawn_context_provider();
-    if (dawn_context_provider &&
-        dawn_context_provider->SupportsFeature(
-            wgpu::FeatureName::MultiPlanarRenderTargets)) {
-      supports_multiplanar_rendering = true;
+    if (shared_context_state_->IsGraphiteDawn()) {
+      supports_multiplanar_rendering =
+          shared_context_state_->dawn_context_provider()->SupportsFeature(
+              wgpu::FeatureName::MultiPlanarRenderTargets);
     }
 #endif
-    caps.supports_yuv_to_rgb_conversion = true;
     caps.supports_rgb_to_yuv_conversion = supports_multiplanar_rendering;
     caps.supports_yuv_readback = supports_multiplanar_rendering;
   } else {
-    caps.supports_yuv_to_rgb_conversion = true;
     caps.supports_rgb_to_yuv_conversion = true;
     caps.supports_yuv_readback = true;
   }
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
   if (shared_context_state_->GrContextIsGL()) {
     PopulateDRMCapabilities(&caps, feature_info());
   }
@@ -1322,10 +1279,19 @@ Capabilities RasterDecoderImpl::GetCapabilities() {
                                           caps.drm_formats_and_modifiers);
   }
 #endif  // BUILDFLAG(ENABLE_VULKAN)
+#if BUILDFLAG(SKIA_USE_DAWN)
+  else if (shared_context_state_->IsGraphiteDawnVulkan()) {
+    auto adapter = shared_context_state_->dawn_context_provider()
+                       ->GetDevice()
+                       .GetAdapter();
+    gpu::PopulateDawnDrmFormatsAndModifiers(adapter,
+                                            caps.drm_formats_and_modifiers);
+  }
+#endif  // BUILDFLAG(SKIA_USE_DAWN)
   else {
     NOTREACHED();
   }
-#endif  // BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   return caps;
 }
@@ -1336,7 +1302,6 @@ GLCapabilities RasterDecoderImpl::GetGLCapabilities() {
 
 const gles2::ContextState* RasterDecoderImpl::GetContextState() {
   NOTREACHED();
-  return nullptr;
 }
 
 void RasterDecoderImpl::RestoreGlobalState() const {
@@ -1440,8 +1405,8 @@ void RasterDecoderImpl::ProcessPendingQueries(bool did_finish) {
   if (query_manager_) {
     if (gr_context()) {
       gr_context()->checkAsyncWorkCompletion();
-    } else if (graphite_context()) {
-      graphite_context()->checkAsyncWorkCompletion();
+    } else if (graphite_shared_context()) {
+      graphite_shared_context()->checkAsyncWorkCompletion();
     }
     query_manager_->ProcessPendingQueries(did_finish);
   }
@@ -1663,7 +1628,7 @@ void RasterDecoderImpl::ExitCommandProcessingEarly() {
   commands_to_process_ = 0;
 }
 
-base::StringPiece RasterDecoderImpl::GetLogPrefix() {
+std::string_view RasterDecoderImpl::GetLogPrefix() {
   return logger_.GetLogPrefix();
 }
 
@@ -1675,19 +1640,10 @@ gles2::ErrorState* RasterDecoderImpl::GetErrorState() {
   return error_state_.get();
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-std::unique_ptr<gles2::AbstractTexture>
-RasterDecoderImpl::CreateAbstractTexture(GLenum target,
-                                         GLenum internal_format,
-                                         GLsizei width,
-                                         GLsizei height,
-                                         GLsizei depth,
-                                         GLint border,
-                                         GLenum format,
-                                         GLenum type) {
-  return nullptr;
+void RasterDecoderImpl::BindFramebuffer(unsigned target,
+                                        uint32_t service_id) const {
+  NOTREACHED();
 }
-#endif
 
 bool RasterDecoderImpl::IsCompressedTextureFormat(unsigned format) {
   return feature_info()->validators()->compressed_texture_format.IsValid(
@@ -1704,7 +1660,6 @@ bool RasterDecoderImpl::ClearLevel(gles2::Texture* texture,
                                    int width,
                                    int height) {
   NOTREACHED();
-  return true;
 }
 
 bool RasterDecoderImpl::ClearCompressedTextureLevel(gles2::Texture* texture,
@@ -1714,7 +1669,6 @@ bool RasterDecoderImpl::ClearCompressedTextureLevel(gles2::Texture* texture,
                                                     int width,
                                                     int height) {
   NOTREACHED();
-  return false;
 }
 
 bool RasterDecoderImpl::ClearCompressedTextureLevel3D(gles2::Texture* texture,
@@ -1725,7 +1679,6 @@ bool RasterDecoderImpl::ClearCompressedTextureLevel3D(gles2::Texture* texture,
                                                       int height,
                                                       int depth) {
   NOTREACHED();
-  return false;
 }
 
 int RasterDecoderImpl::GetRasterDecoderId() const {
@@ -1758,6 +1711,10 @@ void RasterDecoderImpl::SetOOMErrorForTest() {
 
 void RasterDecoderImpl::DisableFlushWorkaroundForTest() {
   flush_workaround_disabled_for_test_ = true;
+}
+
+cc::SharedImageProvider* RasterDecoderImpl::GetSharedImageProviderForTest() const {
+  return paint_op_shared_image_provider_.get();
 }
 
 void RasterDecoderImpl::OnContextLostError() {
@@ -1914,20 +1871,12 @@ error::Error RasterDecoderImpl::HandleQueryCounterEXT(
 }
 
 void RasterDecoderImpl::DoFinish() {
-  if (gr_context()) {
-    gr_context()->flushAndSubmit(GrSyncCpu::kYes);
-  } else if (graphite_context()) {
-    GraphiteFlushAndSubmit(skgpu::graphite::SyncToCpu::kYes);
-  }
+  shared_context_state_->FlushAndSubmit(/*sync_to_cpu=*/true);
   ProcessPendingQueries(/*did_finish=*/true);
 }
 
 void RasterDecoderImpl::DoFlush() {
-  if (gr_context()) {
-    gr_context()->flushAndSubmit(GrSyncCpu::kNo);
-  } else if (graphite_context()) {
-    GraphiteFlushAndSubmit();
-  }
+  shared_context_state_->FlushAndSubmit(/*sync_to_cpu=*/false);
   ProcessPendingQueries(/*did_finish=*/false);
 }
 
@@ -2007,7 +1956,7 @@ error::Error RasterDecoderImpl::HandleSetActiveURLCHROMIUM(
   if (!url_str)
     return error::kInvalidArguments;
 
-  GURL url(base::StringPiece(url_str, size));
+  GURL url(std::string_view(url_str, size));
   client()->SetActiveURL(std::move(url));
   return error::kNoError;
 }
@@ -2019,12 +1968,11 @@ void RasterDecoderImpl::DoCopySharedImageINTERNAL(
     GLint y,
     GLsizei width,
     GLsizei height,
-    GLboolean unpack_flip_y,
     const volatile GLbyte* mailboxes) {
   CopySharedImageHelper helper(&shared_image_representation_factory_,
                                shared_context_state_.get());
-  auto result = helper.CopySharedImage(xoffset, yoffset, x, y, width, height,
-                                       unpack_flip_y, mailboxes);
+  auto result =
+      helper.CopySharedImage(xoffset, yoffset, x, y, width, height, mailboxes);
   if (!result.has_value()) {
     LOCAL_SET_GL_ERROR(result.error().gl_error,
                        result.error().function_name.c_str(),
@@ -2034,7 +1982,6 @@ void RasterDecoderImpl::DoCopySharedImageINTERNAL(
 
 void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
                                               GLint y_offset,
-                                              GLint plane_index,
                                               GLuint src_width,
                                               GLuint src_height,
                                               GLuint row_bytes,
@@ -2069,14 +2016,7 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
   }
 
   viz::SharedImageFormat dest_format = dest_shared_image->format();
-  if (!dest_format.IsValidPlaneIndex(plane_index)) {
-    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
-                       "Invalid plane_index");
-    return;
-  }
-
-  if (SkColorTypeBytesPerPixel(
-          viz::ToClosestSkColorType(true, dest_format, plane_index)) !=
+  if (SkColorTypeBytesPerPixel(viz::ToClosestSkColorType(dest_format)) !=
       SkColorTypeBytesPerPixel(static_cast<SkColorType>(src_sk_color_type))) {
     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
                        "Bytes per pixel for src SkColorType and dst "
@@ -2139,6 +2079,15 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
     return;
   }
 
+  const bool check_gl_upload_errors = !dest_shared_image->IsCleared() &&
+                                      shared_context_state_->GrContextIsGL() &&
+                                      !WasContextLost();
+  gl::GLApi* const gl_api =
+      check_gl_upload_errors ? gl::g_current_gl_context : nullptr;
+  if (gl_api) {
+    DrainGLErrors(gl_api);
+  }
+
   // Try a direct texture upload without using SkSurface.
   if (gfx::Size(src_width, src_height) == dest_shared_image->size() &&
       x_offset == 0 && y_offset == 0 &&
@@ -2147,14 +2096,28 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
       SkColorSpace::Equals(
           src_info.colorSpace(),
           dest_shared_image->color_space().ToSkColorSpace().get()) &&
-      DoWritePixelsINTERNALDirectTextureUpload(dest_shared_image.get(),
-                                               src_info, plane_index,
-                                               pixel_data, row_bytes)) {
+      DoWritePixelsINTERNALDirectTextureUpload(
+          dest_shared_image.get(), src_info, pixel_data, row_bytes)) {
     if (!dest_shared_image->IsCleared()) {
+      if (gl_api) {
+        GLenum error = DrainGLErrors(gl_api);
+        if (error != GL_NO_ERROR) {
+          LOCAL_SET_GL_ERROR(
+              error, "glWritePixels",
+              "GL driver reported an error during texture upload");
+          return;
+        }
+      }
       dest_shared_image->SetClearedRect(
           gfx::Rect(src_info.width(), src_info.height()));
     }
     return;
+  }
+
+  // If direct upload was skipped or failed, drain any errors from the attempt
+  // before proceeding with the SkSurface fallback.
+  if (gl_api) {
+    DrainGLErrors(gl_api);
   }
 
   std::vector<GrBackendSemaphore> begin_semaphores;
@@ -2171,7 +2134,7 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
     return;
   }
 
-  auto* surface = dest_scoped_access->surface(plane_index);
+  auto* surface = dest_scoped_access->surface();
   DCHECK(surface);
 
   if (!begin_semaphores.empty()) {
@@ -2191,17 +2154,24 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
   if (!written) {
     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
                        "Failed to write pixels to SkCanvas");
+    return;
   }
 
-  if (graphite_context()) {
-    GraphiteFlushAndSubmit();
-  } else {
-    skgpu::ganesh::Flush(surface);
-    dest_scoped_access->ApplyBackendSurfaceEndState();
-    SubmitIfNecessary(std::move(end_semaphores));
-  }
+  bool success =
+      shared_context_state_->FlushWriteAccess(dest_scoped_access.get());
+  shared_context_state_->SubmitIfNecessary(
+      std::move(end_semaphores),
+      dest_scoped_access->NeedGraphiteContextSubmit());
 
-  if (!dest_shared_image->IsCleared()) {
+  if (success && !dest_shared_image->IsCleared()) {
+    if (gl_api) {
+      GLenum error = DrainGLErrors(gl_api);
+      if (error != GL_NO_ERROR) {
+        LOCAL_SET_GL_ERROR(error, "glWritePixels",
+                           "GL driver reported an error during texture upload");
+        return;
+      }
+    }
     dest_shared_image->SetClearedRect(
         gfx::Rect(x_offset, y_offset, src_width, src_height));
   }
@@ -2304,6 +2274,66 @@ void RasterDecoderImpl::DoWritePixelsYUVINTERNAL(
     return;
   }
 
+  std::array<size_t, SkYUVAInfo::kMaxPlanes> row_bytes;
+  row_bytes[0] = src_row_bytes_plane1;
+  row_bytes[1] = src_row_bytes_plane2;
+  row_bytes[2] = src_row_bytes_plane3;
+  row_bytes[3] = src_row_bytes_plane4;
+
+  std::array<size_t, SkYUVAInfo::kMaxPlanes> plane_offsets;
+  plane_offsets[0] = 0;
+  plane_offsets[1] = plane2_offset;
+  plane_offsets[2] = plane3_offset;
+  plane_offsets[3] = plane4_offset;
+
+  std::array<SkPixmap, SkYUVAInfo::kMaxPlanes> pixmaps = {};
+
+  size_t prev_byte_size = 0;
+  for (int plane = 0; plane < yuv_info.numPlanes(); plane++) {
+    auto color_type = viz::ToClosestSkColorType(dest_format, plane);
+    auto plane_size =
+        dest_format.GetPlaneSize(plane, gfx::Size(src_width, src_height));
+    SkImageInfo src_info =
+        SkImageInfo::Make(gfx::SizeToSkISize(plane_size), color_type,
+                          SkAlphaType::kPremul_SkAlphaType, nullptr);
+
+    if (row_bytes[plane] < src_info.minRowBytes()) {
+      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glWritePixelsYUV",
+                         "row_bytes must be >= "
+                         "SkImageInfo::minRowBytes() for source image.");
+      return;
+    }
+
+    size_t byte_size = src_info.computeByteSize(row_bytes[plane]);
+    if (byte_size > UINT32_MAX) {
+      LOCAL_SET_GL_ERROR(
+          GL_INVALID_VALUE, "glWritePixelsYUV",
+          "Cannot request a memory chunk larger than UINT32_MAX bytes");
+      return;
+    }
+    if (plane > 0 &&
+        plane_offsets[plane] < plane_offsets[plane - 1] + prev_byte_size) {
+      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glWritePixelsYUV",
+                         "plane_offsets[plane] must be >= plane_offsets[plane "
+                         "- 1] + prev_byte_size");
+      return;
+    }
+
+    // The pixels are stored contiguously for all the planes one after another
+    // with padding.
+    void* pixel_data = GetSharedMemoryAs<void*>(
+        shm_id, shm_offset + plane_offsets[plane], byte_size);
+    if (!pixel_data) {
+      LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixelsYUV",
+                         "Couldn't retrieve pixel data.");
+      return;
+    }
+
+    // Create an SkPixmap for the plane.
+    pixmaps[plane] = SkPixmap(src_info, pixel_data, row_bytes[plane]);
+    prev_byte_size = byte_size;
+  }
+
   std::vector<GrBackendSemaphore> begin_semaphores;
   std::vector<GrBackendSemaphore> end_semaphores;
 
@@ -2327,74 +2357,6 @@ void RasterDecoderImpl::DoWritePixelsYUVINTERNAL(
     CHECK(result);
   }
 
-  size_t row_bytes[SkYUVAInfo::kMaxPlanes];
-  row_bytes[0] = src_row_bytes_plane1;
-  row_bytes[1] = src_row_bytes_plane2;
-  row_bytes[2] = src_row_bytes_plane3;
-  row_bytes[3] = src_row_bytes_plane4;
-
-  size_t plane_offsets[SkYUVAInfo::kMaxPlanes];
-  plane_offsets[0] = 0;
-  plane_offsets[1] = plane2_offset;
-  plane_offsets[2] = plane3_offset;
-  plane_offsets[3] = plane4_offset;
-
-  std::array<SkPixmap, SkYUVAInfo::kMaxPlanes> pixmaps = {};
-
-  size_t prev_byte_size = 0;
-  for (int plane = 0; plane < yuv_info.numPlanes(); plane++) {
-    auto color_type = viz::ToClosestSkColorType(true, dest_format, plane);
-    auto plane_size =
-        dest_format.GetPlaneSize(plane, gfx::Size(src_width, src_height));
-    SkImageInfo src_info =
-        SkImageInfo::Make(gfx::SizeToSkISize(plane_size), color_type,
-                          SkAlphaType::kPremul_SkAlphaType, nullptr);
-
-    if (row_bytes[plane] < src_info.minRowBytes()) {
-      dest_scoped_access->ApplyBackendSurfaceEndState();
-      SubmitIfNecessary(std::move(end_semaphores));
-      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glWritePixelsYUV",
-                         "row_bytes must be >= "
-                         "SkImageInfo::minRowBytes() for source image.");
-      return;
-    }
-
-    size_t byte_size = src_info.computeByteSize(row_bytes[plane]);
-    if (byte_size > UINT32_MAX) {
-      dest_scoped_access->ApplyBackendSurfaceEndState();
-      SubmitIfNecessary(std::move(end_semaphores));
-      LOCAL_SET_GL_ERROR(
-          GL_INVALID_VALUE, "glWritePixelsYUV",
-          "Cannot request a memory chunk larger than UINT32_MAX bytes");
-      return;
-    }
-    if (plane > 0 &&
-        plane_offsets[plane] < plane_offsets[plane - 1] + prev_byte_size) {
-      dest_scoped_access->ApplyBackendSurfaceEndState();
-      SubmitIfNecessary(std::move(end_semaphores));
-      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glWritePixelsYUV",
-                         "plane_offsets[plane] must be >= plane_offsets[plane "
-                         "- 1] + prev_byte_size");
-      return;
-    }
-
-    // The pixels are stored contiguously for all the planes one after another
-    // with padding.
-    void* pixel_data = GetSharedMemoryAs<void*>(
-        shm_id, shm_offset + plane_offsets[plane], byte_size);
-    if (!pixel_data) {
-      dest_scoped_access->ApplyBackendSurfaceEndState();
-      SubmitIfNecessary(std::move(end_semaphores));
-      LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixelsYUV",
-                         "Couldn't retrieve pixel data.");
-      return;
-    }
-
-    // Create an SkPixmap for the plane.
-    pixmaps[plane] = SkPixmap(src_info, pixel_data, row_bytes[plane]);
-    prev_byte_size = byte_size;
-  }
-
   // Try a direct texture upload without using SkSurface.
   CopySharedImageHelper helper(&shared_image_representation_factory_,
                                shared_context_state_.get());
@@ -2411,7 +2373,6 @@ void RasterDecoderImpl::DoWritePixelsYUVINTERNAL(
 bool RasterDecoderImpl::DoWritePixelsINTERNALDirectTextureUpload(
     SkiaImageRepresentation* dest_shared_image,
     const SkImageInfo& src_info,
-    const int plane_index,
     const void* pixel_data,
     size_t row_bytes) {
   std::vector<GrBackendSemaphore> begin_semaphores;
@@ -2439,26 +2400,31 @@ bool RasterDecoderImpl::DoWritePixelsINTERNALDirectTextureUpload(
   bool written = false;
   if (gr_context()) {
     written = gr_context()->updateBackendTexture(
-        dest_scoped_access->promise_image_texture(plane_index)
+        dest_scoped_access->promise_image_texture(/*plane_index=*/0)
             ->backendTexture(),
-        &pixmap,
-        /*numLevels=*/1, dest_shared_image->surface_origin(), nullptr, nullptr);
-    dest_scoped_access->ApplyBackendSurfaceEndState();
+        &pixmap, /*numLevels=*/1, dest_shared_image->surface_origin(),
+        /*finishedProc=*/nullptr, /*finishedContext=*/nullptr);
   } else {
-    CHECK(graphite_context());
+    CHECK(graphite_shared_context());
+    auto graphite_texture_ref =
+        dest_scoped_access->graphite_texture_holder(/*plane_index=*/0);
+    auto* graphite_texture_ptr = graphite_texture_ref.release();
+    using graphite_texture_ptr_type = decltype(graphite_texture_ptr);
+    auto release_proc = [](void* context, skgpu::CallbackResult) {
+      static_cast<graphite_texture_ptr_type>(context)->Release();
+    };
     written = graphite_recorder()->updateBackendTexture(
-        dest_scoped_access->graphite_texture(plane_index), &pixmap,
-        /*numLevels=*/1);
-    auto recording = graphite_recorder()->snap();
-    if (!recording) {
-      DLOG(ERROR) << "Failed to snap Graphite recording";
-      return false;
-    }
-    GraphiteFlushAndSubmitWithRecording(std::move(recording));
+        graphite_texture_ptr->texture(), &pixmap,
+        /*numLevels=*/1, release_proc, graphite_texture_ptr);
   }
 
-  SubmitIfNecessary(std::move(end_semaphores));
-  return written;
+  bool success =
+      shared_context_state_->FlushWriteAccess(dest_scoped_access.get());
+  shared_context_state_->SubmitIfNecessary(
+      std::move(end_semaphores),
+      dest_scoped_access->NeedGraphiteContextSubmit());
+
+  return written && success;
 }
 
 void RasterDecoderImpl::DoReadbackARGBImagePixelsINTERNAL(
@@ -2586,6 +2552,23 @@ void RasterDecoderImpl::DoReadbackARGBImagePixelsINTERNAL(
   auto helper_result =
       helper.ReadPixels(src_x, src_y, plane_index, row_bytes, dst_info,
                         pixel_address, std::move(source_shared_image));
+  // A device reset that occurs while the readback executes can complete it
+  // without error while the destination was never written on certain GPUs. If
+  // the robustness extension reports a reset, scrub the destination and refuse
+  // to publish the result instead of delivering unwritten allocation
+  // contents. CheckResetStatus() marks the context lost when it returns
+  // true.
+  if (workarounds().check_graphics_reset_status_after_readback &&
+      !WasContextLost() && CheckResetStatus()) {
+    // SAFETY: `pixel_address` was validated against shared memory for
+    // exactly `byte_size` bytes earlier in this function.
+    std::ranges::fill(UNSAFE_BUFFERS(base::span(
+                          static_cast<uint8_t*>(pixel_address), byte_size)),
+                      0);
+    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glReadbackImagePixels",
+                       "readback aborted: device reset detected");
+    return;
+  }
   if (!helper_result.has_value()) {
     LOCAL_SET_GL_ERROR(helper_result.error().gl_error,
                        helper_result.error().function_name.c_str(),
@@ -2655,43 +2638,6 @@ void RasterDecoderImpl::DoReadbackYUVImagePixelsINTERNAL(
   if (!source_shared_image) {
     LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glReadbackImagePixels",
                        "Unknown mailbox");
-    return;
-  }
-
-  std::vector<GrBackendSemaphore> begin_semaphores;
-  std::vector<GrBackendSemaphore> end_semaphores;
-
-  // We don't use |end_semaphores| here because we're going to sync with
-  // with the CPU later regardless.
-  std::unique_ptr<SkiaImageRepresentation::ScopedReadAccess>
-      source_scoped_access = source_shared_image->BeginScopedReadAccess(
-          &begin_semaphores, &end_semaphores);
-
-  if (!begin_semaphores.empty()) {
-    CHECK(gr_context());
-    bool result =
-        gr_context()->wait(begin_semaphores.size(), begin_semaphores.data(),
-                           /*deleteSemaphoresAfterWait=*/false);
-    DCHECK(result);
-  }
-
-  if (!source_scoped_access) {
-    LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glReadbackImagePixels",
-                       "Source shared image is not accessible");
-    return;
-  }
-
-  // Perform ApplyBackendSurfaceEndState() on the ScopedReadAccess before
-  // exiting.
-  absl::Cleanup cleanup = [&]() {
-    source_scoped_access->ApplyBackendSurfaceEndState();
-  };
-
-  auto sk_image =
-      source_scoped_access->CreateSkImage(shared_context_state_.get());
-  if (!sk_image) {
-    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glReadbackImagePixels",
-                       "Couldn't create SkImage for reading.");
     return;
   }
 
@@ -2771,6 +2717,43 @@ void RasterDecoderImpl::DoReadbackYUVImagePixelsINTERNAL(
     return;
   }
 
+  std::vector<GrBackendSemaphore> begin_semaphores;
+  std::vector<GrBackendSemaphore> end_semaphores;
+
+  // We don't use |end_semaphores| here because we're going to sync with
+  // with the CPU later regardless.
+  std::unique_ptr<SkiaImageRepresentation::ScopedReadAccess>
+      source_scoped_access = source_shared_image->BeginScopedReadAccess(
+          &begin_semaphores, &end_semaphores);
+
+  if (!begin_semaphores.empty()) {
+    CHECK(gr_context());
+    bool wait_result =
+        gr_context()->wait(begin_semaphores.size(), begin_semaphores.data(),
+                           /*deleteSemaphoresAfterWait=*/false);
+    DCHECK(wait_result);
+  }
+
+  if (!source_scoped_access) {
+    LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glReadbackImagePixels",
+                       "Source shared image is not accessible");
+    return;
+  }
+
+  auto sk_image =
+      source_scoped_access->CreateSkImage(shared_context_state_.get());
+  if (!sk_image) {
+    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glReadbackImagePixels",
+                       "Couldn't create SkImage for reading.");
+    // Perform ApplyBackendSurfaceEndState() on the ScopedReadAccess before
+    // exiting.
+    source_scoped_access->ApplyBackendSurfaceEndState();
+    shared_context_state_->SubmitIfNecessary(
+        std::move(end_semaphores),
+        source_scoped_access->NeedGraphiteContextSubmit());
+    return;
+  }
+
   const SkIRect src_rect = SkIRect::MakeSize(sk_image->dimensions());
   const SkISize dst_size = SkISize::Make(dst_width, dst_height);
 
@@ -2781,43 +2764,58 @@ void RasterDecoderImpl::DoReadbackYUVImagePixelsINTERNAL(
   // While this function indicates it's asynchronous, the DoFinish() call below
   // ensures it completes synchronously.
   YUVReadbackResult yuv_result;
-  if (graphite_context()) {
+  bool is_context_lost = false;
+  if (graphite_shared_context()) {
     // SkImage/SkSurface asyncRescaleAndReadPixels methods won't be implemented
     // for Graphite. Instead the equivalent methods will be on Graphite Context.
-    graphite_context()->asyncRescaleAndReadPixelsYUV420(
+    graphite_shared_context()->asyncRescaleAndReadPixelsYUV420(
         sk_image.get(), kJPEG_Full_SkYUVColorSpace, SkColorSpace::MakeSRGB(),
         src_rect, dst_size, SkImage::RescaleGamma::kSrc,
-        SkImage::RescaleMode::kRepeatedLinear, &OnReadYUVImagePixelsDone,
-        &yuv_result);
+        SkImage::RescaleMode::kRepeatedLinear,
+        base::BindOnce(&OnReadYUVImagePixelsDone), &yuv_result);
+    is_context_lost =
+        !yuv_result.finished && graphite_shared_context()->IsContextLost();
   } else {
+    CHECK(gr_context());
     sk_image->asyncRescaleAndReadPixelsYUV420(
         kJPEG_Full_SkYUVColorSpace, SkColorSpace::MakeSRGB(), src_rect,
         dst_size, SkImage::RescaleGamma::kSrc,
         SkImage::RescaleMode::kRepeatedLinear, &OnReadYUVImagePixelsDone,
         &yuv_result);
+    source_scoped_access->ApplyBackendSurfaceEndState();
+    if (!end_semaphores.empty()) {
+      GrFlushInfo flush_info = {
+          .fNumSemaphores = end_semaphores.size(),
+          .fSignalSemaphores = end_semaphores.data(),
+      };
+      AddVulkanCleanupTaskForSkiaFlush(
+          shared_context_state_->vk_context_provider(), &flush_info);
+      gr_context()->flush(flush_info);
+    }
   }
 
-  source_scoped_access->ApplyBackendSurfaceEndState();
-  if (!end_semaphores.empty()) {
-    CHECK(gr_context());
-    GrFlushInfo flush_info = {
-        .fNumSemaphores = end_semaphores.size(),
-        .fSignalSemaphores = end_semaphores.data(),
-    };
-    AddVulkanCleanupTaskForSkiaFlush(
-        shared_context_state_->vk_context_provider(), &flush_info);
-    gr_context()->flush(flush_info);
-  }
-
-  // TODO(crbug.com/1023262): Use COMMANDS_COMPLETED query for async readback.
+  // TODO(crbug.com/40106956): Use COMMANDS_COMPLETED query for async readback.
   DoFinish();
 
   // The call above will sync up gpu and CPU, resulting in callback being run
-  // during DoFinish(). To prevent UAF make sure it indeed happened.
-  CHECK(yuv_result.finished);
-  if (!yuv_result.async_result) {
+  // during DoFinish(). To prevent UAF make sure it indeed happened or context
+  // was lost.
+  CHECK(yuv_result.finished || is_context_lost);
+  if (!yuv_result.async_result || is_context_lost) {
     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glReadbackYUVImagePixels",
                        "Failed to read pixels from SkImage");
+    return;
+  }
+
+  // Refuse to deliver readback results after a device reset — a reset can fire
+  // the async-read completion over never-written buffers. The plane
+  // destinations have not been written yet on this path, so there is nothing to
+  // scrub; the shm result stays 0. CheckResetStatus() marks the context lost
+  // when it returns true.
+  if (workarounds().check_graphics_reset_status_after_readback &&
+      !WasContextLost() && CheckResetStatus()) {
+    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glReadbackYUVImagePixels",
+                       "readback aborted: device reset detected");
     return;
   }
 
@@ -2831,43 +2829,6 @@ void RasterDecoderImpl::DoReadbackYUVImagePixelsINTERNAL(
                    v_out, v_stride, dst_width, dst_height);
 
   *result = 1;
-}
-
-void RasterDecoderImpl::DoConvertYUVAMailboxesToRGBINTERNAL(
-    GLint src_x,
-    GLint src_y,
-    GLsizei width,
-    GLsizei height,
-    GLenum planes_yuv_color_space,
-    GLenum plane_config,
-    GLenum subsampling,
-    const volatile GLbyte* bytes_in) {
-  CopySharedImageHelper helper(&shared_image_representation_factory_,
-                               shared_context_state_.get());
-  auto result = helper.ConvertYUVAMailboxesToRGB(
-      src_x, src_y, width, height, planes_yuv_color_space, plane_config,
-      subsampling, bytes_in);
-  if (!result.has_value()) {
-    LOCAL_SET_GL_ERROR(result.error().gl_error,
-                       result.error().function_name.c_str(),
-                       result.error().msg.c_str());
-  }
-}
-
-void RasterDecoderImpl::DoConvertRGBAToYUVAMailboxesINTERNAL(
-    GLenum yuv_color_space,
-    GLenum plane_config,
-    GLenum subsampling,
-    const volatile GLbyte* mailboxes_in) {
-  CopySharedImageHelper helper(&shared_image_representation_factory_,
-                               shared_context_state_.get());
-  auto result = helper.ConvertRGBAToYUVAMailboxes(yuv_color_space, plane_config,
-                                                  subsampling, mailboxes_in);
-  if (!result.has_value()) {
-    LOCAL_SET_GL_ERROR(result.error().gl_error,
-                       result.error().function_name.c_str(),
-                       result.error().msg.c_str());
-  }
 }
 
 void RasterDecoderImpl::DoLoseContextCHROMIUM(GLenum current, GLenum other) {
@@ -2895,7 +2856,7 @@ class TransferCacheDeserializeHelperImpl final
   ~TransferCacheDeserializeHelperImpl() override = default;
 
   void CreateLocalEntry(
-      uint32_t id,
+      uint64_t id,
       std::unique_ptr<cc::ServiceTransferCacheEntry> entry) override {
     auto type = entry->Type();
     transfer_cache_->CreateLocalEntry(
@@ -2906,7 +2867,7 @@ class TransferCacheDeserializeHelperImpl final
  private:
   cc::ServiceTransferCacheEntry* GetEntryInternal(
       cc::TransferCacheEntryType entry_type,
-      uint32_t entry_id) override {
+      uint64_t entry_id) override {
     return transfer_cache_->GetEntry(ServiceTransferCache::EntryKey(
         raster_decoder_id_, entry_type, entry_id));
   }
@@ -2919,7 +2880,7 @@ class TransferCacheDeserializeHelperImpl final
 
 void RasterDecoderImpl::DeletePaintCachePathsINTERNALHelper(
     GLsizei n,
-    const volatile GLuint* paint_cache_ids) {
+    const volatile GLuint64* paint_cache_ids) {
   if (!use_gpu_raster_) {
     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION,
                        "glDeletePaintCacheEntriesINTERNAL",
@@ -2928,6 +2889,19 @@ void RasterDecoderImpl::DeletePaintCachePathsINTERNALHelper(
   }
 
   paint_cache_->Purge(cc::PaintCacheDataType::kPath, n, paint_cache_ids);
+}
+
+void RasterDecoderImpl::DeletePaintCacheEffectsINTERNALHelper(
+    GLsizei n,
+    const volatile GLuint64* paint_cache_ids) {
+  if (!use_gpu_raster_) {
+    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION,
+                       "glDeletePaintCacheEntriesINTERNAL",
+                       "No chromium raster support");
+    return;
+  }
+  paint_cache_->Purge(cc::PaintCacheDataType::kSkRuntimeEffect, n,
+                      paint_cache_ids);
 }
 
 void RasterDecoderImpl::DoClearPaintCacheINTERNAL() {
@@ -3006,8 +2980,7 @@ void RasterDecoderImpl::DoBeginRasterCHROMIUM(GLfloat r,
   DCHECK(locked_handles_.empty());
   DCHECK(!raster_canvas_);
 
-  SkColorType sk_color_type = viz::ToClosestSkColorType(
-      /*gpu_compositing=*/true, shared_image->format());
+  SkColorType sk_color_type = viz::ToClosestSkColorType(shared_image->format());
 
   int final_msaa_count;
   uint32_t flags;
@@ -3019,7 +2992,7 @@ void RasterDecoderImpl::DoBeginRasterCHROMIUM(GLfloat r,
       break;
     case kMSAA:
       // Graphite operates as in the kDMSAA case below.
-      if (graphite_context()) {
+      if (graphite_shared_context()) {
         final_msaa_count = 1;
         flags = SkSurfaceProps::kDynamicMSAA_Flag;
         break;
@@ -3093,11 +3066,16 @@ void RasterDecoderImpl::DoBeginRasterCHROMIUM(GLfloat r,
     DCHECK(result);
   }
 
-  raster_canvas_ = sk_surface_->getCanvas();
+  if (no_draw_canvas_) {
+    no_draw_canvas_->resetCanvas(sk_surface_->width(), sk_surface_->height());
+    raster_canvas_ = no_draw_canvas_.get();
+  } else {
+    raster_canvas_ = sk_surface_->getCanvas();
+  }
 
   paint_op_shared_image_provider_ = std::make_unique<SharedImageProviderImpl>(
       &shared_image_representation_factory_, shared_context_state_, sk_surface_,
-      &end_semaphores_, error_state_.get());
+      &end_semaphores_, error_state_.get(), mailbox);
 
   // All or nothing clearing, as no way to validate the client's input on what
   // is the "used" part of the texture.  A separate |needs_clear| flag is needed
@@ -3109,9 +3087,10 @@ void RasterDecoderImpl::DoBeginRasterCHROMIUM(GLfloat r,
   // incorrect.
   if (needs_clear) {
     raster_canvas_->drawColor(sk_color_4f, SkBlendMode::kSrc);
-    shared_image_->SetCleared();
+    // Remember that we can mark the shared image as cleared if the deferred
+    // GPU work is flushed successfully.
+    should_clear_shared_image_ = true;
   }
-  DCHECK(shared_image_->IsCleared());
 }
 
 scoped_refptr<Buffer> RasterDecoderImpl::GetShmBuffer(uint32_t shm_id) {
@@ -3123,79 +3102,54 @@ void RasterDecoderImpl::ReportProgress() {
     shared_context_state_->progress_reporter()->ReportProgress();
 }
 
-void RasterDecoderImpl::DoRasterCHROMIUM(GLuint raster_shm_id,
-                                         GLuint raster_shm_offset,
-                                         GLuint raster_shm_size,
-                                         GLuint font_shm_id,
-                                         GLuint font_shm_offset,
-                                         GLuint font_shm_size) {
+error::Error RasterDecoderImpl::DoRasterCHROMIUM(GLuint raster_shm_id,
+                                                 GLuint raster_shm_offset,
+                                                 GLuint raster_shm_size,
+                                                 GLuint font_shm_id,
+                                                 GLuint font_shm_offset,
+                                                 GLuint font_shm_size) {
   TRACE_EVENT1("gpu", "RasterDecoderImpl::DoRasterCHROMIUM", "raster_id",
                ++raster_chromium_id_);
 
   if (!use_gpu_raster_) {
     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glRasterCHROMIUM",
                        "No chromium raster support");
-    return;
+    return error::kNoError;
   }
 
   if (!sk_surface_ && !scoped_shared_image_raster_write_) {
     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glRasterCHROMIUM",
                        "RasterCHROMIUM without BeginRasterCHROMIUM");
-    return;
+    return error::kNoError;
   }
   DCHECK(transfer_cache());
-
-  if (font_shm_size > 0) {
-    // Deserialize fonts before raster.
-    volatile char* font_buffer_memory =
-        GetSharedMemoryAs<char*>(font_shm_id, font_shm_offset, font_shm_size);
-    if (!font_buffer_memory) {
-      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
-                         "Can not read font buffer.");
-      return;
-    }
-
-    std::vector<SkDiscardableHandleId> new_locked_handles;
-    if (!font_manager_->Deserialize(font_buffer_memory, font_shm_size,
-                                    &new_locked_handles)) {
-      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
-                         "Invalid font buffer.");
-      return;
-    }
-    locked_handles_.insert(locked_handles_.end(), new_locked_handles.begin(),
-                           new_locked_handles.end());
-  }
 
   char* paint_buffer_memory = GetSharedMemoryAs<char*>(
       raster_shm_id, raster_shm_offset, raster_shm_size);
   if (!paint_buffer_memory) {
     LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
                        "Can not read paint buffer.");
-    return;
+    return error::kNoError;
   }
 
   if (paint_buffer_memory != base::bits::AlignUp(paint_buffer_memory, 16u)) {
     LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
                        "Buffer is not aligned with 16 bytes.");
-    return;
+    return error::kNoError;
   }
 
   cc::PlaybackParams playback_params(nullptr, SkM44());
+  playback_params.destination_hdr_headroom = sk_surface_hdr_headroom_;
   TransferCacheDeserializeHelperImpl impl(raster_decoder_id_, transfer_cache());
-  cc::PaintOp::DeserializeOptions options(
-      &impl, paint_cache_.get(), font_manager_->strike_client(),
-      shared_context_state_->scratch_deserialization_buffer(), is_privileged_,
-      paint_op_shared_image_provider_.get());
-  options.crash_dump_on_failure =
-      !gpu_preferences_.disable_oopr_debug_crash_dump;
-  options.hdr_headroom = sk_surface_hdr_headroom_;
-
-  if (scoped_shared_image_raster_write_) {
-    auto* paint_op_buffer =
-        scoped_shared_image_raster_write_->paint_op_buffer();
-    paint_op_buffer->Deserialize(paint_buffer_memory, raster_shm_size, options);
-    return;
-  }
+  cc::PaintOp::DeserializeOptions options{
+      .transfer_cache = &impl,
+      .paint_cache = paint_cache_.get(),
+      .strike_client = font_manager_->strike_client(),
+      .scratch_buffer =
+          *shared_context_state_->scratch_deserialization_buffer(),
+      .crash_dump_on_failure = !gpu_preferences_.disable_oopr_debug_crash_dump,
+      .is_privileged = is_privileged_,
+      .shared_image_provider = paint_op_shared_image_provider_.get()};
 
   alignas(cc::PaintOpBuffer::kPaintOpAlign) char
       data[cc::kLargestPaintOpAlignedSize];
@@ -3203,6 +3157,46 @@ void RasterDecoderImpl::DoRasterCHROMIUM(GLuint raster_shm_id,
   size_t paint_buffer_size = raster_shm_size;
   gl::ScopedProgressReporter report_progress(
       shared_context_state_->progress_reporter());
+
+  TRACE_EVENT0("gpu", "RasterDecoderImpl::DoRasterCHROMIUM::Deserializing");
+
+  if (scoped_shared_image_raster_write_) {
+    DCHECK(!deferred_raster_paint_buffer_offset_.has_value());
+    auto* paint_op_buffer =
+        scoped_shared_image_raster_write_->paint_op_buffer();
+    paint_op_buffer->Deserialize(paint_buffer_memory, raster_shm_size, options);
+    return error::kNoError;
+  }
+
+  if (deferred_raster_paint_buffer_offset_.has_value()) {
+    paint_buffer_size -= *deferred_raster_paint_buffer_offset_;
+    paint_buffer_memory += *deferred_raster_paint_buffer_offset_;
+    deferred_raster_paint_buffer_offset_.reset();
+  } else {
+    if (font_shm_size > 0) {
+      // Deserialize fonts before raster.
+      volatile uint8_t* font_buffer_memory = GetSharedMemoryAs<uint8_t*>(
+          font_shm_id, font_shm_offset, font_shm_size);
+      if (!font_buffer_memory) {
+        LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
+                           "Can not read font buffer.");
+        return error::kNoError;
+      }
+
+      std::vector<SkDiscardableHandleId> new_locked_handles;
+      if (!font_manager_->Deserialize(font_buffer_memory, font_shm_size,
+                                      &new_locked_handles)) {
+        LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
+                           "Invalid font buffer.");
+        return error::kNoError;
+      }
+      locked_handles_.insert(locked_handles_.end(), new_locked_handles.begin(),
+                             new_locked_handles.end());
+    }
+  }
+
+  size_t processed_commands = 0;
+
   while (paint_buffer_size > 0) {
     size_t skip = 0;
     cc::PaintOp* deserialized_op =
@@ -3211,7 +3205,7 @@ void RasterDecoderImpl::DoRasterCHROMIUM(GLuint raster_shm_id,
     if (!deserialized_op) {
       LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glRasterCHROMIUM",
                          "RasterCHROMIUM: serialization failure");
-      return;
+      return error::kNoError;
     }
 
     deserialized_op->Raster(raster_canvas_, playback_params);
@@ -3219,7 +3213,35 @@ void RasterDecoderImpl::DoRasterCHROMIUM(GLuint raster_shm_id,
 
     paint_buffer_size -= skip;
     paint_buffer_memory += skip;
+    processed_commands++;
+
+    if (check_for_yield_op_count_.has_value() &&
+        processed_commands % check_for_yield_op_count_.value() == 0 &&
+        paint_buffer_size && client()->ShouldYield()) {
+      // Pause command batch to check if we should yield execution.
+      TRACE_EVENT0("gpu", "RasterDecoderImpl::DoRasterCHROMIUM::Yield");
+      deferred_raster_paint_buffer_offset_ =
+          raster_shm_size - paint_buffer_size;
+      return error::kDeferCommandUntilLater;
+    }
   }
+
+  return error::kNoError;
+}
+
+error::Error RasterDecoderImpl::HandleRasterCHROMIUM(
+    uint32_t immediate_data_size,
+    const volatile void* cmd_data) {
+  const volatile raster::cmds::RasterCHROMIUM& c =
+      *static_cast<const volatile raster::cmds::RasterCHROMIUM*>(cmd_data);
+  GLuint raster_shm_id = static_cast<GLuint>(c.raster_shm_id);
+  GLuint raster_shm_offset = static_cast<GLuint>(c.raster_shm_offset);
+  GLuint raster_shm_size = static_cast<GLuint>(c.raster_shm_size);
+  GLuint font_shm_id = static_cast<GLuint>(c.font_shm_id);
+  GLuint font_shm_offset = static_cast<GLuint>(c.font_shm_offset);
+  GLuint font_shm_size = static_cast<GLuint>(c.font_shm_size);
+  return DoRasterCHROMIUM(raster_shm_id, raster_shm_offset, raster_shm_size,
+                          font_shm_id, font_shm_offset, font_shm_size);
 }
 
 void RasterDecoderImpl::DoEndRasterCHROMIUM() {
@@ -3256,13 +3278,20 @@ void RasterDecoderImpl::DoEndRasterCHROMIUM() {
     // scoped_shared_image_write_ can be nullptr if sk_surface_ was set by
     // SetUpForRasterCHROMIUMForTest.
     if (scoped_shared_image_write_) {
-      FlushSurface(scoped_shared_image_write_.get());
+      bool success = shared_context_state_->FlushWriteAccess(
+          scoped_shared_image_write_.get());
       // Flushing surface will cause vulkan command buffer to be recorded with
       // image layout transitions as necessary. Transitioning layout back to
       // desired need to be happening after.
       paint_op_shared_image_provider_->ApplyEndAccessState();
-      SubmitIfNecessary(std::move(end_semaphores_));
-      end_semaphores_.clear();
+      bool need_graphite_submit =
+          paint_op_shared_image_provider_->NeedGraphiteContextSubmit() ||
+          scoped_shared_image_write_->NeedGraphiteContextSubmit();
+      shared_context_state_->SubmitIfNecessary(std::move(end_semaphores_),
+                                               need_graphite_submit);
+      if (success && should_clear_shared_image_) {
+        shared_image_->SetCleared();
+      }
     } else {
       DCHECK(end_semaphores_.empty());
     }
@@ -3273,6 +3302,7 @@ void RasterDecoderImpl::DoEndRasterCHROMIUM() {
   scoped_shared_image_write_.reset();
   shared_image_.reset();
   paint_op_shared_image_provider_.reset();
+  should_clear_shared_image_ = false;
 
   // Test only path for SetUpForRasterCHROMIUMForTest.
   sk_surface_for_testing_.reset();
@@ -3355,7 +3385,7 @@ void RasterDecoderImpl::DoCreateTransferCacheEntryINTERNAL(
                                          entry_id),
           handle, use_gpu ? gr_context() : nullptr,
           use_gpu ? graphite_recorder() : nullptr,
-          base::make_span(data_memory, data_size))) {
+          base::span(data_memory, data_size))) {
     LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glCreateTransferCacheEntryINTERNAL",
                        "Failure to deserialize transfer cache entry.");
     return;
@@ -3429,7 +3459,6 @@ void RasterDecoderImpl::RestoreStateForAttrib(GLuint attrib_index,
 // Include the auto-generated part of this file. We split this because it means
 // we can easily edit the non-auto generated parts right here in this file
 // instead of having to edit some template or the code generator.
-#include "build/chromeos_buildflags.h"
 #include "gpu/command_buffer/service/raster_decoder_autogen.h"
 
 }  // namespace raster

@@ -25,12 +25,13 @@
 
 #include "libavutil/imgutils.h"
 #include "libavutil/internal.h"
+#include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/motion_vector.h"
 #include "libavutil/qsort.h"
 
 #include "avfilter.h"
-#include "internal.h"
+#include "filters.h"
 #include "video.h"
 #include "edge_common.h"
 
@@ -141,31 +142,11 @@ static int checkline(void *ctx, const unsigned char *src, int stride, int len, i
     return total;
 }
 
-static int checkline_edge(void *ctx, const unsigned char *src, int stride, int len, int bpp)
+static int checkline_edge(void *ctx, const unsigned char *src, int stride, int len)
 {
-    const uint16_t *src16 = (const uint16_t *)src;
-
-    switch (bpp) {
-    case 1:
-        while (--len >= 0) {
-            if (src[0]) return 0;
-            src += stride;
-        }
-        break;
-    case 2:
-        stride >>= 1;
-        while (--len >= 0) {
-            if (src16[0]) return 0;
-            src16 += stride;
-        }
-        break;
-    case 3:
-    case 4:
-        while (--len >= 0) {
-            if (src[0] || src[1] || src[2]) return 0;
-            src += stride;
-        }
-        break;
+    while (--len >= 0) {
+        if (src[0]) return 0;
+        src += stride;
     }
 
     return 1;
@@ -358,7 +339,7 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *frame)
 
 #define FIND_EDGE(DST, FROM, NOEND, INC, STEP0, STEP1, LEN)             \
     for (last_y = y = FROM; NOEND; y = y INC) {                         \
-        if (checkline_edge(ctx, tmpbuf + STEP0 * y, STEP1, LEN, bpp)) { \
+        if (checkline_edge(ctx, tmpbuf + STEP0 * y, STEP1, LEN)) {      \
             if (last_y INC == y) {                                      \
                 DST = y;                                                \
                 break;                                                  \
@@ -370,10 +351,10 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *frame)
         DST = y -(INC);                                                 \
     }
 
-                FIND_EDGE(s->y1, s->y1, y >=  0, -1, inw, bpp, scan_w);
-                FIND_EDGE(s->y2, s->y2, y < inh, +1, inw, bpp, scan_w);
-                FIND_EDGE(s->x1, s->x1, y >=  0, -1, bpp, inw, scan_h);
-                FIND_EDGE(s->x2, s->x2, y < inw, +1, bpp, inw, scan_h);
+                FIND_EDGE(s->y1, s->y1, y >=  0, -1, inw, 1, scan_w);
+                FIND_EDGE(s->y2, s->y2, y < inh, +1, inw, 1, scan_w);
+                FIND_EDGE(s->x1, s->x1, y >=  0, -1, 1, inw, scan_h);
+                FIND_EDGE(s->x2, s->x2, y < inw, +1, 1, inw, scan_h);
 
                 // queue bboxes
                 bboff = (s->frame_nb - 1) % s->window_size;
@@ -474,9 +455,9 @@ static const AVOption cropdetect_options[] = {
     { "skip",  "Number of initial frames to skip",                    OFFSET(skip),        AV_OPT_TYPE_INT, { .i64 = 2 },  0, INT_MAX, FLAGS },
     { "reset_count", "Recalculate the crop area after this many frames",OFFSET(reset_count),AV_OPT_TYPE_INT,{ .i64 = 0 },  0, INT_MAX, FLAGS },
     { "max_outliers", "Threshold count of outliers",                  OFFSET(max_outliers),AV_OPT_TYPE_INT, { .i64 = 0 },  0, INT_MAX, FLAGS },
-    { "mode", "set mode", OFFSET(mode), AV_OPT_TYPE_INT, {.i64=MODE_BLACK}, 0, MODE_NB-1, FLAGS, "mode" },
-        { "black",    "detect black pixels surrounding the video",     0, AV_OPT_TYPE_CONST, {.i64=MODE_BLACK},    INT_MIN, INT_MAX, FLAGS, "mode" },
-        { "mvedges",  "detect motion and edged surrounding the video", 0, AV_OPT_TYPE_CONST, {.i64=MODE_MV_EDGES}, INT_MIN, INT_MAX, FLAGS, "mode" },
+    { "mode", "set mode", OFFSET(mode), AV_OPT_TYPE_INT, {.i64=MODE_BLACK}, 0, MODE_NB-1, FLAGS, .unit = "mode" },
+        { "black",    "detect black pixels surrounding the video",     0, AV_OPT_TYPE_CONST, {.i64=MODE_BLACK},    INT_MIN, INT_MAX, FLAGS, .unit = "mode" },
+        { "mvedges",  "detect motion and edged surrounding the video", 0, AV_OPT_TYPE_CONST, {.i64=MODE_MV_EDGES}, INT_MIN, INT_MAX, FLAGS, .unit = "mode" },
     { "high", "Set high threshold for edge detection",                OFFSET(high),        AV_OPT_TYPE_FLOAT, {.dbl=25/255.}, 0, 1, FLAGS },
     { "low", "Set low threshold for edge detection",                  OFFSET(low),         AV_OPT_TYPE_FLOAT, {.dbl=15/255.}, 0, 1, FLAGS },
     { "mv_threshold", "motion vector threshold when estimating video window size", OFFSET(mv_threshold), AV_OPT_TYPE_INT, {.i64=8}, 0, 100, FLAGS},
@@ -494,16 +475,16 @@ static const AVFilterPad avfilter_vf_cropdetect_inputs[] = {
     },
 };
 
-const AVFilter ff_vf_cropdetect = {
-    .name          = "cropdetect",
-    .description   = NULL_IF_CONFIG_SMALL("Auto-detect crop size."),
+const FFFilter ff_vf_cropdetect = {
+    .p.name        = "cropdetect",
+    .p.description = NULL_IF_CONFIG_SMALL("Auto-detect crop size."),
+    .p.priv_class  = &cropdetect_class,
+    .p.flags       = AVFILTER_FLAG_SUPPORT_TIMELINE_GENERIC | AVFILTER_FLAG_METADATA_ONLY,
     .priv_size     = sizeof(CropDetectContext),
-    .priv_class    = &cropdetect_class,
     .init          = init,
     .uninit        = uninit,
     FILTER_INPUTS(avfilter_vf_cropdetect_inputs),
     FILTER_OUTPUTS(ff_video_default_filterpad),
     FILTER_PIXFMTS_ARRAY(pix_fmts),
-    .flags         = AVFILTER_FLAG_SUPPORT_TIMELINE_GENERIC | AVFILTER_FLAG_METADATA_ONLY,
     .process_command = process_command,
 };

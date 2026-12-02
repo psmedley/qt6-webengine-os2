@@ -18,16 +18,21 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/element.h"
-#include "third_party/blink/renderer/core/dom/node_computed_style.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
 #include "third_party/blink/renderer/core/editing/selection_template.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+#include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/html/html_object_element.h"
 #include "third_party/blink/renderer/core/html_element_type_helpers.h"
 #include "third_party/blink/renderer/core/inspector/inspector_trace_events.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
+#include "third_party/blink/renderer/core/layout/layout_result.h"
+#include "third_party/blink/renderer/core/layout/oof_positioned_node.h"
+#include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/page_animator.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
@@ -113,9 +118,16 @@ void DisplayLockContext::SetRequestedState(EContentVisibility state) {
   NotifyRenderAffectingStateChanged();
 
   // Since our state changed, check if we need to create a scoped force update
-  // object.
-  element_->GetDocument().GetDisplayLockDocumentState().ForceLockIfNeeded(
-      element_.Get());
+  // object. This is only needed if a lock is requested: there is nothing to
+  // force if we are unlocking. This matters, since DetachLayoutTree() requests
+  // an unlock, and it can be called during slot assignment recalc, where flat
+  // tree traversal (as done by ForceLockIfNeeded()) is not allowed. Such a
+  // traversal could recalc the slot assignment of another shadow root, while
+  // the assigned nodes of the slots being recalculated are not up to date.
+  if (state_ != EContentVisibility::kVisible) {
+    element_->GetDocument().GetDisplayLockDocumentState().ForceLockIfNeeded(
+        element_.Get());
+  }
 }
 
 const ComputedStyle* DisplayLockContext::AdjustElementStyle(
@@ -221,7 +233,8 @@ bool DisplayLockContext::NeedsLifecycleNotifications() const {
          render_affecting_state_[static_cast<int>(
              RenderAffectingState::kAutoStateUnlockedUntilLifecycle)] ||
          has_pending_subtree_checks_ || has_pending_clear_has_top_layer_ ||
-         has_pending_top_layer_check_;
+         has_pending_top_layer_check_ ||
+         anchor_positioning_render_state_may_have_changed_;
 }
 
 void DisplayLockContext::UpdateLifecycleNotificationRegistration() {
@@ -274,6 +287,23 @@ void DisplayLockContext::Lock() {
     MarkForStyleRecalcIfNeeded();
   }
 
+  // We need to notify the AX cache (if it exists) to update |element_|'s
+  // children in the AX cache.
+  if (AXObjectCache* cache = element_->GetDocument().ExistingAXObjectCache()) {
+    cache->ChildrenChanged(element_);
+  }
+
+  // If we have top layer elements in our subtree, we have to detach their
+  // layout objects, since otherwise they would be hoisted out of our subtree.
+  DetachDescendantTopLayerElements();
+
+  // Schedule ContentVisibilityAutoStateChange event if needed.
+  ScheduleStateChangeEventIfNeeded();
+
+  if (!element_->GetLayoutObject()) {
+    return;
+  }
+
   // TODO(vmpstr): Note when an 'auto' context gets locked, we should clear
   // the ancestor scroll anchors. This is a workaround for a behavior that
   // happens when the user quickly scrolls (e.g. scrollbar scrolls) into an
@@ -291,21 +321,6 @@ void DisplayLockContext::Lock() {
   // is a better way to solve this. In either case, we have to select a new
   // scroll anchor to get out of this behavior.
   element_->NotifyPriorityScrollAnchorStatusChanged();
-
-  // We need to notify the AX cache (if it exists) to update |element_|'s
-  // children in the AX cache.
-  if (AXObjectCache* cache = element_->GetDocument().ExistingAXObjectCache())
-    cache->ChildrenChanged(element_);
-
-  // If we have top layer elements in our subtree, we have to detach their
-  // layout objects, since otherwise they would be hoisted out of our subtree.
-  DetachDescendantTopLayerElements();
-
-  // Schedule ContentVisibilityAutoStateChange event if needed.
-  ScheduleStateChangeEventIfNeeded();
-
-  if (!element_->GetLayoutObject())
-    return;
 
   // If this element is a scroller, then stash its current scroll offset, so
   // that we can restore it when needed.
@@ -578,10 +593,10 @@ void DisplayLockContext::Unlock() {
         blocked_child_recalc_change_.ForceRecalcDescendants();
   }
 
-  // We also need to notify the AX cache (if it exists) to update the childrens
+  // We also need to notify the AX cache (if it exists) to update the children
   // of |element_| in the AX cache.
   if (auto* ax_cache = element_->GetDocument().ExistingAXObjectCache()) {
-    ax_cache->RemoveSubtreeWhenSafe(element_);
+    ax_cache->RemoveSubtree(element_);
   }
 
   // Schedule ContentVisibilityAutoStateChange event if needed.
@@ -718,6 +733,11 @@ bool DisplayLockContext::MarkAncestorsForPrePaintIfNeeded() {
       // update.
       layout_object->MarkBlockingWheelEventHandlerChanged();
     }
+    if (needs_soft_navigation_context_update_ ||
+        layout_object->SoftNavigationContextChanged() ||
+        layout_object->DescendantSoftNavigationContextChanged()) {
+      layout_object->MarkSoftNavigationContextChanged();
+    }
     return true;
   }
   return compositing_dirtied;
@@ -789,7 +809,8 @@ bool DisplayLockContext::IsElementDirtyForPrePaint() const {
            PrePaintTreeWalk::ObjectRequiresTreeBuilderContext(*layout_object) ||
            needs_prepaint_subtree_walk_ ||
            needs_effective_allowed_touch_action_update_ ||
-           needs_blocking_wheel_event_handler_update_;
+           needs_blocking_wheel_event_handler_update_ ||
+           needs_soft_navigation_context_update_;
   }
   return false;
 }
@@ -891,6 +912,27 @@ void DisplayLockContext::WillStartLifecycleUpdate(const LocalFrameView& view) {
 
   if (update_registration)
     UpdateLifecycleNotificationRegistration();
+}
+
+void DisplayLockContext::DidFinishLayout() {
+  if (!anchor_positioning_render_state_may_have_changed_) {
+    return;
+  }
+  anchor_positioning_render_state_may_have_changed_ = false;
+  UpdateLifecycleNotificationRegistration();
+  if (DescendantIsAnchorTargetFromOutsideDisplayLock()) {
+    SetAffectedByAnchorPositioning(true);
+  } else {
+    SetAffectedByAnchorPositioning(false);
+  }
+}
+
+void DisplayLockContext::SetAnchorPositioningRenderStateMayHaveChanged() {
+  if (anchor_positioning_render_state_may_have_changed_) {
+    return;
+  }
+  anchor_positioning_render_state_may_have_changed_ = true;
+  UpdateLifecycleNotificationRegistration();
 }
 
 void DisplayLockContext::NotifyWillDisconnect() {
@@ -1202,6 +1244,12 @@ void DisplayLockContext::SetRenderAffectingState(RenderAffectingState state,
           .ActivatableDisplayLocksForced()) {
     SetKeepUnlockedUntilLifecycleCount(1);
   }
+  // If we are changing state due to disappeared anchors, we're in a post-layout
+  // state and therefore can't dirty style. Wait until the next lifecycle
+  // starts.
+  if (state == RenderAffectingState::kDescendantIsAnchorTarget && !new_flag) {
+    SetKeepUnlockedUntilLifecycleCount(1);
+  }
 
   render_affecting_state_[static_cast<int>(state)] = new_flag;
   NotifyRenderAffectingStateChanged();
@@ -1232,12 +1280,48 @@ void DisplayLockContext::NotifyRenderAffectingStateChanged() {
         !state(RenderAffectingState::kAutoStateUnlockedUntilLifecycle) &&
         !state(RenderAffectingState::kAutoUnlockedForPrint) &&
         !state(RenderAffectingState::kSubtreeHasTopLayerElement) &&
-        !state(RenderAffectingState::kDescendantIsViewTransitionElement)));
+        !state(RenderAffectingState::kDescendantIsViewTransitionElement) &&
+        !state(RenderAffectingState::kDescendantIsAnchorTarget)));
 
   if (should_be_locked && !IsLocked())
     Lock();
   else if (!should_be_locked && IsLocked())
     Unlock();
+}
+
+bool DisplayLockContext::DescendantIsAnchorTargetFromOutsideDisplayLock() {
+  for (auto* obj = element_->GetLayoutObject(); obj; obj = obj->Container()) {
+    if (const auto* ancestor_box = DynamicTo<LayoutBox>(obj)) {
+      // Return true if any out-of-flow positioned elements below this
+      // ancestor are anchored to elements below the display lock.
+      for (const PhysicalBoxFragment& fragment :
+           ancestor_box->PhysicalFragments()) {
+        // Early out if there are no anchor targets in the subtree.
+        if (!fragment.HasAnchorQuery()) {
+          return false;
+        }
+        // Early out if there are not OOF children.
+        if (!fragment.HasOutOfFlowFragmentChild()) {
+          continue;
+        }
+        for (const PhysicalFragmentLink& fragment_child : fragment.Children()) {
+          // Skip non-OOF children.
+          if (!fragment_child->IsOutOfFlowPositioned()) {
+            continue;
+          }
+          if (auto* box = DynamicTo<LayoutBox>(
+                  fragment_child->GetMutableLayoutObject())) {
+            if (auto* display_locks = box->DisplayLocksAffectedByAnchors()) {
+              if (display_locks->find(element_) != display_locks->end()) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return false;
 }
 
 void DisplayLockContext::Trace(Visitor* visitor) const {
@@ -1268,6 +1352,10 @@ const char* DisplayLockContext::RenderAffectingStateName(int state) const {
       return "SubtreeHasTopLayerElement";
     case RenderAffectingState::kDescendantIsViewTransitionElement:
       return "DescendantIsViewTransitionElement";
+    case RenderAffectingState::kDescendantIsAnchorTarget:
+      return "kDescendantIsAnchorTarget";
+    case RenderAffectingState::kHasScrollerWithScrollMarkerGroup:
+      return "kHasScrollerWithScrollMarkerGroup";
     case RenderAffectingState::kNumRenderAffectingStates:
       break;
   }
@@ -1293,14 +1381,16 @@ void DisplayLockContext::StashScrollOffsetIfAvailable() {
     // Only store the offset if it's non-zero. This is because scroll
     // restoration has a small performance implication and restoring to a zero
     // offset is the same as not restoring it.
-    if (!offset.IsZero())
+    if (!offset.IsZero()) {
       stashed_scroll_offset_.emplace(offset);
+    }
   }
 }
 
 void DisplayLockContext::RestoreScrollOffsetIfStashed() {
-  if (!stashed_scroll_offset_.has_value())
+  if (!stashed_scroll_offset_.has_value()) {
     return;
+  }
 
   // Restore the offset and reset the value.
   if (auto* area = GetScrollableArea(element_)) {
@@ -1317,6 +1407,15 @@ bool DisplayLockContext::HasStashedScrollOffset() const {
 bool DisplayLockContext::ActivatableDisplayLocksForced() const {
   return document_->GetDisplayLockDocumentState()
       .ActivatableDisplayLocksForced();
+}
+
+void DisplayLockContext::SetAffectedByAnchorPositioning(bool val) {
+  SetRenderAffectingState(RenderAffectingState::kDescendantIsAnchorTarget, val);
+}
+
+bool DisplayLockContext::IsScreenReaderActive() const {
+  return document_->ExistingAXObjectCache() &&
+         document_->ExistingAXObjectCache()->IsScreenReaderActive();
 }
 
 }  // namespace blink

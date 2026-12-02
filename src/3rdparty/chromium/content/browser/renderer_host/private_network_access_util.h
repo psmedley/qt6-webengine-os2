@@ -19,7 +19,9 @@ struct PolicyContainerPolicies;
 enum class PrivateNetworkRequestContext {
   kSubresource,  // Subresource fetches initiated by documents.
   kWorker,  // Worker script fetches/updates or fetches within worker scripts.
-  kNavigation,  // Navigation fetches
+  kMainFrameNavigation,    // Main frame navigation fetches.
+  kSubframeNavigation,     // Subframe navigation fetches (e.g., iframe).
+  kFencedFrameNavigation,  // Navigation of a fenced frame.
 };
 
 // Returns the policy to use for private network requests fetched by a client
@@ -28,13 +30,19 @@ enum class PrivateNetworkRequestContext {
 // `ip_address_space` identifies the IP address space of the request client.
 // `is_web_secure_context` specifies whether the request client is a secure
 // context or not.
-// `private_network_request_context` specifies what this request is about. For
-// example, requests made from workers can have different policies from normal
-// subresource requests.
+// `allow_on_non_secure_context` specifies whether we allow local network
+// requests on non-secure contexts. Note: this only applies to local network
+// access requests, not private network access requests, and having this be true
+// means that while we still allow the requests, they still need to pass
+// permissions checks.
+// `private_network_request_context` specifies what this
+// request is about. For example, requests made from workers can have different
+// policies from normal subresource requests.
 network::mojom::PrivateNetworkRequestPolicy CONTENT_EXPORT
 DerivePrivateNetworkRequestPolicy(
     network::mojom::IPAddressSpace ip_address_space,
     bool is_web_secure_context,
+    bool allow_on_non_secure_context,
     PrivateNetworkRequestContext private_network_request_context);
 
 // Convenience overload to directly compute this from the client's `policies`.
@@ -58,7 +66,7 @@ network::mojom::ClientSecurityStatePtr CONTENT_EXPORT DeriveClientSecurityState(
 // `url` the response URL.
 // `response_head` identifies the response headers received which may be
 // nullptr. `client` exposes the embedder API which may be nullptr.
-network::mojom::IPAddressSpace CalculateIPAddressSpace(
+CONTENT_EXPORT network::mojom::IPAddressSpace CalculateIPAddressSpace(
     const GURL& url,
     network::mojom::URLResponseHead* response_head,
     ContentBrowserClient* client);
@@ -68,4 +76,4 @@ network::mojom::PrivateNetworkRequestPolicy OverrideBlockWithWarn(
 
 }  // namespace content
 
-#endif  //  CONTENT_BROWSER_RENDERER_HOST_PRIVATE_NETWORK_ACCESS_UTIL_H_
+#endif  // CONTENT_BROWSER_RENDERER_HOST_PRIVATE_NETWORK_ACCESS_UTIL_H_

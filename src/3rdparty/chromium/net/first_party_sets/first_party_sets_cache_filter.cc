@@ -4,6 +4,8 @@
 
 #include "net/first_party_sets/first_party_sets_cache_filter.h"
 
+#include "base/containers/map_util.h"
+
 namespace net {
 
 FirstPartySetsCacheFilter::MatchInfo::MatchInfo() = default;
@@ -13,10 +15,8 @@ FirstPartySetsCacheFilter::MatchInfo::MatchInfo(
 
 FirstPartySetsCacheFilter::MatchInfo::MatchInfo::~MatchInfo() = default;
 
-#if !BUILDFLAG(IS_MAC_13)
 bool FirstPartySetsCacheFilter::MatchInfo::operator==(
     const FirstPartySetsCacheFilter::MatchInfo& other) const = default;
-#endif
 
 FirstPartySetsCacheFilter::FirstPartySetsCacheFilter() = default;
 FirstPartySetsCacheFilter::FirstPartySetsCacheFilter(
@@ -33,10 +33,8 @@ FirstPartySetsCacheFilter& FirstPartySetsCacheFilter::operator=(
 
 FirstPartySetsCacheFilter::~FirstPartySetsCacheFilter() = default;
 
-#if !BUILDFLAG(IS_MAC_13)
 bool FirstPartySetsCacheFilter::operator==(
     const FirstPartySetsCacheFilter& other) const = default;
-#endif
 
 FirstPartySetsCacheFilter FirstPartySetsCacheFilter::Clone() const {
   return FirstPartySetsCacheFilter(filter_, browser_run_id_);
@@ -47,8 +45,9 @@ FirstPartySetsCacheFilter::MatchInfo FirstPartySetsCacheFilter::GetMatchInfo(
   FirstPartySetsCacheFilter::MatchInfo res;
   if (browser_run_id_ > 0) {
     res.browser_run_id = browser_run_id_;
-    if (const auto it = filter_.find(site); it != filter_.end())
-      res.clear_at_run_id = it->second;
+    if (const int64_t* run_id = base::FindOrNull(filter_, site); run_id) {
+      res.clear_at_run_id = *run_id;
+    }
   }
   return res;
 }

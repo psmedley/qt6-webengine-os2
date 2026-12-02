@@ -55,7 +55,6 @@ VideoCaptureBufferPoolImpl::DuplicateAsUnsafeRegion(int buffer_id) {
   VideoCaptureBufferTracker* tracker = GetTracker(buffer_id);
   if (!tracker) {
     NOTREACHED() << "Invalid buffer_id.";
-    return {};
   }
   return tracker->DuplicateAsUnsafeRegion();
 }
@@ -67,7 +66,6 @@ VideoCaptureBufferPoolImpl::GetHandleForInProcessAccess(int buffer_id) {
   VideoCaptureBufferTracker* tracker = GetTracker(buffer_id);
   if (!tracker) {
     NOTREACHED() << "Invalid buffer_id.";
-    return nullptr;
   }
 
   return tracker->GetMemoryMappedAccess();
@@ -79,7 +77,6 @@ gfx::GpuMemoryBufferHandle VideoCaptureBufferPoolImpl::GetGpuMemoryBufferHandle(
   VideoCaptureBufferTracker* tracker = GetTracker(buffer_id);
   if (!tracker) {
     NOTREACHED() << "Invalid buffer_id.";
-    return gfx::GpuMemoryBufferHandle();
   }
 
   return tracker->GetGpuMemoryBufferHandle();
@@ -91,7 +88,7 @@ VideoCaptureBufferType VideoCaptureBufferPoolImpl::GetBufferType(
 
   VideoCaptureBufferTracker* tracker = GetTracker(buffer_id);
   if (!tracker) {
-    NOTREACHED_NORETURN() << "Unrecognized buffer id, buffer_id=" << buffer_id;
+    NOTREACHED() << "Unrecognized buffer id, buffer_id=" << buffer_id;
   }
 
   return tracker->GetBufferType();
@@ -116,7 +113,6 @@ void VideoCaptureBufferPoolImpl::RelinquishProducerReservation(int buffer_id) {
   VideoCaptureBufferTracker* tracker = GetTracker(buffer_id);
   if (!tracker) {
     NOTREACHED() << "Invalid buffer_id.";
-    return;
   }
   tracker->SetHeldByProducer(false);
 }
@@ -142,7 +138,8 @@ VideoCaptureBufferPoolImpl::ReserveIdForExternalBuffer(
       continue;
     }
 
-    if (tracker->IsSameGpuMemoryBuffer(buffer.handle)) {
+    if (it->first > last_invalidated_id_ &&
+        tracker->IsSameGpuMemoryBuffer(buffer.handle)) {
       tracker->SetHeldByProducer(true);
       tracker->UpdateExternalData(std::move(buffer));
       *buffer_id = it->first;
@@ -195,7 +192,6 @@ void VideoCaptureBufferPoolImpl::HoldForConsumers(int buffer_id,
   VideoCaptureBufferTracker* tracker = GetTracker(buffer_id);
   if (!tracker) {
     NOTREACHED() << "Invalid buffer_id.";
-    return;
   }
   tracker->AddConsumerHolds(num_clients);
   // Note: The buffer will stay held by the producer until
@@ -209,7 +205,6 @@ void VideoCaptureBufferPoolImpl::RelinquishConsumerHold(int buffer_id,
   VideoCaptureBufferTracker* tracker = GetTracker(buffer_id);
   if (!tracker) {
     NOTREACHED() << "Invalid buffer_id.";
-    return;
   }
   tracker->RemoveConsumerHolds(num_clients);
 }
@@ -223,6 +218,11 @@ double VideoCaptureBufferPoolImpl::GetBufferPoolUtilization() const {
       ++num_buffers_held;
   }
   return static_cast<double>(num_buffers_held) / count_;
+}
+
+void VideoCaptureBufferPoolImpl::InvalidateBuffers() {
+  base::AutoLock lock(lock_);
+  last_invalidated_id_ = next_buffer_id_ - 1;
 }
 
 VideoCaptureDevice::Client::ReserveResult
@@ -244,7 +244,8 @@ VideoCaptureBufferPoolImpl::ReserveForProducerInternal(
   for (auto it = trackers_.begin(); it != trackers_.end(); ++it) {
     VideoCaptureBufferTracker* const tracker = it->second.get();
     if (!tracker->IsHeldByProducerOrConsumer()) {
-      if (tracker->IsReusableForFormat(dimensions, pixel_format, strides)) {
+      if (it->first > last_invalidated_id_ &&
+          tracker->IsReusableForFormat(dimensions, pixel_format, strides)) {
         // Reuse this buffer
         tracker->SetHeldByProducer(true);
         tracker->set_frame_feedback_id(frame_feedback_id);

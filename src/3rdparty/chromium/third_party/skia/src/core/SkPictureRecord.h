@@ -24,6 +24,7 @@
 #include "include/core/SkTextBlob.h"
 #include "include/core/SkVertices.h"
 #include "include/private/base/SkAssert.h"
+#include "include/private/base/SkDebug.h"
 #include "include/private/base/SkTArray.h"
 #include "include/private/base/SkTDArray.h"
 #include "include/private/base/SkTo.h"
@@ -209,7 +210,7 @@ protected:
 
     void onDrawTextBlob(const SkTextBlob* blob, SkScalar x, SkScalar y,
                                 const SkPaint& paint) override;
-    void onDrawSlug(const sktext::gpu::Slug* slug) override;
+    void onDrawSlug(const sktext::gpu::Slug* slug, const SkPaint& paint) override;
     void onDrawPatch(const SkPoint cubics[12], const SkColor colors[4],
                      const SkPoint texCoords[4], SkBlendMode, const SkPaint& paint) override;
 
@@ -271,8 +272,10 @@ protected:
 private:
     skia_private::TArray<SkPaint>  fPaints;
 
+    // Narrowing the 64-bit generation ID to uint32_t via SkGoodHash is safe for hash table
+    // bucket distribution; THashMap resolves any collisions using SkPath::operator==.
     struct PathHash {
-        uint32_t operator()(const SkPath& p) { return p.getGenerationID(); }
+        uint32_t operator()(const SkPath& p) { return SkGoodHash()(p.getGenerationID()); }
     };
     skia_private::THashMap<SkPath, int, PathHash> fPaths;
 

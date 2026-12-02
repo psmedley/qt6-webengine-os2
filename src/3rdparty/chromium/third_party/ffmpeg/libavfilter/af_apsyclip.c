@@ -19,12 +19,12 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/tx.h"
 #include "audio.h"
 #include "avfilter.h"
 #include "filters.h"
-#include "internal.h"
 
 typedef struct AudioPsyClipContext {
     const AVClass *class;
@@ -454,12 +454,12 @@ static void feed(AVFilterContext *ctx, int ch,
         s->itx_fn(s->itx_ctx[ch], clipping_delta, spectrum_buf, sizeof(AVComplexFloat));
         c2r(clipping_delta, s->fft_size);
 
-        for (int i = 0; i < s->fft_size; i++)
-            clipping_delta[i] /= s->fft_size;
+        for (int j = 0; j < s->fft_size; j++)
+            clipping_delta[j] /= s->fft_size;
 
         peak = 0;
-        for (int i = 0; i < s->fft_size; i++)
-            peak = FFMAX(peak, FFABS((windowed_frame[i] + clipping_delta[i]) * s->inv_window[i]));
+        for (int j = 0; j < s->fft_size; j++)
+            peak = FFMAX(peak, FFABS((windowed_frame[j] + clipping_delta[j]) * s->inv_window[j]));
         peak *= clip_level_inv;
 
         // Automatically adjust mask_curve as necessary to reach peak target
@@ -485,8 +485,8 @@ static void feed(AVFilterContext *ctx, int ch,
 
         // Be less strict in the next iteration.
         // This helps with peak control.
-        for (int i = 0; i < s->fft_size / 2 + 1; i++)
-            mask_curve[i] *= mask_curve_shift;
+        for (int j = 0; j < s->fft_size / 2 + 1; j++)
+            mask_curve[j] *= mask_curve_shift;
     }
 
     // do overlap & add
@@ -532,8 +532,8 @@ static int psy_channels(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs)
 {
     AudioPsyClipContext *s = ctx->priv;
     AVFrame *out = arg;
-    const int start = (out->ch_layout.nb_channels * jobnr) / nb_jobs;
-    const int end = (out->ch_layout.nb_channels * (jobnr+1)) / nb_jobs;
+    const int start = ff_slice_pos(out->ch_layout.nb_channels, jobnr, nb_jobs);
+    const int end = ff_slice_pos(out->ch_layout.nb_channels, jobnr + 1, nb_jobs);
 
     for (int ch = start; ch < end; ch++)
         psy_channel(ctx, s->in, out, ch);
@@ -637,17 +637,17 @@ static const AVFilterPad inputs[] = {
     },
 };
 
-const AVFilter ff_af_apsyclip = {
-    .name            = "apsyclip",
-    .description     = NULL_IF_CONFIG_SMALL("Audio Psychoacoustic Clipper."),
+const FFFilter ff_af_apsyclip = {
+    .p.name          = "apsyclip",
+    .p.description   = NULL_IF_CONFIG_SMALL("Audio Psychoacoustic Clipper."),
+    .p.priv_class    = &apsyclip_class,
+    .p.flags         = AVFILTER_FLAG_SUPPORT_TIMELINE_INTERNAL |
+                       AVFILTER_FLAG_SLICE_THREADS,
     .priv_size       = sizeof(AudioPsyClipContext),
-    .priv_class      = &apsyclip_class,
     .uninit          = uninit,
     FILTER_INPUTS(inputs),
     FILTER_OUTPUTS(ff_audio_default_filterpad),
     FILTER_SINGLE_SAMPLEFMT(AV_SAMPLE_FMT_FLTP),
-    .flags           = AVFILTER_FLAG_SUPPORT_TIMELINE_INTERNAL |
-                       AVFILTER_FLAG_SLICE_THREADS,
     .activate        = activate,
     .process_command = ff_filter_process_command,
 };

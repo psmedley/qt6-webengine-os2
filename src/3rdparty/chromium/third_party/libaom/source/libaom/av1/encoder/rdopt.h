@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2016, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -158,6 +158,32 @@ void av1_nonrd_pick_inter_mode_sb(struct AV1_COMP *cpi,
                                   struct RD_STATS *rd_cost, BLOCK_SIZE bsize,
                                   PICK_MODE_CONTEXT *ctx);
 
+/*!\brief Sets the mode of a SEG_LVL_SKIP block for non-RD, without a search.
+ *
+ * \ingroup nonrd_mode_search
+ * Used for blocks in a skip segment, set by the active map or by an ROI map.
+ * The block is coded as inter GLOBALMV from the segment reference, or from
+ * LAST_FRAME if the segment has none, with no residual. The decoder infers
+ * the mode, the reference and skip. The motion mode is still coded, so its
+ * inputs are derived from the neighbors the same way the decoder does it.
+ *
+ * \param[in]    cpi            Top-level encoder structure
+ * \param[in]    x              Pointer to structure holding all the data for
+ *                              the current macroblock
+ * \param[in]    rd_cost        Struct to keep track of the RD information
+ * \param[in]    bsize          Current block size
+ * \param[in]    ctx            Structure to hold snapshot of coding context
+ *                              during the mode picking process
+ *
+ * \remark Nothing is returned. The MB_MODE_INFO struct inside x and ctx are
+ * set to the mode above, and rd_cost is set to zero rate and distortion.
+ */
+void av1_nonrd_pick_inter_mode_sb_seg_skip(const struct AV1_COMP *cpi,
+                                           struct macroblock *x,
+                                           struct RD_STATS *rd_cost,
+                                           BLOCK_SIZE bsize,
+                                           PICK_MODE_CONTEXT *ctx);
+
 void av1_rd_pick_inter_mode_sb_seg_skip(
     const struct AV1_COMP *cpi, struct TileDataEnc *tile_data,
     struct macroblock *x, int mi_row, int mi_col, struct RD_STATS *rd_cost,
@@ -166,17 +192,17 @@ void av1_rd_pick_inter_mode_sb_seg_skip(
 void av1_inter_mode_data_init(struct TileDataEnc *tile_data);
 void av1_inter_mode_data_fit(TileDataEnc *tile_data, int rdmult);
 
-static INLINE int coded_to_superres_mi(int mi_col, int denom) {
+static inline int coded_to_superres_mi(int mi_col, int denom) {
   return (mi_col * denom + SCALE_NUMERATOR / 2) / SCALE_NUMERATOR;
 }
 
-static INLINE int av1_encoder_get_relative_dist(int a, int b) {
+static inline int av1_encoder_get_relative_dist(int a, int b) {
   assert(a >= 0 && b >= 0);
   return (a - b);
 }
 
 // This function will return number of mi's in a superblock.
-static INLINE int av1_get_sb_mi_size(const AV1_COMMON *const cm) {
+static inline int av1_get_sb_mi_size(const AV1_COMMON *const cm) {
   const int mi_alloc_size_1d = mi_size_wide[cm->mi_params.mi_alloc_bsize];
   int sb_mi_rows =
       (mi_size_wide[cm->seq_params->sb_size] + mi_alloc_size_1d - 1) /
@@ -190,7 +216,7 @@ static INLINE int av1_get_sb_mi_size(const AV1_COMMON *const cm) {
 
 // This function prunes the mode if either of the reference frame falls in the
 // pruning list
-static INLINE int prune_ref(const MV_REFERENCE_FRAME *const ref_frame,
+static inline int prune_ref(const MV_REFERENCE_FRAME *const ref_frame,
                             const unsigned int *const ref_display_order_hint,
                             const unsigned int frame_display_order_hint,
                             const int *ref_frame_list) {
@@ -208,7 +234,7 @@ static INLINE int prune_ref(const MV_REFERENCE_FRAME *const ref_frame,
   return 0;
 }
 
-static INLINE int has_closest_ref_frames(const MV_REFERENCE_FRAME *ref_frame,
+static inline int has_closest_ref_frames(const MV_REFERENCE_FRAME *ref_frame,
                                          int8_t closest_past_ref,
                                          int8_t closest_future_ref) {
   int has_closest_past_ref =
@@ -218,7 +244,7 @@ static INLINE int has_closest_ref_frames(const MV_REFERENCE_FRAME *ref_frame,
   return (has_closest_past_ref && has_closest_future_ref);
 }
 
-static INLINE int has_best_pred_mv_sad(const MV_REFERENCE_FRAME *ref_frame,
+static inline int has_best_pred_mv_sad(const MV_REFERENCE_FRAME *ref_frame,
                                        const MACROBLOCK *const x) {
   int has_best_past_pred_mv_sad = 0;
   int has_best_future_pred_mv_sad = 0;
@@ -233,7 +259,7 @@ static INLINE int has_best_pred_mv_sad(const MV_REFERENCE_FRAME *ref_frame,
   return (has_best_past_pred_mv_sad && has_best_future_pred_mv_sad);
 }
 
-static INLINE int prune_ref_by_selective_ref_frame(
+static inline int prune_ref_by_selective_ref_frame(
     const AV1_COMP *const cpi, const MACROBLOCK *const x,
     const MV_REFERENCE_FRAME *const ref_frame,
     const unsigned int *const ref_display_order_hint) {
@@ -291,11 +317,18 @@ static INLINE int prune_ref_by_selective_ref_frame(
     int closest_ref_frames = has_closest_ref_frames(
         ref_frame, cpi->ref_frame_dist_info.nearest_past_ref,
         cpi->ref_frame_dist_info.nearest_future_ref);
-    if (closest_ref_frames == 0) {
+    const int ref_idx0 = ref_frame[0] - LAST_FRAME;
+    const int ref_idx1 = ref_frame[1] - LAST_FRAME;
+    const int keep_comp_ref_pair_mask =
+        (cpi->keep_comp_ref_frame_mask & (1 << ref_idx0)) &&
+        (cpi->keep_comp_ref_frame_mask & (1 << ref_idx1));
+
+    // Don't prune references frame pairs which are important or closest.
+    if (!(keep_comp_ref_pair_mask || closest_ref_frames)) {
       // Prune reference frames which are not the closest to the current frame.
-      if (sf->inter_sf.prune_comp_ref_frames >= 2) {
+      if (sf->inter_sf.prune_comp_ref_frames >= 3) {
         return 1;
-      } else if (sf->inter_sf.prune_comp_ref_frames == 1) {
+      } else if (sf->inter_sf.prune_comp_ref_frames >= 1) {
         // Prune reference frames with non minimum pred_mv_sad.
         if (has_best_pred_mv_sad(ref_frame, x) == 0) return 1;
       }
@@ -307,7 +340,7 @@ static INLINE int prune_ref_by_selective_ref_frame(
 
 // This function will copy the best reference mode information from
 // MB_MODE_INFO_EXT to MB_MODE_INFO_EXT_FRAME.
-static INLINE void av1_copy_mbmi_ext_to_mbmi_ext_frame(
+static inline void av1_copy_mbmi_ext_to_mbmi_ext_frame(
     MB_MODE_INFO_EXT_FRAME *mbmi_ext_best,
     const MB_MODE_INFO_EXT *const mbmi_ext, uint8_t ref_frame_type) {
   memcpy(mbmi_ext_best->ref_mv_stack, mbmi_ext->ref_mv_stack[ref_frame_type],

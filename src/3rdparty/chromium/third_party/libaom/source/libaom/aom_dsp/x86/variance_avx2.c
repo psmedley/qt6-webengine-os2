@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2016, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -16,17 +16,17 @@
 #include "aom_dsp/x86/masked_variance_intrin_ssse3.h"
 #include "aom_dsp/x86/synonyms.h"
 
-static INLINE __m128i mm256_add_hi_lo_epi16(const __m256i val) {
+static inline __m128i mm256_add_hi_lo_epi16(const __m256i val) {
   return _mm_add_epi16(_mm256_castsi256_si128(val),
                        _mm256_extractf128_si256(val, 1));
 }
 
-static INLINE __m128i mm256_add_hi_lo_epi32(const __m256i val) {
+static inline __m128i mm256_add_hi_lo_epi32(const __m256i val) {
   return _mm_add_epi32(_mm256_castsi256_si128(val),
                        _mm256_extractf128_si256(val, 1));
 }
 
-static INLINE void variance_kernel_avx2(const __m256i src, const __m256i ref,
+static inline void variance_kernel_avx2(const __m256i src, const __m256i ref,
                                         __m256i *const sse,
                                         __m256i *const sum) {
   const __m256i adj_sub = _mm256_set1_epi16((short)0xff01);  // (1,-1)
@@ -46,7 +46,7 @@ static INLINE void variance_kernel_avx2(const __m256i src, const __m256i ref,
   *sse = _mm256_add_epi32(*sse, _mm256_add_epi32(madd0, madd1));
 }
 
-static INLINE int variance_final_from_32bit_sum_avx2(__m256i vsse, __m128i vsum,
+static inline int variance_final_from_32bit_sum_avx2(__m256i vsse, __m128i vsum,
                                                      unsigned int *const sse) {
   // extract the low lane and add it to the high lane
   const __m128i sse_reg_128 = mm256_add_hi_lo_epi32(vsse);
@@ -63,7 +63,7 @@ static INLINE int variance_final_from_32bit_sum_avx2(__m256i vsse, __m128i vsum,
 }
 
 // handle pixels (<= 512)
-static INLINE int variance_final_512_avx2(__m256i vsse, __m256i vsum,
+static inline int variance_final_512_avx2(__m256i vsse, __m256i vsum,
                                           unsigned int *const sse) {
   // extract the low lane and add it to the high lane
   const __m128i vsum_128 = mm256_add_hi_lo_epi16(vsum);
@@ -73,7 +73,7 @@ static INLINE int variance_final_512_avx2(__m256i vsse, __m256i vsum,
 }
 
 // handle 1024 pixels (32x32, 16x64, 64x16)
-static INLINE int variance_final_1024_avx2(__m256i vsse, __m256i vsum,
+static inline int variance_final_1024_avx2(__m256i vsse, __m256i vsum,
                                            unsigned int *const sse) {
   // extract the low lane and add it to the high lane
   const __m128i vsum_128 = mm256_add_hi_lo_epi16(vsum);
@@ -83,7 +83,7 @@ static INLINE int variance_final_1024_avx2(__m256i vsse, __m256i vsum,
   return variance_final_from_32bit_sum_avx2(vsse, vsum_64, sse);
 }
 
-static INLINE __m256i sum_to_32bit_avx2(const __m256i sum) {
+static inline __m256i sum_to_32bit_avx2(const __m256i sum) {
   const __m256i sum_lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(sum));
   const __m256i sum_hi =
       _mm256_cvtepi16_epi32(_mm256_extractf128_si256(sum, 1));
@@ -91,14 +91,14 @@ static INLINE __m256i sum_to_32bit_avx2(const __m256i sum) {
 }
 
 // handle 2048 pixels (32x64, 64x32)
-static INLINE int variance_final_2048_avx2(__m256i vsse, __m256i vsum,
+static inline int variance_final_2048_avx2(__m256i vsse, __m256i vsum,
                                            unsigned int *const sse) {
   vsum = sum_to_32bit_avx2(vsum);
   const __m128i vsum_128 = mm256_add_hi_lo_epi32(vsum);
   return variance_final_from_32bit_sum_avx2(vsse, vsum_128, sse);
 }
 
-static INLINE void variance16_kernel_avx2(
+static inline void variance16_kernel_avx2(
     const uint8_t *const src, const int src_stride, const uint8_t *const ref,
     const int ref_stride, __m256i *const sse, __m256i *const sum) {
   const __m128i s0 = _mm_loadu_si128((__m128i const *)(src + 0 * src_stride));
@@ -110,7 +110,7 @@ static INLINE void variance16_kernel_avx2(
   variance_kernel_avx2(s, r, sse, sum);
 }
 
-static INLINE void variance32_kernel_avx2(const uint8_t *const src,
+static inline void variance32_kernel_avx2(const uint8_t *const src,
                                           const uint8_t *const ref,
                                           __m256i *const sse,
                                           __m256i *const sum) {
@@ -119,7 +119,7 @@ static INLINE void variance32_kernel_avx2(const uint8_t *const src,
   variance_kernel_avx2(s, r, sse, sum);
 }
 
-static INLINE void variance16_avx2(const uint8_t *src, const int src_stride,
+static inline void variance16_avx2(const uint8_t *src, const int src_stride,
                                    const uint8_t *ref, const int ref_stride,
                                    const int h, __m256i *const vsse,
                                    __m256i *const vsum) {
@@ -132,7 +132,7 @@ static INLINE void variance16_avx2(const uint8_t *src, const int src_stride,
   }
 }
 
-static INLINE void variance32_avx2(const uint8_t *src, const int src_stride,
+static inline void variance32_avx2(const uint8_t *src, const int src_stride,
                                    const uint8_t *ref, const int ref_stride,
                                    const int h, __m256i *const vsse,
                                    __m256i *const vsum) {
@@ -145,7 +145,7 @@ static INLINE void variance32_avx2(const uint8_t *src, const int src_stride,
   }
 }
 
-static INLINE void variance64_avx2(const uint8_t *src, const int src_stride,
+static inline void variance64_avx2(const uint8_t *src, const int src_stride,
                                    const uint8_t *ref, const int ref_stride,
                                    const int h, __m256i *const vsse,
                                    __m256i *const vsum) {
@@ -159,7 +159,7 @@ static INLINE void variance64_avx2(const uint8_t *src, const int src_stride,
   }
 }
 
-static INLINE void variance128_avx2(const uint8_t *src, const int src_stride,
+static inline void variance128_avx2(const uint8_t *src, const int src_stride,
                                     const uint8_t *ref, const int ref_stride,
                                     const int h, __m256i *const vsse,
                                     __m256i *const vsum) {
@@ -234,19 +234,21 @@ unsigned int aom_mse16x16_avx2(const uint8_t *src, int src_stride,
   return *sse;
 }
 
-static INLINE __m256i mm256_loadu2(const uint8_t *p0, const uint8_t *p1) {
+static inline __m256i mm256_loadu2(const uint8_t *p0, const uint8_t *p1) {
   const __m256i d =
       _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)p1));
   return _mm256_insertf128_si256(d, _mm_loadu_si128((const __m128i *)p0), 1);
 }
 
-static INLINE __m256i mm256_loadu2_16(const uint16_t *p0, const uint16_t *p1) {
+#if CONFIG_AV1_HIGHBITDEPTH
+static inline __m256i mm256_loadu2_16(const uint16_t *p0, const uint16_t *p1) {
   const __m256i d =
       _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)p1));
   return _mm256_insertf128_si256(d, _mm_loadu_si128((const __m128i *)p0), 1);
 }
+#endif  // CONFIG_AV1_HIGHBITDEPTH
 
-static INLINE void comp_mask_pred_line_avx2(const __m256i s0, const __m256i s1,
+static inline void comp_mask_pred_line_avx2(const __m256i s0, const __m256i s1,
                                             const __m256i a,
                                             uint8_t *comp_pred) {
   const __m256i alpha_max = _mm256_set1_epi8(AOM_BLEND_A64_MAX_ALPHA);
@@ -408,7 +410,8 @@ void aom_comp_mask_pred_avx2(uint8_t *comp_pred, const uint8_t *pred, int width,
   }
 }
 
-static INLINE __m256i highbd_comp_mask_pred_line_avx2(const __m256i s0,
+#if CONFIG_AV1_HIGHBITDEPTH
+static inline __m256i highbd_comp_mask_pred_line_avx2(const __m256i s0,
                                                       const __m256i s1,
                                                       const __m256i a) {
   const __m256i alpha_max = _mm256_set1_epi16((1 << AOM_BLEND_A64_ROUND_BITS));
@@ -517,9 +520,10 @@ void aom_highbd_comp_mask_pred_avx2(uint8_t *comp_pred8, const uint8_t *pred8,
     } while (i < height);
   }
 }
+#endif  // CONFIG_AV1_HIGHBITDEPTH
 
-uint64_t aom_mse_4xh_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
-                                int sstride, int h) {
+static uint64_t mse_4xh_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
+                                   int sstride, int h) {
   uint64_t sum = 0;
   __m128i dst0_4x8, dst1_4x8, dst2_4x8, dst3_4x8, dst_16x8;
   __m128i src0_4x16, src1_4x16, src2_4x16, src3_4x16;
@@ -575,8 +579,9 @@ uint64_t aom_mse_4xh_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
 // In src buffer, each 4x4 block in a 32x32 filter block is stored sequentially.
 // Hence src_blk_stride is same as block width. Whereas dst buffer is a frame
 // buffer, thus dstride is a frame level stride.
-uint64_t aom_mse_4xh_quad_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
-                                     int src_blk_stride, int h) {
+static uint64_t mse_4xh_quad_16bit_avx2(uint8_t *dst, int dstride,
+                                        uint16_t *src, int src_blk_stride,
+                                        int h) {
   uint64_t sum = 0;
   __m128i dst0_16x8, dst1_16x8, dst2_16x8, dst3_16x8;
   __m256i dst0_16x16, dst1_16x16, dst2_16x16, dst3_16x16;
@@ -665,8 +670,8 @@ uint64_t aom_mse_4xh_quad_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
   return sum;
 }
 
-uint64_t aom_mse_8xh_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
-                                int sstride, int h) {
+static uint64_t mse_8xh_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
+                                   int sstride, int h) {
   uint64_t sum = 0;
   __m128i dst0_8x8, dst1_8x8, dst3_16x8;
   __m256i src0_8x16, src1_8x16, src_16x16, dst_16x16;
@@ -715,8 +720,9 @@ uint64_t aom_mse_8xh_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
 // In src buffer, each 8x8 block in a 64x64 filter block is stored sequentially.
 // Hence src_blk_stride is same as block width. Whereas dst buffer is a frame
 // buffer, thus dstride is a frame level stride.
-uint64_t aom_mse_8xh_dual_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
-                                     int src_blk_stride, int h) {
+static uint64_t mse_8xh_dual_16bit_avx2(uint8_t *dst, int dstride,
+                                        uint16_t *src, int src_blk_stride,
+                                        int h) {
   uint64_t sum = 0;
   __m128i dst0_16x8, dst1_16x8;
   __m256i dst0_16x16, dst1_16x16;
@@ -780,8 +786,8 @@ uint64_t aom_mse_wxh_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
   assert((w == 8 || w == 4) && (h == 8 || h == 4) &&
          "w=8/4 and h=8/4 must be satisfied");
   switch (w) {
-    case 4: return aom_mse_4xh_16bit_avx2(dst, dstride, src, sstride, h);
-    case 8: return aom_mse_8xh_16bit_avx2(dst, dstride, src, sstride, h);
+    case 4: return mse_4xh_16bit_avx2(dst, dstride, src, sstride, h);
+    case 8: return mse_8xh_16bit_avx2(dst, dstride, src, sstride, h);
     default: assert(0 && "unsupported width"); return -1;
   }
 }
@@ -795,13 +801,13 @@ uint64_t aom_mse_16xh_16bit_avx2(uint8_t *dst, int dstride, uint16_t *src,
   assert((w == 8 || w == 4) && (h == 8 || h == 4) &&
          "w=8/4 and h=8/4 must be satisfied");
   switch (w) {
-    case 4: return aom_mse_4xh_quad_16bit_avx2(dst, dstride, src, w * h, h);
-    case 8: return aom_mse_8xh_dual_16bit_avx2(dst, dstride, src, w * h, h);
+    case 4: return mse_4xh_quad_16bit_avx2(dst, dstride, src, w * h, h);
+    case 8: return mse_8xh_dual_16bit_avx2(dst, dstride, src, w * h, h);
     default: assert(0 && "unsupported width"); return -1;
   }
 }
 
-static INLINE void calc_sum_sse_wd32_avx2(const uint8_t *src,
+static inline void calc_sum_sse_wd32_avx2(const uint8_t *src,
                                           const uint8_t *ref,
                                           __m256i set_one_minusone,
                                           __m256i sse_8x16[2],
@@ -821,7 +827,7 @@ static INLINE void calc_sum_sse_wd32_avx2(const uint8_t *src,
   sum_8x16[1] = _mm256_add_epi16(sum_8x16[1], diff1);
 }
 
-static INLINE __m256i calc_sum_sse_order(__m256i *sse_hx16, __m256i *sum_hx16,
+static inline __m256i calc_sum_sse_order(__m256i *sse_hx16, __m256i *sum_hx16,
                                          unsigned int *tot_sse, int *tot_sum) {
   // s00 s01 s10 s11 s20 s21 s30 s31
   const __m256i sse_results = _mm256_hadd_epi32(sse_hx16[0], sse_hx16[1]);
@@ -856,7 +862,7 @@ static INLINE __m256i calc_sum_sse_order(__m256i *sse_hx16, __m256i *sum_hx16,
   return sum_sse_order_add;
 }
 
-static INLINE void get_var_sse_sum_8x8_quad_avx2(
+static inline void get_var_sse_sum_8x8_quad_avx2(
     const uint8_t *src, int src_stride, const uint8_t *ref,
     const int ref_stride, const int h, uint32_t *sse8x8, int *sum8x8,
     unsigned int *tot_sse, int *tot_sum, uint32_t *var8x8) {
@@ -895,7 +901,7 @@ static INLINE void get_var_sse_sum_8x8_quad_avx2(
   _mm_storeu_si128((__m128i *)var8x8, variance_8x8);
 }
 
-static INLINE void get_var_sse_sum_16x16_dual_avx2(
+static inline void get_var_sse_sum_16x16_dual_avx2(
     const uint8_t *src, int src_stride, const uint8_t *ref,
     const int ref_stride, const int h, uint32_t *sse16x16,
     unsigned int *tot_sse, int *tot_sum, uint32_t *var16x16) {
@@ -939,6 +945,373 @@ static INLINE void get_var_sse_sum_16x16_dual_avx2(
   // v0 v1 v2 v3
   _mm_storel_epi64((__m128i *)var16x16, variance_16x16);
 }
+
+static inline int32_t yy_hsum_epi32_si32(__m256i v) {
+  __m128i v128 =
+      _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+  v128 = _mm_hadd_epi32(v128, v128);
+  v128 = _mm_hadd_epi32(v128, v128);
+  return _mm_cvtsi128_si32(v128);
+}
+
+static inline int32_t xx_hsum_epi32_si32(__m128i v) {
+  v = _mm_hadd_epi32(v, v);
+  v = _mm_hadd_epi32(v, v);
+  return _mm_cvtsi128_si32(v);
+}
+
+int64_t aom_calc_variance_stat_avx2(const uint8_t *src, int stride, int bw,
+                                    int bh) {
+  // Temporary buffer to store horizontal filter results H[y][x]
+  // Max block size in AV1 is 128x128
+  DECLARE_ALIGNED(32, uint16_t, H_buf[128 * 128]);
+
+  // Step 1: Compute Horizontal 1D Filter H[y][x] = P(y, x-1) + 2*P(y, x) + P(y,
+  // x + 1)
+  for (int y = 0; y < bh; ++y) {
+    const uint8_t *src_row = src + y * stride;
+    uint16_t *H_row = H_buf + y * bw;
+
+    if (bw >= 16) {
+      for (int x = 0; x < bw; x += 16) {
+        __m128i v_curr = _mm_loadu_si128((const __m128i *)(src_row + x));
+        __m128i v_left, v_right;
+
+        if (x == 0) {
+          v_left =
+              _mm_insert_epi8(_mm_slli_si128(v_curr, 1), (int8_t)src_row[0], 0);
+        } else {
+          v_left = _mm_loadu_si128((const __m128i *)(src_row + x - 1));
+        }
+
+        if (x + 16 < bw) {
+          v_right = _mm_loadu_si128((const __m128i *)(src_row + x + 1));
+        } else {
+          v_right = _mm_insert_epi8(_mm_srli_si128(v_curr, 1),
+                                    (int8_t)src_row[bw - 1], 15);
+        }
+
+        __m256i u16_left = _mm256_cvtepu8_epi16(v_left);
+        __m256i u16_curr = _mm256_cvtepu8_epi16(v_curr);
+        __m256i u16_right = _mm256_cvtepu8_epi16(v_right);
+
+        __m256i u16_H = _mm256_add_epi16(_mm256_add_epi16(u16_left, u16_right),
+                                         _mm256_slli_epi16(u16_curr, 1));
+
+        _mm256_storeu_si256((__m256i *)(H_row + x), u16_H);
+      }
+    } else if (bw == 8) {
+      __m128i v_curr = _mm_loadl_epi64((const __m128i *)src_row);
+      __m128i v_left =
+          _mm_insert_epi8(_mm_slli_si128(v_curr, 1), (int8_t)src_row[0], 0);
+      __m128i v_right =
+          _mm_insert_epi8(_mm_srli_si128(v_curr, 1), (int8_t)src_row[7], 7);
+
+      __m128i u16_left = _mm_cvtepu8_epi16(v_left);
+      __m128i u16_curr = _mm_cvtepu8_epi16(v_curr);
+      __m128i u16_right = _mm_cvtepu8_epi16(v_right);
+
+      __m128i u16_H = _mm_add_epi16(_mm_add_epi16(u16_left, u16_right),
+                                    _mm_slli_epi16(u16_curr, 1));
+
+      _mm_storeu_si128((__m128i *)H_row, u16_H);
+    } else {  // bw == 4
+      __m128i v_curr = _mm_cvtsi32_si128(*(const int32_t *)src_row);
+      __m128i v_left =
+          _mm_insert_epi8(_mm_slli_si128(v_curr, 1), (int8_t)src_row[0], 0);
+      __m128i v_right =
+          _mm_insert_epi8(_mm_srli_si128(v_curr, 1), (int8_t)src_row[3], 3);
+
+      __m128i u16_left = _mm_cvtepu8_epi16(v_left);
+      __m128i u16_curr = _mm_cvtepu8_epi16(v_curr);
+      __m128i u16_right = _mm_cvtepu8_epi16(v_right);
+
+      __m128i u16_H = _mm_add_epi16(_mm_add_epi16(u16_left, u16_right),
+                                    _mm_slli_epi16(u16_curr, 1));
+
+      _mm_storel_epi64((__m128i *)H_row, u16_H);
+    }
+  }
+
+  // Step 2: Compute Vertical Filter V[y][x] = H(y-1, x) + 2*H(y, x) + H(y + 1,
+  // x), smooth = V >> 4, diff = P - smooth, and accum (diff^2)
+  int64_t total_var = 0;
+
+  if (bw >= 16) {
+    __m256i acc_var_256 = _mm256_setzero_si256();
+
+    for (int y = 0; y < bh; ++y) {
+      const uint8_t *src_row = src + y * stride;
+      const uint16_t *H_curr_row = H_buf + y * bw;
+      const uint16_t *H_top_row = (y == 0) ? H_curr_row : H_buf + (y - 1) * bw;
+      const uint16_t *H_bot_row =
+          (y == bh - 1) ? H_curr_row : H_buf + (y + 1) * bw;
+
+      for (int x = 0; x < bw; x += 16) {
+        __m256i H_top = _mm256_loadu_si256((const __m256i *)(H_top_row + x));
+        __m256i H_curr = _mm256_loadu_si256((const __m256i *)(H_curr_row + x));
+        __m256i H_bot = _mm256_loadu_si256((const __m256i *)(H_bot_row + x));
+
+        __m256i u16_V = _mm256_add_epi16(_mm256_add_epi16(H_top, H_bot),
+                                         _mm256_slli_epi16(H_curr, 1));
+
+        __m256i u16_sum = _mm256_srli_epi16(u16_V, 4);
+
+        __m128i v_p_curr = _mm_loadu_si128((const __m128i *)(src_row + x));
+        __m256i u16_p_curr = _mm256_cvtepu8_epi16(v_p_curr);
+
+        __m256i diff = _mm256_sub_epi16(u16_p_curr, u16_sum);
+        __m256i diff_sq = _mm256_madd_epi16(diff, diff);
+
+        acc_var_256 = _mm256_add_epi32(acc_var_256, diff_sq);
+      }
+    }
+
+    total_var = (int64_t)yy_hsum_epi32_si32(acc_var_256);
+  } else if (bw == 8) {
+    __m128i acc_var_128 = _mm_setzero_si128();
+
+    for (int y = 0; y < bh; ++y) {
+      const uint8_t *src_row = src + y * stride;
+      const uint16_t *H_curr_row = H_buf + y * 8;
+      const uint16_t *H_top_row = (y == 0) ? H_curr_row : H_buf + (y - 1) * 8;
+      const uint16_t *H_bot_row =
+          (y == bh - 1) ? H_curr_row : H_buf + (y + 1) * 8;
+
+      __m128i H_top = _mm_loadu_si128((const __m128i *)H_top_row);
+      __m128i H_curr = _mm_loadu_si128((const __m128i *)H_curr_row);
+      __m128i H_bot = _mm_loadu_si128((const __m128i *)H_bot_row);
+
+      __m128i u16_V =
+          _mm_add_epi16(_mm_add_epi16(H_top, H_bot), _mm_slli_epi16(H_curr, 1));
+
+      __m128i u16_sum = _mm_srli_epi16(u16_V, 4);
+
+      __m128i v_p_curr = _mm_loadl_epi64((const __m128i *)src_row);
+      __m128i u16_p_curr = _mm_cvtepu8_epi16(v_p_curr);
+
+      __m128i diff = _mm_sub_epi16(u16_p_curr, u16_sum);
+      __m128i diff_sq = _mm_madd_epi16(diff, diff);
+
+      acc_var_128 = _mm_add_epi32(acc_var_128, diff_sq);
+    }
+
+    total_var = (int64_t)xx_hsum_epi32_si32(acc_var_128);
+  } else {  // bw == 4
+    __m128i acc_var_128 = _mm_setzero_si128();
+
+    for (int y = 0; y < bh; ++y) {
+      const uint8_t *src_row = src + y * stride;
+      const uint16_t *H_curr_row = H_buf + y * 4;
+      const uint16_t *H_top_row = (y == 0) ? H_curr_row : H_buf + (y - 1) * 4;
+      const uint16_t *H_bot_row =
+          (y == bh - 1) ? H_curr_row : H_buf + (y + 1) * 4;
+
+      __m128i H_top = _mm_loadl_epi64((const __m128i *)H_top_row);
+      __m128i H_curr = _mm_loadl_epi64((const __m128i *)H_curr_row);
+      __m128i H_bot = _mm_loadl_epi64((const __m128i *)H_bot_row);
+
+      __m128i u16_V =
+          _mm_add_epi16(_mm_add_epi16(H_top, H_bot), _mm_slli_epi16(H_curr, 1));
+
+      __m128i u16_sum = _mm_srli_epi16(u16_V, 4);
+
+      __m128i v_p_curr = _mm_cvtsi32_si128(*(const int32_t *)src_row);
+      __m128i u16_p_curr = _mm_cvtepu8_epi16(v_p_curr);
+
+      __m128i diff = _mm_sub_epi16(u16_p_curr, u16_sum);
+      __m128i diff_sq = _mm_madd_epi16(diff, diff);
+
+      acc_var_128 = _mm_add_epi32(acc_var_128, diff_sq);
+    }
+
+    total_var = (int64_t)xx_hsum_epi32_si32(acc_var_128);
+  }
+
+  return total_var << 4;
+}
+
+#if CONFIG_AV1_HIGHBITDEPTH
+static inline int64_t yy_hsum_epi64_si64(__m256i v) {
+  __m128i v128 =
+      _mm_add_epi64(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+  __m128i tmp = _mm_srli_si128(v128, 8);
+  v128 = _mm_add_epi64(v128, tmp);
+
+#if AOM_ARCH_X86_64
+  return _mm_cvtsi128_si64(v128);
+#else
+  int64_t tmp32;
+  _mm_storel_epi64((__m128i *)&tmp32, v128);
+  return tmp32;
+#endif
+}
+
+static inline int64_t xx_hsum_epi64_si64(__m128i v) {
+  __m128i tmp = _mm_srli_si128(v, 8);
+  v = _mm_add_epi64(v, tmp);
+
+#if AOM_ARCH_X86_64
+  return _mm_cvtsi128_si64(v);
+#else
+  int64_t tmp32;
+  _mm_storel_epi64((__m128i *)&tmp32, v);
+  return tmp32;
+#endif
+}
+
+int64_t aom_highbd_calc_variance_stat_avx2(const uint16_t *src, int stride,
+                                           int bw, int bh) {
+  // Temporary buffer to store horizontal filter results H[y][x]
+  DECLARE_ALIGNED(32, uint16_t, H_buf[128 * 128]);
+
+  // Step 1: Compute Horizontal 1D Filter H[y][x] = P(y, x-1) + 2*P(y, x) + P(y,
+  // x + 1)
+  for (int y = 0; y < bh; ++y) {
+    const uint16_t *src_row = src + y * stride;
+    uint16_t *H_row = H_buf + y * bw;
+
+    if (bw >= 8) {
+      for (int x = 0; x < bw; x += 8) {
+        __m128i v_curr = _mm_loadu_si128((const __m128i *)(src_row + x));
+        __m128i v_left, v_right;
+
+        if (x == 0) {
+          v_left = _mm_insert_epi16(_mm_slli_si128(v_curr, 2), src_row[0], 0);
+        } else {
+          v_left = _mm_loadu_si128((const __m128i *)(src_row + x - 1));
+        }
+
+        if (x + 8 < bw) {
+          v_right = _mm_loadu_si128((const __m128i *)(src_row + x + 1));
+        } else {
+          v_right =
+              _mm_insert_epi16(_mm_srli_si128(v_curr, 2), src_row[bw - 1], 7);
+        }
+
+        __m128i u16_H = _mm_add_epi16(_mm_add_epi16(v_left, v_right),
+                                      _mm_slli_epi16(v_curr, 1));
+
+        _mm_storeu_si128((__m128i *)(H_row + x), u16_H);
+      }
+    } else {  // bw == 4
+      __m128i v_curr = _mm_loadl_epi64((const __m128i *)src_row);
+      __m128i v_left =
+          _mm_insert_epi16(_mm_slli_si128(v_curr, 2), src_row[0], 0);
+      __m128i v_right =
+          _mm_insert_epi16(_mm_srli_si128(v_curr, 2), src_row[3], 3);
+
+      __m128i u16_H = _mm_add_epi16(_mm_add_epi16(v_left, v_right),
+                                    _mm_slli_epi16(v_curr, 1));
+
+      _mm_storel_epi64((__m128i *)H_row, u16_H);
+    }
+  }
+
+  // Step 2: Compute Vertical Filter V[y][x] = H(y-1, x) + 2*H(y, x) + H(y + 1,
+  // x), smooth = V >> 4, diff = P - smooth, and accum (diff^2)
+  int64_t total_var = 0;
+
+  if (bw >= 16) {
+    __m256i acc_var_64 = _mm256_setzero_si256();
+
+    for (int y = 0; y < bh; ++y) {
+      const uint16_t *src_row = src + y * stride;
+      const uint16_t *H_curr_row = H_buf + y * bw;
+      const uint16_t *H_top_row = (y == 0) ? H_curr_row : H_buf + (y - 1) * bw;
+      const uint16_t *H_bot_row =
+          (y == bh - 1) ? H_curr_row : H_buf + (y + 1) * bw;
+
+      for (int x = 0; x < bw; x += 16) {
+        __m256i H_top = _mm256_loadu_si256((const __m256i *)(H_top_row + x));
+        __m256i H_curr = _mm256_loadu_si256((const __m256i *)(H_curr_row + x));
+        __m256i H_bot = _mm256_loadu_si256((const __m256i *)(H_bot_row + x));
+
+        __m256i u16_V = _mm256_add_epi16(_mm256_add_epi16(H_top, H_bot),
+                                         _mm256_slli_epi16(H_curr, 1));
+
+        __m256i u16_sum = _mm256_srli_epi16(u16_V, 4);
+
+        __m256i v_p_curr = _mm256_loadu_si256((const __m256i *)(src_row + x));
+
+        __m256i diff = _mm256_sub_epi16(v_p_curr, u16_sum);
+        __m256i diff_sq = _mm256_madd_epi16(diff, diff);
+
+        __m256i diff_sq_lo =
+            _mm256_cvtepi32_epi64(_mm256_castsi256_si128(diff_sq));
+        __m256i diff_sq_hi =
+            _mm256_cvtepi32_epi64(_mm256_extracti128_si256(diff_sq, 1));
+        acc_var_64 = _mm256_add_epi64(acc_var_64, diff_sq_lo);
+        acc_var_64 = _mm256_add_epi64(acc_var_64, diff_sq_hi);
+      }
+    }
+
+    total_var = yy_hsum_epi64_si64(acc_var_64);
+  } else if (bw == 8) {
+    __m128i acc_var_64 = _mm_setzero_si128();
+
+    for (int y = 0; y < bh; ++y) {
+      const uint16_t *src_row = src + y * stride;
+      const uint16_t *H_curr_row = H_buf + y * 8;
+      const uint16_t *H_top_row = (y == 0) ? H_curr_row : H_buf + (y - 1) * 8;
+      const uint16_t *H_bot_row =
+          (y == bh - 1) ? H_curr_row : H_buf + (y + 1) * 8;
+
+      __m128i H_top = _mm_loadu_si128((const __m128i *)H_top_row);
+      __m128i H_curr = _mm_loadu_si128((const __m128i *)H_curr_row);
+      __m128i H_bot = _mm_loadu_si128((const __m128i *)H_bot_row);
+
+      __m128i u16_V =
+          _mm_add_epi16(_mm_add_epi16(H_top, H_bot), _mm_slli_epi16(H_curr, 1));
+
+      __m128i u16_sum = _mm_srli_epi16(u16_V, 4);
+
+      __m128i v_p_curr = _mm_loadu_si128((const __m128i *)src_row);
+
+      __m128i diff = _mm_sub_epi16(v_p_curr, u16_sum);
+      __m128i diff_sq = _mm_madd_epi16(diff, diff);
+
+      __m128i diff_sq_lo = _mm_cvtepi32_epi64(diff_sq);
+      __m128i diff_sq_hi = _mm_cvtepi32_epi64(_mm_srli_si128(diff_sq, 8));
+      acc_var_64 = _mm_add_epi64(acc_var_64, diff_sq_lo);
+      acc_var_64 = _mm_add_epi64(acc_var_64, diff_sq_hi);
+    }
+
+    total_var = xx_hsum_epi64_si64(acc_var_64);
+  } else {  // bw == 4
+    __m128i acc_var_64 = _mm_setzero_si128();
+
+    for (int y = 0; y < bh; ++y) {
+      const uint16_t *src_row = src + y * stride;
+      const uint16_t *H_curr_row = H_buf + y * 4;
+      const uint16_t *H_top_row = (y == 0) ? H_curr_row : H_buf + (y - 1) * 4;
+      const uint16_t *H_bot_row =
+          (y == bh - 1) ? H_curr_row : H_buf + (y + 1) * 4;
+
+      __m128i H_top = _mm_loadl_epi64((const __m128i *)H_top_row);
+      __m128i H_curr = _mm_loadl_epi64((const __m128i *)H_curr_row);
+      __m128i H_bot = _mm_loadl_epi64((const __m128i *)H_bot_row);
+
+      __m128i u16_V =
+          _mm_add_epi16(_mm_add_epi16(H_top, H_bot), _mm_slli_epi16(H_curr, 1));
+
+      __m128i u16_sum = _mm_srli_epi16(u16_V, 4);
+
+      __m128i v_p_curr = _mm_loadl_epi64((const __m128i *)src_row);
+
+      __m128i diff = _mm_sub_epi16(v_p_curr, u16_sum);
+      __m128i diff_sq = _mm_madd_epi16(diff, diff);
+
+      __m128i diff_sq_lo = _mm_cvtepi32_epi64(diff_sq);
+      acc_var_64 = _mm_add_epi64(acc_var_64, diff_sq_lo);
+    }
+
+    total_var = xx_hsum_epi64_si64(acc_var_64);
+  }
+
+  return total_var << 4;
+}
+#endif  // CONFIG_AV1_HIGHBITDEPTH
 
 void aom_get_var_sse_sum_8x8_quad_avx2(const uint8_t *src_ptr,
                                        int source_stride,

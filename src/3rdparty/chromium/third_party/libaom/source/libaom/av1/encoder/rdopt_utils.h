@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2019, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -239,17 +239,16 @@ static const int winner_mode_count_allowed[MULTI_WINNER_MODE_LEVELS] = {
   3   // MULTI_WINNER_MODE_DEFAULT
 };
 
-static AOM_INLINE void restore_dst_buf(MACROBLOCKD *xd, const BUFFER_SET dst,
-                                       const int num_planes) {
+static inline void restore_dst_buf(MACROBLOCKD *xd, const BUFFER_SET dst,
+                                   const int num_planes) {
   for (int i = 0; i < num_planes; i++) {
     xd->plane[i].dst.buf = dst.plane[i];
     xd->plane[i].dst.stride = dst.stride[i];
   }
 }
 
-static AOM_INLINE void swap_dst_buf(MACROBLOCKD *xd,
-                                    const BUFFER_SET *dst_bufs[2],
-                                    int num_planes) {
+static inline void swap_dst_buf(MACROBLOCKD *xd, const BUFFER_SET *dst_bufs[2],
+                                int num_planes) {
   const BUFFER_SET *buf0 = dst_bufs[0];
   dst_bufs[0] = dst_bufs[1];
   dst_bufs[1] = buf0;
@@ -258,9 +257,9 @@ static AOM_INLINE void swap_dst_buf(MACROBLOCKD *xd,
 
 /* clang-format on */
 // Calculate rd threshold based on ref best rd and relevant scaling factors
-static AOM_INLINE int64_t get_rd_thresh_from_best_rd(int64_t ref_best_rd,
-                                                     int mul_factor,
-                                                     int div_factor) {
+static inline int64_t get_rd_thresh_from_best_rd(int64_t ref_best_rd,
+                                                 int mul_factor,
+                                                 int div_factor) {
   int64_t rd_thresh = ref_best_rd;
   if (div_factor != 0) {
     rd_thresh = ref_best_rd < (div_factor * (INT64_MAX / mul_factor))
@@ -270,9 +269,9 @@ static AOM_INLINE int64_t get_rd_thresh_from_best_rd(int64_t ref_best_rd,
   return rd_thresh;
 }
 
-static AOM_INLINE THR_MODES
-get_prediction_mode_idx(PREDICTION_MODE this_mode, MV_REFERENCE_FRAME ref_frame,
-                        MV_REFERENCE_FRAME second_ref_frame) {
+static inline THR_MODES get_prediction_mode_idx(
+    PREDICTION_MODE this_mode, MV_REFERENCE_FRAME ref_frame,
+    MV_REFERENCE_FRAME second_ref_frame) {
   if (this_mode < INTRA_MODE_END) {
     assert(ref_frame == INTRA_FRAME);
     assert(second_ref_frame == NONE_FRAME);
@@ -296,7 +295,7 @@ get_prediction_mode_idx(PREDICTION_MODE this_mode, MV_REFERENCE_FRAME ref_frame,
   return THR_INVALID;
 }
 
-static AOM_INLINE int inter_mode_data_block_idx(BLOCK_SIZE bsize) {
+static inline int inter_mode_data_block_idx(BLOCK_SIZE bsize) {
   if (bsize == BLOCK_4X4 || bsize == BLOCK_4X8 || bsize == BLOCK_8X4 ||
       bsize == BLOCK_4X16 || bsize == BLOCK_16X4) {
     return -1;
@@ -305,12 +304,11 @@ static AOM_INLINE int inter_mode_data_block_idx(BLOCK_SIZE bsize) {
 }
 
 // Get transform block visible dimensions cropped to the MI units.
-static AOM_INLINE void get_txb_dimensions(const MACROBLOCKD *xd, int plane,
-                                          BLOCK_SIZE plane_bsize, int blk_row,
-                                          int blk_col, BLOCK_SIZE tx_bsize,
-                                          int *width, int *height,
-                                          int *visible_width,
-                                          int *visible_height) {
+static inline void get_txb_dimensions(const MACROBLOCKD *xd, int plane,
+                                      BLOCK_SIZE plane_bsize, int blk_row,
+                                      int blk_col, BLOCK_SIZE tx_bsize,
+                                      int *width, int *height,
+                                      int *visible_width, int *visible_height) {
   assert(tx_bsize <= plane_bsize);
   const int txb_height = block_size_high[tx_bsize];
   const int txb_width = block_size_wide[tx_bsize];
@@ -341,12 +339,73 @@ static AOM_INLINE void get_txb_dimensions(const MACROBLOCKD *xd, int plane,
   if (width) *width = txb_width;
 }
 
-static AOM_INLINE int bsize_to_num_blk(BLOCK_SIZE bsize) {
+/*!
+ * \brief Computes the effective dimensions of a block.
+ *
+ * \param[in]    x             Pointer to structure holding the data for the
+                               current encoding macroblock
+ * \param[in]    plane         The index of the current plane
+ * \param[in]    plane_bsize   Block size for the current plane
+ * \param[in]    blk_col       Column offset of the transform block, in MI units
+ * \param[in]    blk_row       Row offset of the transform block, in MI units
+ * \param[in]    cols          Transform block width, in pixels
+ * \param[in]    rows          Transform block height, in pixels
+ * \param[in]    clip_dims     If false, returns the original block dimensions
+ *                             If true, clips the block dimensions so they lie
+ *                             within the valid frame extent
+ * \param[out]   visible_cols  Pointer to the effective block width, in pixels
+ * \param[out]   visible_rows  Pointer to the effective block height, in pixels
+ *
+ * \return 1 if the block dimensions were clipped; otherwise 0.
+ */
+static inline int get_visible_dimensions(const MACROBLOCK *x, int plane,
+                                         BLOCK_SIZE plane_bsize, int blk_col,
+                                         int blk_row, int cols, int rows,
+                                         bool clip_dims, int *visible_cols,
+                                         int *visible_rows) {
+  if ((x->pix_to_bottom_edge >= 0 && x->pix_to_right_edge >= 0) || !clip_dims) {
+    if (visible_cols != NULL && visible_rows != NULL) {
+      *visible_rows = rows;
+      *visible_cols = cols;
+    }
+    return 0;
+  }
+  const MACROBLOCKD *const xd = &x->e_mbd;
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  int valid_cols, valid_rows;
+
+  if (x->pix_to_bottom_edge >= 0) {
+    valid_rows = rows;
+  } else {
+    const int block_height = block_size_high[plane_bsize];
+    const int block_rows =
+        -ROUND_POWER_OF_TWO(-x->pix_to_bottom_edge, pd->subsampling_y) +
+        block_height;
+    valid_rows = clamp(block_rows - (blk_row << MI_SIZE_LOG2), 0, rows);
+  }
+
+  if (x->pix_to_right_edge >= 0) {
+    valid_cols = cols;
+  } else {
+    const int block_width = block_size_wide[plane_bsize];
+    const int block_cols =
+        -ROUND_POWER_OF_TWO(-x->pix_to_right_edge, pd->subsampling_x) +
+        block_width;
+    valid_cols = clamp(block_cols - (blk_col << MI_SIZE_LOG2), 0, cols);
+  }
+  if (visible_cols != NULL && visible_rows != NULL) {
+    *visible_cols = valid_cols;
+    *visible_rows = valid_rows;
+  }
+  return (valid_cols < cols || valid_rows < rows);
+}
+
+static inline int bsize_to_num_blk(BLOCK_SIZE bsize) {
   int num_blk = 1 << (num_pels_log2_lookup[bsize] - 2 * MI_SIZE_LOG2);
   return num_blk;
 }
 
-static INLINE int check_txfm_eval(MACROBLOCK *const x, BLOCK_SIZE bsize,
+static inline int check_txfm_eval(MACROBLOCK *const x, BLOCK_SIZE bsize,
                                   int64_t best_skip_rd, int64_t skip_rd,
                                   int level, int is_luma_only) {
   int eval_txfm = 1;
@@ -402,7 +461,7 @@ static TX_MODE select_tx_mode(
 }
 
 // Checks the conditions to disable winner mode processing
-static INLINE int bypass_winner_mode_processing(const MACROBLOCK *const x,
+static inline int bypass_winner_mode_processing(const MACROBLOCK *const x,
                                                 const SPEED_FEATURES *sf,
                                                 int use_txfm_skip,
                                                 int actual_txfm_skip,
@@ -443,7 +502,7 @@ static INLINE int bypass_winner_mode_processing(const MACROBLOCK *const x,
 }
 
 // Checks the conditions to enable winner mode processing
-static INLINE int is_winner_mode_processing_enabled(const struct AV1_COMP *cpi,
+static inline int is_winner_mode_processing_enabled(const struct AV1_COMP *cpi,
                                                     const MACROBLOCK *const x,
                                                     MB_MODE_INFO *const mbmi,
                                                     int actual_txfm_skip) {
@@ -477,7 +536,7 @@ static INLINE int is_winner_mode_processing_enabled(const struct AV1_COMP *cpi,
   return 0;
 }
 
-static INLINE void set_tx_size_search_method(
+static inline void set_tx_size_search_method(
     const AV1_COMMON *cm, const WinnerModeParams *winner_mode_params,
     TxfmSearchParams *txfm_params, int enable_winner_mode_for_tx_size_srch,
     int is_winner_mode) {
@@ -496,7 +555,7 @@ static INLINE void set_tx_size_search_method(
       select_tx_mode(cm, txfm_params->tx_size_search_method);
 }
 
-static INLINE void set_tx_type_prune(const SPEED_FEATURES *sf,
+static inline void set_tx_type_prune(const SPEED_FEATURES *sf,
                                      TxfmSearchParams *txfm_params,
                                      int winner_mode_tx_type_pruning,
                                      int is_winner_mode) {
@@ -512,7 +571,7 @@ static INLINE void set_tx_type_prune(const SPEED_FEATURES *sf,
       prune_mode[winner_mode_tx_type_pruning - 1][is_winner_mode];
 }
 
-static INLINE void set_tx_domain_dist_params(
+static inline void set_tx_domain_dist_params(
     const WinnerModeParams *winner_mode_params, TxfmSearchParams *txfm_params,
     int enable_winner_mode_for_tx_domain_dist, int is_winner_mode) {
   if (txfm_params->use_qm_dist_metric) {
@@ -545,7 +604,7 @@ static INLINE void set_tx_domain_dist_params(
 }
 
 // This function sets mode parameters for different mode evaluation stages
-static INLINE void set_mode_eval_params(const struct AV1_COMP *cpi,
+static inline void set_mode_eval_params(const struct AV1_COMP *cpi,
                                         MACROBLOCK *x,
                                         MODE_EVAL_TYPE mode_eval_type) {
   const AV1_COMMON *cm = &cpi->common;
@@ -560,6 +619,7 @@ static INLINE void set_mode_eval_params(const struct AV1_COMP *cpi,
     case DEFAULT_EVAL:
       txfm_params->default_inter_tx_type_prob_thresh = INT_MAX;
       txfm_params->use_default_intra_tx_type = 0;
+      txfm_params->use_derived_intra_tx_type_set = 0;
       txfm_params->skip_txfm_level =
           winner_mode_params->skip_txfm_level[DEFAULT_EVAL];
       txfm_params->predict_dc_level =
@@ -578,8 +638,10 @@ static INLINE void set_mode_eval_params(const struct AV1_COMP *cpi,
       break;
     case MODE_EVAL:
       txfm_params->use_default_intra_tx_type =
-          (cpi->sf.tx_sf.tx_type_search.fast_intra_tx_type_search ||
+          (cpi->sf.tx_sf.tx_type_search.fast_intra_tx_type_search == 2 ||
            cpi->oxcf.txfm_cfg.use_intra_default_tx_only);
+      txfm_params->use_derived_intra_tx_type_set =
+          cpi->sf.tx_sf.tx_type_search.fast_intra_tx_type_search == 1;
       txfm_params->default_inter_tx_type_prob_thresh =
           cpi->sf.tx_sf.tx_type_search.fast_inter_tx_type_prob_thresh;
       txfm_params->skip_txfm_level =
@@ -609,6 +671,7 @@ static INLINE void set_mode_eval_params(const struct AV1_COMP *cpi,
     case WINNER_MODE_EVAL:
       txfm_params->default_inter_tx_type_prob_thresh = INT_MAX;
       txfm_params->use_default_intra_tx_type = 0;
+      txfm_params->use_derived_intra_tx_type_set = 0;
       txfm_params->skip_txfm_level =
           winner_mode_params->skip_txfm_level[WINNER_MODE_EVAL];
       txfm_params->predict_dc_level =
@@ -646,9 +709,54 @@ static INLINE void set_mode_eval_params(const struct AV1_COMP *cpi,
   txfm_params->mode_eval_type = mode_eval_type;
 }
 
+// Calculate global motion weight and transformation types for RD bias.
+// Returns the weight to apply to scaled RD cost for global motion blocks.
+static inline float get_global_mv_mode_bias(const AV1_COMP *cpi,
+                                            const MB_MODE_INFO *mbmi) {
+  if (cpi->sf.inter_sf.bias_gm_mode_rd_scale_pct <= 0.0f) return 0.0f;
+  if (cpi->common.features.cur_frame_force_integer_mv) return 0.0f;
+
+  assert(mbmi->mode == GLOBALMV || mbmi->mode == GLOBAL_GLOBALMV);
+
+  TransformationType ref_trans_type =
+      cpi->common.global_motion[mbmi->ref_frame[0]].wmtype;
+  if (is_global_mv_block(mbmi, ref_trans_type)) {
+    return cpi->sf.inter_sf.bias_gm_mode_rd_scale_pct / 100.0f;
+  }
+
+  if (has_second_ref(mbmi)) {
+    ref_trans_type = cpi->common.global_motion[mbmi->ref_frame[1]].wmtype;
+    if (is_global_mv_block(mbmi, ref_trans_type)) {
+      return cpi->sf.inter_sf.bias_gm_mode_rd_scale_pct / 100.0f;
+    }
+  }
+
+  return 0.0f;
+}
+
+static inline int increase_motion_mode_rate(const AV1_COMP *cpi,
+                                            const MB_MODE_INFO *this_mbmi,
+                                            int rate) {
+  const INTER_MODE_SPEED_FEATURES *const inter_sf = &cpi->sf.inter_sf;
+  double rd_bias_scale = 0.0;
+  if (this_mbmi->motion_mode == WARPED_CAUSAL) {
+    rd_bias_scale = inter_sf->bias_warp_mode_rd_scale_pct / 100.0;
+  } else if (this_mbmi->motion_mode == OBMC_CAUSAL) {
+    rd_bias_scale = inter_sf->bias_obmc_mode_rd_scale_pct / 100.0;
+  } else if (this_mbmi->mode == GLOBALMV ||
+             this_mbmi->mode == GLOBAL_GLOBALMV) {
+    rd_bias_scale = get_global_mv_mode_bias(cpi, this_mbmi);
+  }
+  if (rd_bias_scale <= 0.0) return rate;
+
+  int scaled_rate = rate;
+  scaled_rate += (int)(rd_bias_scale * rate + 0.5);
+  return scaled_rate;
+}
+
 // Similar to store_cfl_required(), but for use during the RDO process,
 // where we haven't yet determined whether this block uses CfL.
-static INLINE CFL_ALLOWED_TYPE store_cfl_required_rdo(const AV1_COMMON *cm,
+static inline CFL_ALLOWED_TYPE store_cfl_required_rdo(const AV1_COMMON *cm,
                                                       const MACROBLOCK *x) {
   const MACROBLOCKD *xd = &x->e_mbd;
 
@@ -668,17 +776,18 @@ static INLINE CFL_ALLOWED_TYPE store_cfl_required_rdo(const AV1_COMMON *cm,
   return is_cfl_allowed(xd);
 }
 
-static AOM_INLINE void init_sbuv_mode(MB_MODE_INFO *const mbmi) {
+static inline void init_sbuv_mode(MB_MODE_INFO *const mbmi) {
   mbmi->uv_mode = UV_DC_PRED;
   mbmi->palette_mode_info.palette_size[1] = 0;
 }
 
 // Store best mode stats for winner mode processing
-static INLINE void store_winner_mode_stats(
-    const AV1_COMMON *const cm, MACROBLOCK *x, const MB_MODE_INFO *mbmi,
+static inline void store_winner_mode_stats(
+    const AV1_COMP *cpi, MACROBLOCK *x, const MB_MODE_INFO *mbmi,
     RD_STATS *rd_cost, RD_STATS *rd_cost_y, RD_STATS *rd_cost_uv,
     THR_MODES mode_index, uint8_t *color_map, BLOCK_SIZE bsize, int64_t this_rd,
     int multi_winner_mode_type, int txfm_search_done) {
+  const AV1_COMMON *const cm = &cpi->common;
   WinnerModeStats *winner_mode_stats = x->winner_mode_stats;
   int mode_idx = 0;
   int is_palette_mode = mbmi->palette_mode_info.palette_size[PLANE_TYPE_Y] > 0;
@@ -723,10 +832,12 @@ static INLINE void store_winner_mode_stats(
 
     winner_mode_stats[mode_idx].rd_cost = *rd_cost;
     if (txfm_search_done) {
-      winner_mode_stats[mode_idx].rate_y =
-          rd_cost_y->rate +
+      const int skip_rate =
           x->mode_costs
               .skip_txfm_cost[skip_ctx][rd_cost->skip_txfm || skip_txfm];
+      const int scaled_skip_rate =
+          increase_motion_mode_rate(cpi, mbmi, skip_rate);
+      winner_mode_stats[mode_idx].rate_y = rd_cost_y->rate + scaled_skip_rate;
       winner_mode_stats[mode_idx].rate_uv = rd_cost_uv->rate;
     }
   }
@@ -756,14 +867,14 @@ unsigned int av1_get_perpixel_variance_facade(const struct AV1_COMP *cpi,
                                               const struct buf_2d *ref,
                                               BLOCK_SIZE bsize, int plane);
 
-static INLINE int is_mode_intra(PREDICTION_MODE mode) {
+static inline int is_mode_intra(PREDICTION_MODE mode) {
   return mode < INTRA_MODE_END;
 }
 
 // This function will copy usable ref_mv_stack[ref_frame][4] and
 // weight[ref_frame][4] information from ref_mv_stack[ref_frame][8] and
 // weight[ref_frame][8].
-static INLINE void av1_copy_usable_ref_mv_stack_and_weight(
+static inline void av1_copy_usable_ref_mv_stack_and_weight(
     const MACROBLOCKD *xd, MB_MODE_INFO_EXT *const mbmi_ext,
     MV_REFERENCE_FRAME ref_frame) {
   memcpy(mbmi_ext->weight[ref_frame], xd->weight[ref_frame],
@@ -773,7 +884,7 @@ static INLINE void av1_copy_usable_ref_mv_stack_and_weight(
 }
 
 // Get transform rd gate level for the given transform search case.
-static INLINE int get_txfm_rd_gate_level(
+static inline int get_txfm_rd_gate_level(
     const int is_masked_compound_enabled,
     const int txfm_rd_gate_level[TX_SEARCH_CASES], BLOCK_SIZE bsize,
     TX_SEARCH_CASE tx_search_case, int eval_motion_mode) {
@@ -789,6 +900,16 @@ static INLINE int get_txfm_rd_gate_level(
 
   return txfm_rd_gate_level[TX_SEARCH_DEFAULT];
 }
+
+void av1_get_variance_stats(const MACROBLOCK *x, int64_t *src_var,
+                            int64_t *rec_var);
+
+void av1_get_tx_skip_dist(const struct AV1_COMP *cpi, const MACROBLOCK *x,
+                          BLOCK_SIZE bsize, int64_t dist, int64_t sse,
+                          int64_t *no_skip_dist, int64_t *skip_dist);
+
+int av1_is_skip_txfm_penalized(const struct AV1_COMP *cpi, const MACROBLOCK *x,
+                               BLOCK_SIZE bsize);
 
 #ifdef __cplusplus
 }  // extern "C"

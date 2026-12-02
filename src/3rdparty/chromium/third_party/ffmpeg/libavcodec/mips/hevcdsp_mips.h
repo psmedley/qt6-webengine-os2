@@ -21,7 +21,7 @@
 #ifndef AVCODEC_MIPS_HEVCDSP_MIPS_H
 #define AVCODEC_MIPS_HEVCDSP_MIPS_H
 
-#include "libavcodec/hevcdsp.h"
+#include "libavcodec/hevc/dsp.h"
 
 #define MC(PEL, DIR, WIDTH)                                                 \
 void ff_hevc_put_hevc_##PEL##_##DIR##WIDTH##_8_msa(int16_t *dst,            \
@@ -356,8 +356,7 @@ void ff_hevc_put_hevc_bi_w_##PEL##_##DIR##WIDTH##_8_msa(uint8_t *dst,          \
                                                           int denom,           \
                                                           int weight0,         \
                                                           int weight1,         \
-                                                          int offset0,         \
-                                                          int offset1,         \
+                                                          int offset,          \
                                                           intptr_t mx,         \
                                                           intptr_t my,         \
                                                           int width)

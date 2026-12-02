@@ -2,25 +2,32 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#ifdef UNSAFE_BUFFERS_BUILD
+// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
+#pragma allow_unsafe_buffers
+#endif
+
 #include "mojo/core/ipcz_driver/transport.h"
 
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "base/check_op.h"
-#include "base/functional/overloaded.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
+#include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/process/process.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
-#include "mojo/core/core.h"
 #include "mojo/core/ipcz_driver/data_pipe.h"
+#include "mojo/core/ipcz_driver/envelope.h"
 #include "mojo/core/ipcz_driver/invitation.h"
 #include "mojo/core/ipcz_driver/object.h"
 #include "mojo/core/ipcz_driver/shared_buffer.h"
 #include "mojo/core/ipcz_driver/transmissible_platform_handle.h"
+#include "mojo/core/ipcz_driver/validate_enum.h"
 #include "mojo/core/ipcz_driver/wrapped_platform_handle.h"
 #include "mojo/public/cpp/platform/platform_channel.h"
 #include "mojo/public/cpp/platform/platform_channel_endpoint.h"
@@ -50,10 +57,10 @@ namespace {
 // values from the sender's own process; or as valid values in the recipient's
 // process, already duplicated there by the sender.
 //
-// In general senders always send handles owned by the recipient if capable of
-// doing so. If sent handles are owned by the sender, they can only be decoded
-// if the recipient itself is sufficiently privileged and capable to duplicate
-// handles from the sending process.
+// Senders pre-duplicate handles into the recipient's process when they hold a
+// handle to that process and the recipient will accept them; otherwise handles
+// are sent as the sender's own, and can only be decoded if the recipient is
+// able to duplicate them out of the sending process. See SerializeObject().
 //
 // This enumeration indicates whether handle values encoded by a serialized
 // object belong to the sender or the recipient.
@@ -64,9 +71,13 @@ enum HandleOwner : uint8_t {
   kSender,
 
   // Encoded HANDLEs belong to the recipient's process. The recipient can use
-  // these handles as-is. Only brokers should be trusted to send handles that
-  // already belong to the recipient.
+  // these handles as-is, so it only accepts them from a peer at least as
+  // privileged as itself. See Transport::CanAcceptReceiverOwnedHandles().
   kRecipient,
+
+  // For ValidateEnum().
+  kMinValue = kSender,
+  kMaxValue = kRecipient,
 };
 
 // HANDLE value size varies by architecture. We always encode them with 64 bits.
@@ -110,14 +121,17 @@ struct IPCZ_ALIGN(8) TransportHeader {
   Transport::EndpointType destination_type;
 
   // Indicates whether the remote process on the other end of this transport
-  // is the same process sending this object.
-  bool is_same_remote_process;
+  // is the same process sending this object. Encodes a `bool`.
+  uint8_t is_same_remote_process;
 
   // See notes on equivalent fields defined on Transport. Note that serialized
   // transports endpoints with `is_peer_trusted` set to true can only be
-  // accepted from transports which are themselves trusted.
-  bool is_peer_trusted;
-  bool is_trusted_by_peer;
+  // accepted from transports which are themselves trusted. Encodes a `bool`.
+  uint8_t is_peer_trusted;
+  uint8_t is_trusted_by_peer;
+
+  // Padding for 8-byte size alignment.
+  uint8_t reserved[1];
 };
 
 #if BUILDFLAG(IS_WIN)
@@ -153,7 +167,7 @@ bool EncodeHandle(PlatformHandle& handle,
   DCHECK(remote_process.IsValid());
 #if BUILDFLAG(IS_WIN)
   if (remote_process_trust == Transport::ProcessTrust::kUntrusted) {
-    DcheckIfFileHandleIsUnsafe(handle.GetHandle().get());
+    MaybeCheckIfHandleIsUnsafe(handle.GetHandle().get());
   }
 #endif
 
@@ -170,35 +184,55 @@ bool EncodeHandle(PlatformHandle& handle,
 
 // Decodes a Windows HANDLE value from a transmission containing a serialized
 // driver object. See documentation on HandleOwner above for general notes about
-// how handles are communicated over IPC on Windows.
-PlatformHandle DecodeHandle(HandleData data,
-                            const base::Process& remote_process,
-                            HandleOwner handle_owner,
-                            Transport& from_transport) {
+// how handles are communicated over IPC on Windows. This function returns
+// nullopt if a non-transmissable handle value is encoded in `data`, and a
+// valid handle value in this process otherwise. This specific helper returns
+// std::optional<> for failure rather than PlatformHandle.is_valid() as
+// INVALID_HANDLE_VALUE is one of the problematic handle values that a caller
+// might misinterpret.
+std::optional<PlatformHandle> DecodeHandle(HandleData data,
+                                           const base::Process& remote_process,
+                                           HandleOwner handle_owner,
+                                           Transport& from_transport) {
   const HANDLE handle = DataToHandle(data);
+  if (handle == nullptr) {
+    return std::nullopt;
+  }
   // Do not decode sentinel values used by Windows (INVALID_HANDLE_VALUE &
   // GetCurrentThread()).
-  CHECK(!base::win::IsPseudoHandle(handle));
+  if (base::win::IsPseudoHandle(handle)) {
+    return std::nullopt;
+  }
 
   if (handle_owner == HandleOwner::kRecipient) {
-    if (from_transport.destination_type() != Transport::kBroker &&
-        !from_transport.is_peer_trusted() && !remote_process.is_current()) {
-      // Do not trust non-broker endpoints to send handles which already belong
-      // to us, unless the transport is explicitly marked as trustworthy (e.g.
-      // is connected to a known elevated process.)
-      return PlatformHandle();
+    // Senders can only duplicate handles into this (receiving) process in
+    // two scenarios:
+    // - The sender is at least as privileged as this process; see
+    //   Transport::CanAcceptReceiverOwnedHandles().
+    // - The sender is in the same process, i.e. for `mojo::DirectReceiver`.
+    if (!from_transport.CanAcceptReceiverOwnedHandles() &&
+        !remote_process.is_current()) {
+      return std::nullopt;
+    }
+    // Verify that this is a handle to a valid object. We do not yet know the
+    // expected type of the handle (region, file, etc.) so cannot validate that.
+    DWORD dummy;
+    if (!::GetHandleInformation(handle, &dummy)) {
+      return std::nullopt;
     }
     return PlatformHandle(base::win::ScopedHandle(handle));
   }
 
   if (!remote_process.IsValid()) {
-    return PlatformHandle();
+    return std::nullopt;
   }
 
   HANDLE local_dupe = INVALID_HANDLE_VALUE;
-  ::DuplicateHandle(remote_process.Handle(), handle, ::GetCurrentProcess(),
-                    &local_dupe, 0, FALSE,
-                    DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+  if (!::DuplicateHandle(remote_process.Handle(), handle, ::GetCurrentProcess(),
+                         &local_dupe, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+    return std::nullopt;
+  }
   return PlatformHandle(base::win::ScopedHandle(local_dupe));
 }
 #endif  // BUILDFLAG(IS_WIN)
@@ -209,6 +243,11 @@ scoped_refptr<base::SingleThreadTaskRunner>& GetIOTaskRunnerStorage() {
 }
 
 }  // namespace
+
+// static
+size_t Transport::FirstHandleOffsetForTesting() {
+  return sizeof(ObjectHeader);
+}
 
 Transport::Transport(EndpointTypes endpoint_types,
                      PlatformChannelEndpoint endpoint,
@@ -300,7 +339,6 @@ bool Transport::Activate(IpczHandle transport,
     self_reference_for_channel_ = base::WrapRefCounted(this);
     channel_ = Channel::CreateForIpczDriver(this, std::move(inactive_endpoint_),
                                             io_task_runner_);
-    channel_->Start();
     if (leak_channel_on_shutdown_) {
       io_task_runner_->PostTask(
           FROM_HERE,
@@ -311,13 +349,18 @@ bool Transport::Activate(IpczHandle transport,
 
     if (!pending_transmissions_.empty()) {
       pending_transmissions_.swap(pending_transmissions);
-      channel = channel_;
     }
+
+    channel = channel_;
   }
 
+  // NOTE: Some Channel implementations could re-enter this Transport from
+  // within Start(), so it's critical that we don't call it while holding our
+  // lock.
+  channel->Start();
   for (auto& transmission : pending_transmissions) {
     channel->Write(Channel::Message::CreateIpczMessage(
-        base::make_span(transmission.bytes), std::move(transmission.handles)));
+        base::span(transmission.bytes), std::move(transmission.handles)));
   }
 
   return true;
@@ -430,30 +473,35 @@ IpczResult Transport::SerializeObject(ObjectBase& object,
   header.reserved[1] = 0;
   header.reserved[2] = 0;
 
+  // Windows has no built-in mechanism to carry handles over IPC, so one side
+  // must explicitly duplicate them into the other's process. That should be the
+  // more privileged side, which may be the sender or the receiver depending on
+  // topology. A broker, or a sender trusted by its peer, duplicates handles
+  // into the receiver before sending (kRecipient). Otherwise, including when
+  // the peer is elevated, handles are sent as-is for the receiver to duplicate
+  // out of this process (kSender).
   const HandleOwner handle_owner =
-      remote_process_.IsValid() &&
+      remote_process_.IsValid() && !is_peer_elevated() &&
               (source_type() == kBroker || is_trusted_by_peer())
           ? HandleOwner::kRecipient
           : HandleOwner::kSender;
   header.handle_owner = handle_owner;
 
-  auto handle_data = base::make_span(reinterpret_cast<HandleData*>(&header + 1),
-                                     object_num_handles);
-  auto object_data =
-      base::make_span(reinterpret_cast<uint8_t*>(&header + 1) +
-                          object_num_handles * sizeof(HandleData),
-                      object_num_bytes);
+  auto handle_data = base::span(reinterpret_cast<HandleData*>(&header + 1),
+                                object_num_handles);
+  auto object_data = base::span(reinterpret_cast<uint8_t*>(&header + 1) +
+                                    object_num_handles * sizeof(HandleData),
+                                object_num_bytes);
 #else
-  auto object_data = base::make_span(reinterpret_cast<uint8_t*>(&header + 1),
-                                     object_num_bytes);
+  auto object_data =
+      base::span(reinterpret_cast<uint8_t*>(&header + 1), object_num_bytes);
 #endif
 
   // A small amount of stack storage is reserved to avoid heap allocation in the
   // most common cases.
   absl::InlinedVector<PlatformHandle, 2> platform_handles;
   platform_handles.resize(object_num_handles);
-  if (!object.Serialize(*this, object_data,
-                        base::make_span(platform_handles))) {
+  if (!object.Serialize(*this, object_data, base::span(platform_handles))) {
     return IPCZ_RESULT_INVALID_ARGUMENT;
   }
 
@@ -480,30 +528,46 @@ IpczResult Transport::DeserializeObject(
   }
 
   const auto& header = *reinterpret_cast<const ObjectHeader*>(bytes.data());
+  // Validate header fields.
   const uint32_t header_size = header.size;
   if (header_size < sizeof(ObjectHeader) || header_size > bytes.size()) {
     return IPCZ_RESULT_INVALID_ARGUMENT;
   }
+#if BUILDFLAG(IS_WIN)
+  const HandleOwner handle_owner = header.handle_owner;
+  if (!ValidateEnum(handle_owner)) {
+    return IPCZ_RESULT_INVALID_ARGUMENT;
+  }
+#endif
+  if (!ValidateEnum(header.type)) {
+    return IPCZ_RESULT_INVALID_ARGUMENT;
+  }
+  // Return early for objects that cannot be deserialized.
+  if (!(header.type == ObjectBase::kTransport ||
+        header.type == ObjectBase::kSharedBuffer ||
+        header.type == ObjectBase::kTransmissiblePlatformHandle ||
+        header.type == ObjectBase::kWrappedPlatformHandle ||
+        header.type == ObjectBase::kDataPipe)) {
+    return IPCZ_RESULT_UNIMPLEMENTED;
+  }
 
 #if BUILDFLAG(IS_WIN)
-  DCHECK(handles.empty());
-  size_t num_handles = header.num_handles;
-  const HandleOwner handle_owner = header.handle_owner;
-
-  size_t available_bytes = bytes.size() - header_size;
+  CHECK(handles.empty());
+  const size_t num_handles = header.num_handles;
+  const size_t available_bytes = bytes.size() - header_size;
   const size_t max_handles = available_bytes / sizeof(HandleData);
   if (num_handles > max_handles) {
     return IPCZ_RESULT_INVALID_ARGUMENT;
   }
 
   const size_t handle_data_size = num_handles * sizeof(HandleData);
-  auto handle_data = base::make_span(
+  auto handle_data = base::span(
       reinterpret_cast<const HandleData*>(bytes.data() + header_size),
       num_handles);
   auto object_data = bytes.subspan(header_size + handle_data_size);
 #else
   auto object_data = bytes.subspan(header_size);
-  size_t num_handles = handles.size();
+  const size_t num_handles = handles.size();
 #endif
 
   // A small amount of stack storage is reserved to avoid heap allocation in the
@@ -512,8 +576,11 @@ IpczResult Transport::DeserializeObject(
   platform_handles.resize(num_handles);
   for (size_t i = 0; i < num_handles; ++i) {
 #if BUILDFLAG(IS_WIN)
-    platform_handles[i] =
-        DecodeHandle(handle_data[i], remote_process_, handle_owner, *this);
+    auto h = DecodeHandle(handle_data[i], remote_process_, handle_owner, *this);
+    if (!h.has_value()) {
+      return IPCZ_RESULT_INVALID_ARGUMENT;
+    }
+    platform_handles[i] = std::move(*h);
 #else
     platform_handles[i] =
         TransmissiblePlatformHandle::TakeFromHandle(handles[i])->TakeHandle();
@@ -523,17 +590,14 @@ IpczResult Transport::DeserializeObject(
     }
   }
 
-  auto object_handles = base::make_span(platform_handles);
+  auto object_handles = base::span(platform_handles);
   switch (header.type) {
-    case ObjectBase::kTransport: {
+    case ObjectBase::kTransport:
       object = Deserialize(*this, object_data, object_handles);
       break;
-    }
-
     case ObjectBase::kSharedBuffer:
       object = SharedBuffer::Deserialize(object_data, object_handles);
       break;
-
     case ObjectBase::kTransmissiblePlatformHandle:
       object =
           TransmissiblePlatformHandle::Deserialize(object_data, object_handles);
@@ -548,7 +612,8 @@ IpczResult Transport::DeserializeObject(
       break;
 
     default:
-      return IPCZ_RESULT_UNIMPLEMENTED;
+      // Validated at head of function so this should not be reached.
+      NOTREACHED();
   }
 
   if (!object) {
@@ -570,11 +635,7 @@ bool Transport::GetSerializedDimensions(Transport& transmitter,
                                         size_t& num_bytes,
                                         size_t& num_handles) {
   num_bytes = sizeof(TransportHeader);
-#if BUILDFLAG(IS_WIN)
   num_handles = ShouldSerializeProcessHandle(transmitter) ? 2 : 1;
-#else
-  num_handles = 1;
-#endif
   return true;
 }
 
@@ -588,19 +649,17 @@ bool Transport::Serialize(Transport& transmitter,
   header.is_peer_trusted = is_peer_trusted();
   header.is_trusted_by_peer = is_trusted_by_peer();
 
-#if BUILDFLAG(IS_WIN)
   if (ShouldSerializeProcessHandle(transmitter)) {
     DCHECK_EQ(handles.size(), 2u);
     DCHECK(remote_process_.IsValid());
     DCHECK(!remote_process_.is_current());
+#if BUILDFLAG(IS_WIN)
     handles[1] = PlatformHandle(
         base::win::ScopedHandle(remote_process_.Duplicate().Release()));
+#endif
   } else {
     DCHECK_EQ(handles.size(), 1u);
   }
-#else
-  DCHECK_EQ(handles.size(), 1u);
-#endif
 
   CHECK(inactive_endpoint_.is_valid());
   handles[0] = inactive_endpoint_.TakePlatformHandle();
@@ -616,21 +675,16 @@ scoped_refptr<Transport> Transport::Deserialize(
     return nullptr;
   }
 
-  base::Process process;
   const auto& header = *reinterpret_cast<const TransportHeader*>(data.data());
-#if BUILDFLAG(IS_WIN)
-  if (handles.size() >= 2) {
-    process = base::Process(handles[1].ReleaseHandle());
-  }
-#endif
   // Reject transports with out of range enum value in destination_type.
-  if (!(header.destination_type == kBroker ||
-        header.destination_type == kNonBroker)) {
+  if (!ValidateEnum(header.destination_type)) {
     return nullptr;
   }
 
-  const bool is_source_trusted = from_transport.is_peer_trusted() ||
-                                 from_transport.destination_type() == kBroker;
+  // A non-broker implicitly trusts its broker; otherwise the peer must be
+  // explicitly trusted. When both endpoints are brokers, the peer being a
+  // broker does not by itself confer any trust on this end.
+  const bool is_source_trusted = from_transport.is_source_trusted();
 
   const bool is_new_peer_trusted = header.is_peer_trusted;
   const bool is_trusted_by_peer = header.is_trusted_by_peer;
@@ -645,9 +699,20 @@ scoped_refptr<Transport> Transport::Deserialize(
     return nullptr;
   }
 
-  if (header.is_same_remote_process &&
-      from_transport.remote_process().IsValid()) {
-    process = from_transport.remote_process().Duplicate();
+  // A peer may choose the new transport's remote process, by attaching a
+  // process handle or by claiming the process is its own. Honor either only if
+  // allowed; otherwise an attached handle is closed along with `handles`.
+  base::Process process;
+  if (from_transport.CanAcceptRemoteProcessFromPeer()) {
+#if BUILDFLAG(IS_WIN)
+    if (handles.size() >= 2) {
+      process = base::Process(handles[1].ReleaseHandle());
+    }
+#endif
+    if (header.is_same_remote_process &&
+        from_transport.remote_process().IsValid()) {
+      process = from_transport.remote_process().Duplicate();
+    }
   }
   auto transport =
       Create({.source = from_transport.source_type(),
@@ -669,9 +734,11 @@ bool Transport::IsIpczTransport() const {
   return true;
 }
 
-void Transport::OnChannelMessage(const void* payload,
-                                 size_t payload_size,
-                                 std::vector<PlatformHandle> handles) {
+void Transport::OnChannelMessage(
+    const void* payload,
+    size_t payload_size,
+    std::vector<PlatformHandle> handles,
+    scoped_refptr<ipcz_driver::Envelope> envelope) {
   std::vector<IpczDriverHandle> driver_handles(handles.size());
   for (size_t i = 0; i < handles.size(); ++i) {
     driver_handles[i] = TransmissiblePlatformHandle::ReleaseAsHandle(
@@ -679,9 +746,13 @@ void Transport::OnChannelMessage(const void* payload,
             std::move(handles[i])));
   }
 
+  IpczTransportActivityOptions options{
+      .size = sizeof(IpczTransportActivityOptions),
+      .envelope = ObjectBase::ReleaseAsHandle(std::move(envelope)),
+  };
   const IpczResult result = activity_handler_(
       ipcz_transport_, static_cast<const uint8_t*>(payload), payload_size,
-      driver_handles.data(), driver_handles.size(), IPCZ_NO_FLAGS, nullptr);
+      driver_handles.data(), driver_handles.size(), IPCZ_NO_FLAGS, &options);
   if (result != IPCZ_RESULT_OK && result != IPCZ_RESULT_UNIMPLEMENTED) {
     OnChannelError(Channel::Error::kReceivedMalformedData);
   }

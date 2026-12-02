@@ -73,7 +73,7 @@ class CodeCacheHostMockImpl : public mojom::blink::CodeCacheHost {
     sim_->CacheMetadataInCacheStorage(url);
   }
 
-  raw_ptr<MockGeneratedCodeCache, ExperimentalRenderer> sim_;
+  raw_ptr<MockGeneratedCodeCache> sim_;
 };
 
 ResourceResponse CreateTestResourceResponse() {
@@ -97,7 +97,7 @@ void SendDataFor(const ResourceResponse& response,
   mojo::Receiver<mojom::blink::CodeCacheHost> receiver(
       mojo_code_cache_host.get(), remote.BindNewPipeAndPassReceiver());
   CodeCacheHost code_cache_host(std::move(remote));
-  sender->Send(&code_cache_host, kTestData, sizeof(kTestData));
+  sender->Send(&code_cache_host, kTestData);
 
   // Drain the task queue.
   task_environment.RunUntilIdle();
@@ -164,11 +164,46 @@ TEST(CachedMetadataHandlerTest,
   // Equivalent to service worker calling respondWith(cache.match(some_url));
   ResourceResponse response(CreateTestResourceResponse());
   response.SetWasFetchedViaServiceWorker(true);
+  response.SetUrlListViaServiceWorker({response.CurrentRequestUrl()});
   response.SetCacheStorageCacheName("dummy");
 
   SendDataFor(response, &mock_disk_cache);
   EXPECT_EQ(0u, mock_disk_cache.CachedURLs().size());
   EXPECT_EQ(1u, mock_disk_cache.CacheStorageCachedURLs().size());
+}
+
+TEST(
+    CachedMetadataHandlerTest,
+    DoesNotSendMetadataToPlatformWhenFetchedViaServiceWorkerWithSyntheticCacheResponse) {
+  MockGeneratedCodeCache mock_disk_cache;
+
+  // Equivalent to service worker calling
+  // respondWith(cache.match(synthetic_response));
+  ResourceResponse response(CreateTestResourceResponse());
+  response.SetWasFetchedViaServiceWorker(true);
+  response.SetCacheStorageCacheName("dummy");
+
+  SendDataFor(response, &mock_disk_cache);
+  EXPECT_EQ(0u, mock_disk_cache.CachedURLs().size());
+  EXPECT_EQ(0u, mock_disk_cache.CacheStorageCachedURLs().size());
+}
+
+TEST(
+    CachedMetadataHandlerTest,
+    DoesNotSendMetadataToPlatformWhenFetchedViaServiceWorkerWithDifferentURLCacheResponse) {
+  MockGeneratedCodeCache mock_disk_cache;
+
+  // Equivalent to service worker calling
+  // respondWith(cache.match(different_url));
+  ResourceResponse response(CreateTestResourceResponse());
+  response.SetWasFetchedViaServiceWorker(true);
+  response.SetUrlListViaServiceWorker(
+      {KURL("https://example.com/different/url")});
+  response.SetCacheStorageCacheName("dummy");
+
+  SendDataFor(response, &mock_disk_cache);
+  EXPECT_EQ(0u, mock_disk_cache.CachedURLs().size());
+  EXPECT_EQ(0u, mock_disk_cache.CacheStorageCachedURLs().size());
 }
 
 }  // namespace

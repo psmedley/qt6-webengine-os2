@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2020, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -15,6 +15,7 @@
 #include "av1/encoder/block.h"
 #include "av1/encoder/encodeframe_utils.h"
 #include "av1/encoder/encoder.h"
+#include "av1/encoder/encoder_utils.h"
 #include "av1/encoder/encodetxb.h"
 #include "av1/encoder/ethread.h"
 #include "av1/encoder/global_motion_facade.h"
@@ -25,14 +26,14 @@
 extern "C" {
 #endif
 
-static AOM_INLINE void dealloc_context_buffers_ext(
+static inline void dealloc_context_buffers_ext(
     MBMIExtFrameBufferInfo *mbmi_ext_info) {
   aom_free(mbmi_ext_info->frame_base);
   mbmi_ext_info->frame_base = NULL;
   mbmi_ext_info->alloc_size = 0;
 }
 
-static AOM_INLINE void alloc_context_buffers_ext(
+static inline void alloc_context_buffers_ext(
     AV1_COMMON *cm, MBMIExtFrameBufferInfo *mbmi_ext_info) {
   const CommonModeInfoParams *const mi_params = &cm->mi_params;
 
@@ -55,7 +56,7 @@ static AOM_INLINE void alloc_context_buffers_ext(
   mbmi_ext_info->stride = mi_alloc_cols;
 }
 
-static AOM_INLINE void alloc_compressor_data(AV1_COMP *cpi) {
+static inline void alloc_compressor_data(AV1_COMP *cpi) {
   AV1_COMMON *cm = &cpi->common;
   CommonModeInfoParams *const mi_params = &cm->mi_params;
 
@@ -90,7 +91,7 @@ static AOM_INLINE void alloc_compressor_data(AV1_COMP *cpi) {
 
 // Allocate mbmi buffers which are used to store mode information at block
 // level.
-static AOM_INLINE void alloc_mb_mode_info_buffers(AV1_COMP *const cpi) {
+static inline void alloc_mb_mode_info_buffers(AV1_COMP *const cpi) {
   AV1_COMMON *const cm = &cpi->common;
   if (av1_alloc_context_buffers(cm, cm->width, cm->height,
                                 cpi->sf.part_sf.default_min_partition_size)) {
@@ -102,29 +103,36 @@ static AOM_INLINE void alloc_mb_mode_info_buffers(AV1_COMP *const cpi) {
     alloc_context_buffers_ext(cm, &cpi->mbmi_ext_info);
 }
 
-static AOM_INLINE void realloc_segmentation_maps(AV1_COMP *cpi) {
+static inline void realloc_segmentation_maps(AV1_COMP *cpi) {
   AV1_COMMON *const cm = &cpi->common;
   CommonModeInfoParams *const mi_params = &cm->mi_params;
+  int max_mi_cols = mi_params->mi_cols;
+  int max_mi_rows = mi_params->mi_rows;
+  if (cpi->oxcf.frm_dim_cfg.forced_max_frame_width) {
+    max_mi_cols = size_in_mi(cpi->oxcf.frm_dim_cfg.forced_max_frame_width);
+  }
+  if (cpi->oxcf.frm_dim_cfg.forced_max_frame_height) {
+    max_mi_rows = size_in_mi(cpi->oxcf.frm_dim_cfg.forced_max_frame_height);
+  }
 
   // Create the encoder segmentation map and set all entries to 0
   aom_free(cpi->enc_seg.map);
   CHECK_MEM_ERROR(cm, cpi->enc_seg.map,
-                  aom_calloc(mi_params->mi_rows * mi_params->mi_cols, 1));
+                  aom_calloc(max_mi_rows * max_mi_cols, 1));
 
   // Create a map used for cyclic background refresh.
   if (cpi->cyclic_refresh) av1_cyclic_refresh_free(cpi->cyclic_refresh);
-  CHECK_MEM_ERROR(
-      cm, cpi->cyclic_refresh,
-      av1_cyclic_refresh_alloc(mi_params->mi_rows, mi_params->mi_cols));
+  CHECK_MEM_ERROR(cm, cpi->cyclic_refresh,
+                  av1_cyclic_refresh_alloc(max_mi_rows, max_mi_cols));
 
   // Create a map used to mark inactive areas.
   aom_free(cpi->active_map.map);
   CHECK_MEM_ERROR(cm, cpi->active_map.map,
-                  aom_calloc(mi_params->mi_rows * mi_params->mi_cols, 1));
+                  aom_calloc(max_mi_rows * max_mi_cols, 1));
 }
 
-static AOM_INLINE void alloc_obmc_buffers(
-    OBMCBuffer *obmc_buffer, struct aom_internal_error_info *error) {
+static inline void alloc_obmc_buffers(OBMCBuffer *obmc_buffer,
+                                      struct aom_internal_error_info *error) {
   AOM_CHECK_MEM_ERROR(
       error, obmc_buffer->wsrc,
       (int32_t *)aom_memalign(16, MAX_SB_SQUARE * sizeof(*obmc_buffer->wsrc)));
@@ -141,7 +149,7 @@ static AOM_INLINE void alloc_obmc_buffers(
           16, MAX_MB_PLANE * MAX_SB_SQUARE * sizeof(*obmc_buffer->left_pred)));
 }
 
-static AOM_INLINE void release_obmc_buffers(OBMCBuffer *obmc_buffer) {
+static inline void release_obmc_buffers(OBMCBuffer *obmc_buffer) {
   aom_free(obmc_buffer->mask);
   aom_free(obmc_buffer->above_pred);
   aom_free(obmc_buffer->left_pred);
@@ -153,7 +161,7 @@ static AOM_INLINE void release_obmc_buffers(OBMCBuffer *obmc_buffer) {
   obmc_buffer->wsrc = NULL;
 }
 
-static AOM_INLINE void alloc_compound_type_rd_buffers(
+static inline void alloc_compound_type_rd_buffers(
     struct aom_internal_error_info *error, CompoundTypeRdBuffers *const bufs) {
   AOM_CHECK_MEM_ERROR(
       error, bufs->pred0,
@@ -172,7 +180,7 @@ static AOM_INLINE void alloc_compound_type_rd_buffers(
                                             sizeof(*bufs->tmp_best_mask_buf)));
 }
 
-static AOM_INLINE void release_compound_type_rd_buffers(
+static inline void release_compound_type_rd_buffers(
     CompoundTypeRdBuffers *const bufs) {
   aom_free(bufs->pred0);
   aom_free(bufs->pred1);
@@ -182,18 +190,15 @@ static AOM_INLINE void release_compound_type_rd_buffers(
   av1_zero(*bufs);  // Set all pointers to NULL for safety.
 }
 
-static AOM_INLINE void dealloc_compressor_data(AV1_COMP *cpi) {
+static inline void dealloc_compressor_data(AV1_COMP *cpi) {
   AV1_COMMON *const cm = &cpi->common;
   TokenInfo *token_info = &cpi->token_info;
-  AV1EncRowMultiThreadInfo *const enc_row_mt = &cpi->mt_info.enc_row_mt;
   const int num_planes = av1_num_planes(cm);
   dealloc_context_buffers_ext(&cpi->mbmi_ext_info);
 
   aom_free(cpi->tile_data);
   cpi->tile_data = NULL;
   cpi->allocated_tiles = 0;
-  enc_row_mt->allocated_tile_cols = 0;
-  enc_row_mt->allocated_tile_rows = 0;
 
   // Delete sementation map
   aom_free(cpi->enc_seg.map);
@@ -204,6 +209,9 @@ static AOM_INLINE void dealloc_compressor_data(AV1_COMP *cpi) {
 
   aom_free(cpi->active_map.map);
   cpi->active_map.map = NULL;
+
+  aom_free(cpi->roi.roi_map);
+  cpi->roi.roi_map = NULL;
 
   aom_free(cpi->ssim_rdmult_scaling_factors);
   cpi->ssim_rdmult_scaling_factors = NULL;
@@ -251,11 +259,10 @@ static AOM_INLINE void dealloc_compressor_data(AV1_COMP *cpi) {
                              cpi->sf.part_sf.partition_search_type);
   cpi->td.pc_root = NULL;
 
-  for (int i = 0; i < 2; i++)
-    for (int j = 0; j < 2; j++) {
-      aom_free(cpi->td.mb.intrabc_hash_info.hash_value_buffer[i][j]);
-      cpi->td.mb.intrabc_hash_info.hash_value_buffer[i][j] = NULL;
-    }
+  for (int i = 0; i < 2; i++) {
+    aom_free(cpi->td.mb.intrabc_hash_info.hash_value_buffer[i]);
+    cpi->td.mb.intrabc_hash_info.hash_value_buffer[i] = NULL;
+  }
 
   av1_hash_table_destroy(&cpi->td.mb.intrabc_hash_info.intrabc_hash_table);
 
@@ -334,21 +341,24 @@ static AOM_INLINE void dealloc_compressor_data(AV1_COMP *cpi) {
   aom_free(cpi->td.mb.palette_buffer);
   release_compound_type_rd_buffers(&cpi->td.mb.comp_rd_buffer);
   aom_free(cpi->td.mb.tmp_conv_dst);
+  aom_free(cpi->td.mb.upsample_pred);
   for (int j = 0; j < 2; ++j) {
     aom_free(cpi->td.mb.tmp_pred_bufs[j]);
   }
 
-#if CONFIG_DENOISE
+#if CONFIG_DENOISE && !CONFIG_REALTIME_ONLY
   if (cpi->denoise_and_model) {
     aom_denoise_and_model_free(cpi->denoise_and_model);
     cpi->denoise_and_model = NULL;
   }
 #endif
+#if !CONFIG_REALTIME_ONLY
   if (cpi->film_grain_table) {
     aom_film_grain_table_free(cpi->film_grain_table);
     aom_free(cpi->film_grain_table);
     cpi->film_grain_table = NULL;
   }
+#endif
 
   if (cpi->ppi->use_svc) av1_free_svc_cyclic_refresh(cpi);
   aom_free(cpi->svc.layer_context);
@@ -363,6 +373,7 @@ static AOM_INLINE void dealloc_compressor_data(AV1_COMP *cpi) {
 
   aom_free(cpi->mb_weber_stats);
   cpi->mb_weber_stats = NULL;
+  cpi->mb_weber_stats_alloc_size = 0;
 
   if (cpi->oxcf.enable_rate_guide_deltaq) {
     aom_free(cpi->prep_rate_estimates);
@@ -374,9 +385,14 @@ static AOM_INLINE void dealloc_compressor_data(AV1_COMP *cpi) {
 
   aom_free(cpi->mb_delta_q);
   cpi->mb_delta_q = NULL;
+  cpi->mb_delta_q_alloc_size = 0;
+
+#if !CONFIG_REALTIME_ONLY
+  av1_free_tpl_gop_stats(&cpi->extrc_tpl_gop_stats);
+#endif
 }
 
-static AOM_INLINE void allocate_gradient_info_for_hog(AV1_COMP *cpi) {
+static inline void allocate_gradient_info_for_hog(AV1_COMP *cpi) {
   if (!is_gradient_caching_for_hog_enabled(cpi)) return;
 
   PixelLevelGradientInfo *pixel_gradient_info = cpi->td.pixel_gradient_info;
@@ -392,7 +408,7 @@ static AOM_INLINE void allocate_gradient_info_for_hog(AV1_COMP *cpi) {
   cpi->td.mb.pixel_gradient_info = pixel_gradient_info;
 }
 
-static AOM_INLINE void allocate_src_var_of_4x4_sub_block_buf(AV1_COMP *cpi) {
+static inline void allocate_src_var_of_4x4_sub_block_buf(AV1_COMP *cpi) {
   if (!is_src_var_for_4x4_sub_blocks_caching_enabled(cpi)) return;
 
   Block4x4VarInfo *source_variance_info =
@@ -409,7 +425,7 @@ static AOM_INLINE void allocate_src_var_of_4x4_sub_block_buf(AV1_COMP *cpi) {
   cpi->td.mb.src_var_info_of_4x4_sub_blocks = source_variance_info;
 }
 
-static AOM_INLINE void variance_partition_alloc(AV1_COMP *cpi) {
+static inline void variance_partition_alloc(AV1_COMP *cpi) {
   AV1_COMMON *const cm = &cpi->common;
   const int num_64x64_blocks = (cm->seq_params->sb_size == BLOCK_64X64) ? 1 : 4;
   if (cpi->td.vt64x64) {
@@ -425,8 +441,9 @@ static AOM_INLINE void variance_partition_alloc(AV1_COMP *cpi) {
   }
 }
 
-static AOM_INLINE YV12_BUFFER_CONFIG *realloc_and_scale_source(
-    AV1_COMP *cpi, int scaled_width, int scaled_height) {
+static inline YV12_BUFFER_CONFIG *realloc_and_scale_source(AV1_COMP *cpi,
+                                                           int scaled_width,
+                                                           int scaled_height) {
   AV1_COMMON *cm = &cpi->common;
   const int num_planes = av1_num_planes(cm);
 
@@ -439,8 +456,7 @@ static AOM_INLINE YV12_BUFFER_CONFIG *realloc_and_scale_source(
           &cpi->scaled_source, scaled_width, scaled_height,
           cm->seq_params->subsampling_x, cm->seq_params->subsampling_y,
           cm->seq_params->use_highbitdepth, AOM_BORDER_IN_PIXELS,
-          cm->features.byte_alignment, NULL, NULL, NULL,
-          cpi->image_pyramid_levels, 0))
+          cm->features.byte_alignment, NULL, NULL, NULL, cpi->alloc_pyramid, 0))
     aom_internal_error(cm->error, AOM_CODEC_MEM_ERROR,
                        "Failed to reallocate scaled source buffer");
   assert(cpi->scaled_source.y_crop_width == scaled_width);
@@ -454,7 +470,7 @@ static AOM_INLINE YV12_BUFFER_CONFIG *realloc_and_scale_source(
 }
 
 // Deallocate allocated thread_data.
-static AOM_INLINE void free_thread_data(AV1_PRIMARY *ppi) {
+static inline void free_thread_data(AV1_PRIMARY *ppi) {
   PrimaryMultiThreadInfo *const p_mt_info = &ppi->p_mt_info;
   const int num_tf_workers =
       AOMMIN(p_mt_info->num_mod_workers[MOD_TF], p_mt_info->num_workers);
@@ -470,6 +486,7 @@ static AOM_INLINE void free_thread_data(AV1_PRIMARY *ppi) {
     aom_free(td->tctx);
     aom_free(td->palette_buffer);
     aom_free(td->tmp_conv_dst);
+    aom_free(td->upsample_pred);
     release_compound_type_rd_buffers(&td->comp_rd_buffer);
     for (int j = 0; j < 2; ++j) {
       aom_free(td->tmp_pred_bufs[j]);
@@ -480,10 +497,8 @@ static AOM_INLINE void free_thread_data(AV1_PRIMARY *ppi) {
     aom_free(td->vt64x64);
 
     for (int x = 0; x < 2; x++) {
-      for (int y = 0; y < 2; y++) {
-        aom_free(td->hash_value_buffer[x][y]);
-        td->hash_value_buffer[x][y] = NULL;
-      }
+      aom_free(td->hash_value_buffer[x]);
+      td->hash_value_buffer[x] = NULL;
     }
     aom_free(td->mv_costs_alloc);
     td->mv_costs_alloc = NULL;
