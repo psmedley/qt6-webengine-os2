@@ -13,6 +13,7 @@ get_filename_component(WEBENGINE_ROOT_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." 
 get_filename_component(WEBENGINE_ROOT_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}" REALPATH)
 
 include(${WEBENGINE_ROOT_SOURCE_DIR}/.cmake.conf)
+include(${WEBENGINE_ROOT_SOURCE_DIR}/cmake/QtBuildGnHelpers.cmake)
 
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_LIST_DIR})
 
@@ -29,6 +30,12 @@ if(NOT "${EXTRA_THIRD_PARTY_DIRS}" STREQUAL "")
     endforeach()
 endif()
 
+get_gn_timeout(gn_timeout)
+set(gn_timeout_arg)
+if(gn_timeout)
+    set(gn_timeout_arg TIMEOUT ${gn_timeout})
+endif()
+
 execute_process(
     COMMAND ${Python3_EXECUTABLE} ${LICENSE_SCRIPT}
         --file-template ${FILE_TEMPLATE}
@@ -42,7 +49,7 @@ execute_process(
     RESULT_VARIABLE gn_result
     OUTPUT_VARIABLE gn_output
     ERROR_VARIABLE gn_error
-    TIMEOUT 600
+    ${gn_timeout_arg}
 )
 
 if(NOT gn_result EQUAL 0)

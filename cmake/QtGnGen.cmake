@@ -83,13 +83,19 @@ message("-- Running gn in ${build_dir}\n"
         "-- GN args: \n${print_arg_arg}"
 )
 
+get_gn_timeout(gn_timeout)
+set(gn_timeout_arg)
+if(gn_timeout)
+    set(gn_timeout_arg TIMEOUT ${gn_timeout})
+endif()
+
 execute_process(
     COMMAND ${gn_command} ${gn_arg}
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     RESULT_VARIABLE gn_result
     OUTPUT_VARIABLE gn_output
     ERROR_VARIABLE gn_error
-    TIMEOUT 600
+    ${gn_timeout_arg}
 )
 
 if(NOT gn_result EQUAL 0)

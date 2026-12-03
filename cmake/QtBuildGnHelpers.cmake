@@ -141,3 +141,21 @@ function(configure_gn_target source_dir in_file_path out_file_path path_mode)
     configure_file(${in_file_path} ${out_file_path} @ONLY)
 endfunction()
 
+
+# Timeout in seconds for running gn (gen, credits, sbom). Process creation is
+# slow on OS/2, where gn's many exec_script() calls to python can take well over
+# the default 10 minutes, so allow much longer there. Override with the
+# QTWEBENGINE_GN_TIMEOUT environment variable (0 means no timeout).
+function(get_gn_timeout out_var)
+    if(DEFINED ENV{QTWEBENGINE_GN_TIMEOUT})
+        set(timeout "$ENV{QTWEBENGINE_GN_TIMEOUT}")
+    elseif(CMAKE_HOST_SYSTEM_NAME MATCHES "^OS2|^OS/2")
+        set(timeout 7200)
+    else()
+        set(timeout 600)
+    endif()
+    if(timeout EQUAL 0)
+        set(timeout "")
+    endif()
+    set(${out_var} "${timeout}" PARENT_SCOPE)
+endfunction()

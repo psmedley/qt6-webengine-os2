@@ -37,6 +37,12 @@ else()
     set(SCRIPT_VERBOSE "")
 endif()
 
+get_gn_timeout(gn_timeout)
+set(gn_timeout_arg)
+if(gn_timeout)
+    set(gn_timeout_arg TIMEOUT ${gn_timeout})
+endif()
+
 execute_process(
     COMMAND "${Python3_EXECUTABLE}" "${SCRIPT_PATH}"
         --gn-binary "${Gn_EXECUTABLE}"
@@ -51,7 +57,7 @@ execute_process(
     RESULT_VARIABLE gn_result
     OUTPUT_VARIABLE gn_output
     ERROR_VARIABLE gn_error
-    TIMEOUT 600
+    ${gn_timeout_arg}
 )
 
 string(REGEX REPLACE "\n$" "" gn_output "${gn_output}")
