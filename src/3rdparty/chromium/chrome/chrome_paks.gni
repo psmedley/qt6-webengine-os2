@@ -467,7 +467,7 @@ template("chrome_extra_paks") {
       deps += [
         "//chrome/browser/resources/signin/profile_picker:resources",
       ]
-      if (is_chromeos_lacros || enable_dice_support) {
+      if (enable_dice_support) {
         sources += [ "$root_gen_dir/chrome/intro_resources.pak" ]
         deps += [ "//chrome/browser/resources/intro:resources" ]
       }

@@ -10,7 +10,7 @@ declare_args() {
   action_pool_depth = -1
 }
 
-if (host_os == "os2" && action_pool_depth == -1 && !(use_goma || use_remoteexec)) {
+if (host_os == "os2" && action_pool_depth == -1 && !use_remoteexec) {
   # On OS/2, running several script actions at once (python spawning
   # node.exe, protoc.exe, ...) can hang the whole system. Run actions one
   # at a time by default; compiles and links are unaffected. Override with
