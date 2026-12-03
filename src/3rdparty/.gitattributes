@@ -6,6 +6,7 @@
 
 # Force LF checkout for all source files
 *.bin binary
+*.wasm binary
 *.c text eol=lf
 *.cc text eol=lf
 *.cpp text eol=lf
