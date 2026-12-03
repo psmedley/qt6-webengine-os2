@@ -32,8 +32,9 @@ use_crashpad_annotation =
      (is_linux && !is_castos)) && !use_crash_key_stubs
 
 # Make sure that breakpad use is limited to is_castos here so that there's no
-# unknown unenumerated target.
-assert(use_crash_key_stubs || use_crashpad_annotation || is_castos)
+# unknown unenumerated target. OS/2 uses the Breakpad crash key storage
+# without the Breakpad client.
+assert(use_crash_key_stubs || use_crashpad_annotation || is_castos || is_os2)
 
 buildflag_header("crash_buildflags") {
   header = "crash_buildflags.h"
