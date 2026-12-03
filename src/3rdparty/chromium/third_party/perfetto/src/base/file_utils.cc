@@ -420,6 +420,9 @@ std::optional<uint64_t> GetFileSize(const std::string& file_path) {
   base::ScopedPlatformHandle fd(
       CreateFileA(file_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+#elif PERFETTO_BUILDFLAG(PERFETTO_OS_OS2)
+  // No O_CLOEXEC on OS/2; OpenFile() opens with O_BINARY there.
+  base::ScopedFile fd(base::OpenFile(file_path, O_RDONLY));
 #else
   base::ScopedFile fd(base::OpenFile(file_path, O_RDONLY | O_CLOEXEC));
 #endif

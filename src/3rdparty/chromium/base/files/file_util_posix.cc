@@ -302,6 +302,7 @@ bool DoCopyDirectory(const FilePath& from_path,
   return true;
 }
 
+#if !BUILDFLAG(IS_OS2)
 struct CloseDir {
   void operator()(DIR* const p) const {
     if (IGNORE_EINTR(closedir(p)) < 0) {
@@ -397,6 +398,48 @@ bool DoDeleteFile(const FilePath& path, bool recursive) {
 
   return DoDeleteFile(AT_FDCWD, path.value().c_str(), recursive);
 }
+#else   // BUILDFLAG(IS_OS2)
+bool DoDeleteFile(const FilePath& path, bool recursive) {
+  ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+
+  // OS/2 has no openat()/fstatat()/unlinkat(), so delete by path (as in
+  // Chromium before the *at() based implementation above).
+  const char* path_str = path.value().c_str();
+  stat_wrapper_t file_info;
+  if (File::Lstat(path, &file_info) != 0) {
+    // The Windows version defines this condition as success.
+    return (errno == ENOENT);
+  }
+  if (!S_ISDIR(file_info.st_mode)) {
+    return (unlink(path_str) == 0) || (errno == ENOENT);
+  }
+  if (!recursive) {
+    return (rmdir(path_str) == 0) || (errno == ENOENT);
+  }
+
+  bool success = true;
+  stack<std::string> directories;
+  directories.push(path.value());
+  FileEnumerator traversal(path, true,
+                           FileEnumerator::FILES | FileEnumerator::DIRECTORIES |
+                               FileEnumerator::SHOW_SYM_LINKS);
+  for (FilePath current = traversal.Next(); !current.empty();
+       current = traversal.Next()) {
+    if (traversal.GetInfo().IsDirectory()) {
+      directories.push(current.value());
+    } else {
+      success &= (unlink(current.value().c_str()) == 0) || (errno == ENOENT);
+    }
+  }
+
+  while (!directories.empty()) {
+    FilePath dir = FilePath(directories.top());
+    directories.pop();
+    success &= (rmdir(dir.value().c_str()) == 0) || (errno == ENOENT);
+  }
+  return success;
+}
+#endif  // !BUILDFLAG(IS_OS2)
 #if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_OS2)
 // Appends |mode_char| to |mode| before the optional character set encoding; see
 // https://www.gnu.org/software/libc/manual/html_node/Opening-Streams.html for
