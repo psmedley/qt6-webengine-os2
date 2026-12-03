@@ -165,7 +165,7 @@ static inline void dav1d_set_thread_name(const char *const name) {
     pthread_setname_np(pthread_self(), "%s", (void*)name);
 }
 
-#elif HAVE_PTHREAD_SETNAME_NP
+#elif HAVE_PTHREAD_SETNAME_NP && !defined(__OS2__)
 
 static inline void dav1d_set_thread_name(const char *const name) {
     pthread_setname_np(pthread_self(), name);
