@@ -43,10 +43,6 @@
 #include <fcntl.h>  // open
 #include <unistd.h> // close
 
-#if defined(__OS2__) && ! defined(O_CLOEXEC)
-#  define O_CLOEXEC 0 // not available on OS/2; the fd is closed right away
-#endif
-
 /* Extract entropy from /dev/urandom */
 bool
 writeRandomBytes_dev_urandom(void *target, size_t count) {

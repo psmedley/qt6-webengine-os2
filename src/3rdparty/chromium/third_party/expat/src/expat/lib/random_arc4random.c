@@ -37,6 +37,9 @@
 #if ! defined(_DEFAULT_SOURCE)
 #  define _DEFAULT_SOURCE 1 /* for glibc */
 #endif
+#if defined(__OS2__) && ! defined(_BSD_SOURCE)
+#  define _BSD_SOURCE 1 /* for arc4random in kLIBC's stdlib.h */
+#endif
 
 #include <stdint.h> // for uint32_t
 #include <stdlib.h> // for arc4random

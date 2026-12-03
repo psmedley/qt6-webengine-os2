@@ -124,7 +124,12 @@
 
 /* Define to include code reading entropy from `/dev/urandom'. */
 /* #undef XML_DEV_URANDOM */
+#if defined(__OS2__)
+/* OS/2 has no /dev/urandom; kLIBC provides arc4random(). */
+#define HAVE_ARC4RANDOM 1
+#else
 #define XML_DEV_URANDOM 1
+#endif
 
 /* Define to make parameter entity parsing functionality available. */
 #define XML_DTD 1
