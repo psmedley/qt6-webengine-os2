@@ -5,7 +5,7 @@
 import("//extensions/buildflags/buildflags.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 
-assert(is_win || is_mac || is_linux)
+assert(is_win || is_mac || is_linux || is_os2)
 
 mojom("mojo_bindings") {
   sources = [ "app_home.mojom" ]

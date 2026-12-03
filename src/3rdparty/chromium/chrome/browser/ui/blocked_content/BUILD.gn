@@ -5,7 +5,7 @@
 import("//build/config/chromeos/args.gni")
 import("//build/config/ozone.gni")
 
-assert(is_win || is_mac || is_linux || is_chromeos || is_android)
+assert(is_win || is_mac || is_linux || is_os2 || is_chromeos || is_android)
 
 source_set("blocked_content") {
   sources = [

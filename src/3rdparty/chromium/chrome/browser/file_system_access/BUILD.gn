@@ -7,7 +7,7 @@ import("//components/guest_view/buildflags/buildflags.gni")
 import("//components/safe_browsing/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
 
-assert(is_win || is_mac || is_linux || is_chromeos || is_android)
+assert(is_win || is_mac || is_linux || is_os2 || is_chromeos || is_android)
 
 source_set("file_system_access") {
   sources = [

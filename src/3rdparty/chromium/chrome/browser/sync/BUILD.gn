@@ -6,7 +6,7 @@ import("//chrome/common/features.gni")
 import("//components/supervised_user/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
 
-assert(is_win || is_mac || is_linux || is_chromeos || is_android)
+assert(is_win || is_mac || is_linux || is_os2 || is_chromeos || is_android)
 
 source_set("sync") {
   sources = [

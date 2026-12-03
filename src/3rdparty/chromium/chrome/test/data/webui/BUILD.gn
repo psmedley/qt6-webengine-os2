@@ -746,14 +746,16 @@ generate_grd("build_grd") {
   } else if (!is_android) {
     deps += [
       "inline_login:build_grdp",
-      "intro:build_grdp",
       "signin:build_grdp",
     ]
     grdp_files += [
       "$target_gen_dir/inline_login/resources.grdp",
-      "$target_gen_dir/intro/resources.grdp",
       "$target_gen_dir/signin/resources.grdp",
     ]
+    if (enable_dice_support) {
+      deps += [ "intro:build_grdp" ]
+      grdp_files += [ "$target_gen_dir/intro/resources.grdp" ]
+    }
 
     if (enable_dice_support) {
       deps += [ "signin/signout_confirmation:build_grdp" ]

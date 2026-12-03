@@ -747,7 +747,7 @@ static_library("ui") {
     deps += [ "//chrome/browser/vr:vr_base" ]
   }
 
-  if (is_win || is_android || is_linux || is_chromeos) {
+  if (is_win || is_android || is_linux || is_os2 || is_chromeos) {
     sources += [
       "webui/sandbox/sandbox_internals_ui.cc",
       "webui/sandbox/sandbox_internals_ui.h",
@@ -2849,7 +2849,7 @@ static_library("ui") {
     }
   }
 
-  if (is_win || is_mac || is_linux || is_chromeos) {
+  if (is_win || is_mac || is_linux || is_os2 || is_chromeos) {
     sources += [
       "frame/window_frame_util.cc",
       "frame/window_frame_util.h",
@@ -2890,7 +2890,7 @@ static_library("ui") {
     ]
   }
 
-  if (is_win || is_mac || is_linux || is_chromeos || is_desktop_android) {
+  if (is_win || is_mac || is_linux || is_os2 || is_chromeos || is_desktop_android) {
     sources += [
       "webui/discards/discards_ui.cc",
       "webui/discards/discards_ui.h",
@@ -3063,7 +3063,7 @@ static_library("ui") {
     }
   }
 
-  if (is_win || is_mac || is_linux || is_chromeos) {
+  if (is_win || is_mac || is_linux || is_os2 || is_chromeos) {
     sources += [ "passwords/password_cross_domain_confirmation_popup_view.h" ]
 
     deps += [
@@ -3369,7 +3369,7 @@ static_library("ui") {
     }
   }
 
-  if (is_linux || is_mac) {
+  if (is_linux || is_os2 || is_mac) {
     sources += [
       "passwords/bubble_controllers/relaunch_chrome_bubble_controller.cc",
       "passwords/bubble_controllers/relaunch_chrome_bubble_controller.h",
@@ -3432,7 +3432,7 @@ static_library("ui") {
   # Device signals sharing currently only supports win, mac, linux and
   # chromeos, so the corresponding consent functionality are
   # limited to the same set of platforms.
-  if (is_win || is_mac || is_linux || is_chromeos) {
+  if (is_win || is_mac || is_linux || is_os2 || is_chromeos) {
     sources += [
       "views/device_signals_consent/consent_dialog_coordinator.cc",
       "views/device_signals_consent/consent_dialog_coordinator.h",
@@ -4907,7 +4907,7 @@ static_library("ui") {
       ]
     }
 
-    if (is_win || is_linux || is_chromeos) {
+    if (is_win || is_linux || is_os2 || is_chromeos) {
       sources += [
         "views/bluetooth_device_credentials_view.cc",
         "views/bluetooth_device_credentials_view.h",
