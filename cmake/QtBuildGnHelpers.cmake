@@ -145,9 +145,12 @@ endfunction()
 # Timeout in seconds for running gn (gen, credits, sbom). Process creation is
 # slow on OS/2, where gn's many exec_script() calls to python can take well over
 # the default 10 minutes, so allow much longer there. Override with the
-# QTWEBENGINE_GN_TIMEOUT environment variable (0 means no timeout).
+# QTWEBENGINE_GN_TIMEOUT environment variable (0 means no timeout), set either
+# when running cmake (passed in as GN_TIMEOUT) or when building.
 function(get_gn_timeout out_var)
-    if(DEFINED ENV{QTWEBENGINE_GN_TIMEOUT})
+    if(NOT "${GN_TIMEOUT}" STREQUAL "")
+        set(timeout "${GN_TIMEOUT}")
+    elseif(DEFINED ENV{QTWEBENGINE_GN_TIMEOUT})
         set(timeout "$ENV{QTWEBENGINE_GN_TIMEOUT}")
     elseif(CMAKE_HOST_SYSTEM_NAME MATCHES "^OS2|^OS/2")
         set(timeout 7200)

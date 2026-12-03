@@ -87,7 +87,12 @@ get_gn_timeout(gn_timeout)
 set(gn_timeout_arg)
 if(gn_timeout)
     set(gn_timeout_arg TIMEOUT ${gn_timeout})
+    message("-- GN timeout: ${gn_timeout}s (QTWEBENGINE_GN_TIMEOUT=0 disables it)")
+else()
+    message("-- GN timeout: none")
 endif()
+message("-- GN host system: ${CMAKE_HOST_SYSTEM_NAME}")
+string(TIMESTAMP gn_start "%s")
 
 execute_process(
     COMMAND ${gn_command} ${gn_arg}
@@ -97,6 +102,10 @@ execute_process(
     ERROR_VARIABLE gn_error
     ${gn_timeout_arg}
 )
+
+string(TIMESTAMP gn_end "%s")
+math(EXPR gn_elapsed "${gn_end} - ${gn_start}")
+message("-- GN ran for ${gn_elapsed}s")
 
 if(NOT gn_result EQUAL 0)
     message(FATAL_ERROR "\n-- GN FAILED\n${gn_output}\n${gn_error}\n${gn_result}\n")
