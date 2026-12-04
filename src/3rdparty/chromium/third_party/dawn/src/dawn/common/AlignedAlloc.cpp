@@ -48,6 +48,14 @@ void* AlignedAlloc(size_t size, size_t alignment) {
     // instead.
     return memalign(alignment, size);
 
+#elif DAWN_PLATFORM_IS(OS2)
+    // kLIBC has no aligned_alloc(); use posix_memalign(), whose memory is released with free().
+    void* ptr = nullptr;
+    if (posix_memalign(&ptr, alignment, size) != 0) {
+        return nullptr;
+    }
+    return ptr;
+
 #else
     return aligned_alloc(alignment, size);
 
