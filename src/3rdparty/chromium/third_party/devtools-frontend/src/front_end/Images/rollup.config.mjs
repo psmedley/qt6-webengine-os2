@@ -2,7 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 import {importMetaAssets} from '@web/rollup-plugin-import-meta-assets';
-import {optimize} from 'svgo';
+// Import by subpath: svgo has no "exports", and node on OS/2 can't resolve a
+// package through its "main" field (legacyMainResolve).
+import {optimize} from 'svgo/lib/svgo-node.js';
 
 export default {
   treeshake: false,
