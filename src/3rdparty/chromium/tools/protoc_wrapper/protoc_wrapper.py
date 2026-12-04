@@ -251,6 +251,11 @@ def main(argv):
     with open(options.descriptor_set_dependency_file, 'w') as f:
       f.write(dependency_file_data)
 
+  missing_ts = [p for p in ts_protos if not os.path.exists(p)]
+  if missing_ts:
+    raise RuntimeError("protoc-gen-ts_proto did not generate: " +
+                       ", ".join(missing_ts))
+
   RewriteImports(ts_protos)
 
   if options.include:

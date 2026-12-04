@@ -17,10 +17,36 @@ import node_modules
 import argparse
 
 
+def _RunOS2(cmd):
+  # protoc talks to this plugin over stdin/stdout, which node inherits.
+  # On OS/2 a second node.exe can't start while another one is running
+  # (EBUSY, see node.py), so retry until it can.
+  import errno
+  import random
+  import time
+  timeout = float(os.environ.get('NODE_OS2_BUSY_TIMEOUT', '1800'))
+  deadline = time.time() + timeout
+  delay = 0.1
+  while True:
+    try:
+      return subprocess.run(cmd)
+    except OSError as e:
+      if e.errno != errno.EBUSY or time.time() >= deadline:
+        raise
+    time.sleep(delay + random.uniform(0, delay))
+    delay = min(delay * 2, 2.0)
+
+
 def main(argv):
   cmd = [node.GetBinaryPath(), node_modules.PathToTsProto()] + argv
-  process = subprocess.run(cmd)
+  if sys.platform == 'os2knix':
+    process = _RunOS2(cmd)
+  else:
+    process = subprocess.run(cmd)
+  # Pass node's exit status on to protoc. Otherwise a failing node looks to
+  # protoc like an empty (successful) response and no .ts file is written.
+  return process.returncode
 
 
 if __name__ == '__main__':
-  main(sys.argv[1:])
+  sys.exit(main(sys.argv[1:]))
