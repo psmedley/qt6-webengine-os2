@@ -9,7 +9,16 @@
 
 #include "base/message_loop/message_pump_epoll.h"
 
+#include "build/build_config.h"
+
+#if BUILDFLAG(IS_OS2)
+#include <fcntl.h>
+#include <unistd.h>
+
+#include "base/files/file_util.h"
+#else
 #include <sys/eventfd.h>
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -24,6 +33,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/threading/thread_checker.h"
@@ -48,8 +58,22 @@ BASE_FEATURE(kBatchNativeEventsInMessagePumpEpoll,
 std::atomic_bool g_use_batched_version = false;
 std::atomic_bool g_use_poll = false;
 
+#if BUILDFLAG(IS_OS2)
+// There is no epoll on OS/2; the pump always takes its poll() path. The
+// epoll interest list is not needed there, so registration is a no-op.
+int epoll_ctl(int, int, int, epoll_event*) {
+  return 0;
+}
+int epoll_wait(int, epoll_event*, int, int) {
+  NOTREACHED();
+}
+#endif
+
 constexpr std::pair<uint32_t, short int> kEpollToPollEvents[] = {
-    {EPOLLIN, POLLIN},   {EPOLLOUT, POLLOUT}, {EPOLLRDHUP, POLLRDHUP},
+    {EPOLLIN, POLLIN},   {EPOLLOUT, POLLOUT},
+#ifdef POLLRDHUP
+    {EPOLLRDHUP, POLLRDHUP},
+#endif
     {EPOLLPRI, POLLPRI}, {EPOLLERR, POLLERR}, {EPOLLHUP, POLLHUP}};
 
 void SetEventsForPoll(const uint32_t epoll_events, struct pollfd* poll_entry) {
@@ -143,11 +167,18 @@ class MessagePumpEpoll::Interest : public RefCounted<Interest> {
 };
 
 MessagePumpEpoll::MessagePumpEpoll() {
+#if BUILDFLAG(IS_OS2)
+  int fds[2];
+  PCHECK(CreateLocalNonBlockingPipe(fds));
+  wake_event_.reset(fds[0]);
+  wake_event_write_.reset(fds[1]);
+#else
   epoll_.reset(epoll_create1(/*flags=*/0));
   PCHECK(epoll_.is_valid());
 
   wake_event_.reset(eventfd(0, EFD_NONBLOCK));
   PCHECK(wake_event_.is_valid());
+#endif
 
   epoll_event wake{.events = EPOLLIN, .data = {.ptr = &wake_event_}};
   int rv = epoll_ctl(epoll_.get(), EPOLL_CTL_ADD, wake_event_.get(), &wake);
@@ -307,6 +338,13 @@ void MessagePumpEpoll::Quit() {
 }
 
 void MessagePumpEpoll::ScheduleWork() {
+#if BUILDFLAG(IS_OS2)
+  // EAGAIN means the pipe is full, so the read end is already readable and
+  // the pump will wake up.
+  const char byte = 1;
+  ssize_t n = HANDLE_EINTR(write(wake_event_write_.get(), &byte, 1));
+  DPCHECK(n == 1 || errno == EAGAIN);
+#else
   const uint64_t value = 1;
   ssize_t n = HANDLE_EINTR(write(wake_event_.get(), &value, sizeof(value)));
 
@@ -315,6 +353,7 @@ void MessagePumpEpoll::ScheduleWork() {
   // counter is non-zero and therefore readable, which is enough to ensure that
   // any pending wait eventually wakes up.
   DPCHECK(n == sizeof(value) || errno == EAGAIN);
+#endif
 }
 
 void MessagePumpEpoll::ScheduleDelayedWork(
@@ -461,8 +500,12 @@ bool MessagePumpEpoll::WaitForEpollEvents(TimeDelta timeout) {
   // to iterate through the list of watched fds. This value is pretty arbitrary,
   // the internet suggests that under 1000 fds that epoll isn't noticeably
   // faster than poll but this isn't easy to empirically measure.
+#if BUILDFLAG(IS_OS2)
+  const bool use_poll = true;
+#else
   bool use_poll =
       g_use_poll.load(std::memory_order_relaxed) && entries_.size() < 500;
+#endif
 
   if (use_poll) {
     if (!GetEventsPoll(epoll_timeout, &poll_events)) {
@@ -678,9 +721,16 @@ void MessagePumpEpoll::HandleEvent(int fd,
 void MessagePumpEpoll::HandleWakeUp() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   BeginNativeWorkBatch();
+#if BUILDFLAG(IS_OS2)
+  // Drain the wake-up pipe.
+  char buf[64];
+  while (HANDLE_EINTR(read(wake_event_.get(), buf, sizeof(buf))) > 0) {
+  }
+#else
   uint64_t value;
   ssize_t n = HANDLE_EINTR(read(wake_event_.get(), &value, sizeof(value)));
   DPCHECK(n == sizeof(value));
+#endif
 }
 
 void MessagePumpEpoll::BeginNativeWorkBatch() {

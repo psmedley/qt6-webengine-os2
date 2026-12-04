@@ -196,7 +196,7 @@ class BASE_EXPORT MessagePumpForUI : public MessagePumpOS2 {
   ObserverList<Observer>::Unchecked observers_;
 };
 
-// NOTE: For MessagePumpForIO we use MessagePumpLibevent on OS/2
+// NOTE: For MessagePumpForIO we use MessagePumpEpoll (poll() mode) on OS/2
 
 }  // namespace base
 

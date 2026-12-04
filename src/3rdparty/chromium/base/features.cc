@@ -12,7 +12,8 @@
 #include "build/blink_buildflags.h"
 #include "build/buildflag.h"
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+    BUILDFLAG(IS_OS2)
 #include "base/message_loop/message_pump_epoll.h"
 #endif
 
@@ -170,7 +171,8 @@ void Init(EmitThreadControllerProfilerMetadata
 
   FilePath::InitializeFeatures();
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+    BUILDFLAG(IS_OS2)
   MessagePumpEpoll::InitializeFeatures();
 #endif
 

@@ -6,10 +6,38 @@
 #define BASE_MESSAGE_LOOP_MESSAGE_PUMP_EPOLL_H_
 
 #include <poll.h>
-#include <sys/epoll.h>
 
 #include <cstdint>
 #include <map>
+
+#include "build/build_config.h"
+
+#if BUILDFLAG(IS_OS2)
+// OS/2 has no epoll. MessagePumpEpoll always uses its poll() code path there,
+// and only needs the epoll types and flags for its own bookkeeping.
+enum : uint32_t {
+  EPOLLIN = 0x001,
+  EPOLLPRI = 0x002,
+  EPOLLOUT = 0x004,
+  EPOLLERR = 0x008,
+  EPOLLHUP = 0x010,
+  EPOLLRDHUP = 0x2000,
+  EPOLLONESHOT = 1u << 30,
+};
+enum { EPOLL_CTL_ADD = 1, EPOLL_CTL_DEL = 2, EPOLL_CTL_MOD = 3 };
+typedef union epoll_data {
+  void* ptr;
+  int fd;
+  uint32_t u32;
+  uint64_t u64;
+} epoll_data_t;
+struct epoll_event {
+  uint32_t events;
+  epoll_data_t data;
+};
+#else
+#include <sys/epoll.h>
+#endif
 
 #include "base/base_export.h"
 #include "base/dcheck_is_on.h"
@@ -263,7 +291,13 @@ class BASE_EXPORT MessagePumpEpoll : public MessagePump,
   ScopedFD epoll_;
 
   // An eventfd object used to wake the pump's thread when scheduling new work.
+  // On OS/2 this is the read end of a non-blocking pipe.
   ScopedFD wake_event_;
+
+#if BUILDFLAG(IS_OS2)
+  // The write end of the wake-up pipe.
+  ScopedFD wake_event_write_;
+#endif
 
   // Tracks when we should next record periodic metrics.
   base::TimeTicks next_metrics_time_;
