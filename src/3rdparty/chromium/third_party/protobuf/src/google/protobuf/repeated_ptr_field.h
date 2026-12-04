@@ -252,7 +252,7 @@ class PROTOBUF_EXPORT RepeatedPtrFieldBase {
       Delete<H>(elems[i], nullptr);
     }
     if (!using_sso()) {
-      internal::SizedDelete(rep(),
+      internal::SizedDeleteAtLeast(rep(),
                             Capacity() * sizeof(elems[0]) + kRepHeaderSize);
     }
   }

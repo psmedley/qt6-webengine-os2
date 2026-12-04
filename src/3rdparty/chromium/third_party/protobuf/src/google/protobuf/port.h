@@ -128,6 +128,15 @@ inline void SetAllocateAtLeastHook(AllocateAtLeastHookFn fn, void* context) {}
 
 #endif  // !NDEBUG && ABSL_HAVE_THREAD_LOCAL && __cpp_inline_variables
 
+#if defined(__OS2__)
+// OS/2: kLIBC's malloc(), and so the default ::operator new, only returns
+// 4-byte aligned blocks. Protobuf keeps tag bits in the low 3 bits of heap
+// pointers (RepeatedField's kNotSooBit, arena block alignment), so memory from
+// AllocateAtLeast() is allocated with an explicit alignment on OS/2 and must be
+// released with SizedDeleteAtLeast().
+inline constexpr std::align_val_t kOs2HeapAlignment{16};
+#endif
+
 // Allocates at least `size` bytes. This function follows the c++ language
 // proposal from D0901R10 (http://wg21.link/D0901R10) and will be implemented
 // in terms of the new operator new semantics when available. The allocated
@@ -139,7 +148,11 @@ inline SizedPtr AllocateAtLeast(size_t size) {
     return allocate_at_least_hook(size, allocate_at_least_hook_context);
   }
 #endif  // !NDEBUG && ABSL_HAVE_THREAD_LOCAL && __cpp_inline_variables
+#if defined(__OS2__)
+  return {::operator new(size, kOs2HeapAlignment), size};
+#else
   return {::operator new(size), size};
+#endif
 }
 
 inline void SizedDelete(void* p, size_t size) {
@@ -149,6 +162,20 @@ inline void SizedDelete(void* p, size_t size) {
   // Avoid -Wunused-parameter
   (void)size;
   ::operator delete(p);
+#endif
+}
+
+// Releases memory obtained from AllocateAtLeast().
+inline void SizedDeleteAtLeast(void* p, size_t size) {
+#if defined(__OS2__)
+#if defined(__cpp_sized_deallocation)
+  ::operator delete(p, size, kOs2HeapAlignment);
+#else
+  (void)size;
+  ::operator delete(p, kOs2HeapAlignment);
+#endif
+#else
+  SizedDelete(p, size);
 #endif
 }
 inline void SizedArrayDelete(void* p, size_t size) {

@@ -78,7 +78,7 @@ void** RepeatedPtrFieldBase::InternalExtend(int extend_amount) {
            old_rep->allocated_size * kPtrSize + kRepHeaderSize);
     size_t old_size = old_capacity * kPtrSize + kRepHeaderSize;
     if (arena == nullptr) {
-      internal::SizedDelete(old_rep, old_size);
+      internal::SizedDeleteAtLeast(old_rep, old_size);
     } else {
       arena->ReturnArrayMemory(old_rep, old_size);
     }

@@ -98,7 +98,7 @@ class GetDeallocator {
     if (dealloc_) {
       dealloc_(mem.p, mem.n);
     } else {
-      internal::SizedDelete(mem.p, mem.n);
+      internal::SizedDeleteAtLeast(mem.p, mem.n);
     }
   }
 
@@ -776,7 +776,7 @@ SizedPtr ThreadSafeArena::Free() {
     }
 
     // Delete the chunk as we're done with it.
-    internal::SizedDelete(chunk,
+    internal::SizedDeleteAtLeast(chunk,
                           SerialArenaChunk::AllocSize(chunk->capacity()));
   });
 

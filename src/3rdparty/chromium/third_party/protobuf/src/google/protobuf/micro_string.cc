@@ -27,13 +27,13 @@ namespace internal {
 
 void MicroString::DestroySlow() {
   if (is_micro_rep()) {
-    internal::SizedDelete(micro_rep(), MicroRepSize(micro_rep()->capacity));
+    internal::SizedDeleteAtLeast(micro_rep(), MicroRepSize(micro_rep()->capacity));
     return;
   }
 
   switch (large_rep_kind()) {
     case kOwned:
-      internal::SizedDelete(large_rep(), OwnedRepSize(large_rep()->capacity));
+      internal::SizedDeleteAtLeast(large_rep(), OwnedRepSize(large_rep()->capacity));
       break;
     case kString:
       delete string_rep();

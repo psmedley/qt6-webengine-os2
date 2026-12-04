@@ -611,7 +611,7 @@ class ABSL_ATTRIBUTE_WARN_UNUSED RepeatedField final
     ABSL_DCHECK(!is_soo());
     const size_t bytes = Capacity(false) * sizeof(Element) + kHeapRepHeaderSize;
     if (heap_rep()->arena == nullptr) {
-      internal::SizedDelete(heap_rep(), bytes);
+      internal::SizedDeleteAtLeast(heap_rep(), bytes);
     } else if (!in_destructor) {
       // If we are in the destructor, we might be being destroyed as part of
       // the arena teardown. We can't try and return blocks to the arena then.
