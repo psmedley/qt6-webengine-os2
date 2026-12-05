@@ -110,7 +110,12 @@ std::optional<TimeTicks> MaybeTimeTicksNowIgnoringOverride() {
 }
 
 TimeTicks TimeTicksLowResolutionNowIgnoringOverride() {
+#if defined(CLOCK_MONOTONIC_COARSE)
   return TimeTicks() + Microseconds(ClockNow(CLOCK_MONOTONIC_COARSE));
+#else
+  // E.g. OS/2 (kLIBC) has no coarse clock; use the regular monotonic clock.
+  return TimeTicks() + Microseconds(ClockNow(CLOCK_MONOTONIC));
+#endif
 }
 }  // namespace subtle
 
