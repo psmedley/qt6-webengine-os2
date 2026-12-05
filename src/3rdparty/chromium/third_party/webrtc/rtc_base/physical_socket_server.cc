@@ -773,6 +773,14 @@ int PhysicalSocket::TranslateOption(Option opt, int* slevel, int* sopt) {
       *slevel = SOL_SOCKET;
       *sopt = SO_KEEPALIVE;
       break;
+#if defined(WEBRTC_OS2)
+    // The OS/2 TCP/IP stack has no per-socket keepalive tuning options.
+    case OPT_TCP_KEEPCNT:
+    case OPT_TCP_KEEPIDLE:
+    case OPT_TCP_KEEPINTVL:
+      RTC_LOG(LS_WARNING) << "Socket::OPT_TCP_KEEP* not supported.";
+      return -1;
+#else
     case OPT_TCP_KEEPCNT:
       *slevel = IPPROTO_TCP;
       *sopt = TCP_KEEPCNT;
@@ -789,6 +797,7 @@ int PhysicalSocket::TranslateOption(Option opt, int* slevel, int* sopt) {
       *slevel = IPPROTO_TCP;
       *sopt = TCP_KEEPINTVL;
       break;
+#endif  // defined(WEBRTC_OS2)
     case OPT_TCP_USER_TIMEOUT:
 #if defined(WEBRTC_LINUX) || defined(WEBRTC_ANDROID)
       *slevel = IPPROTO_TCP;
