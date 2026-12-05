@@ -34,7 +34,7 @@
 // clang-format on
 // IWYU pragma: end_exports
 
-#if !defined(WEBRTC_WIN)
+#if !defined(WEBRTC_WIN) && !defined(WEBRTC_OS2)
 #include <sched.h>
 #endif
 
