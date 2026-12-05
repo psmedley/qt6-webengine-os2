@@ -130,6 +130,9 @@ class BASE_EXPORT PlatformSharedMemoryRegion {
     kReadOnlyFdNotReadOnly,
     kUnexpectedReadOnlyFd,
 #endif
+#if BUILDFLAG(IS_OS2)
+    kShmemGetInfoFailed,
+#endif
   };
 
   // Creates a new PlatformSharedMemoryRegion with corresponding mode and size.

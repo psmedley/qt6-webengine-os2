@@ -36,7 +36,7 @@ double RandDoubleAvoidAllocation() {
   // RandBytes() below doesn't allocate (LazyInstance uses static storage and
   // random() doesn't allocate), so it's safe to call from the allocator shim.
   uint64_t number;
-  RandBytes(&number, sizeof(number));
+  RandBytes(byte_span_from_ref(number));
   // This transformation is explained in rand_util.cc.
   return (number >> 11) * 0x1.0p-53;
 }
@@ -58,10 +58,6 @@ void RandBytes(span<uint8_t> output) {
       r >>= 8;
     }
   }
-}
-
-void RandBytes(void* output, size_t output_length) {
-  RandBytes(make_span(static_cast<uint8_t*>(output), output_length));
 }
 
 }  // namespace base

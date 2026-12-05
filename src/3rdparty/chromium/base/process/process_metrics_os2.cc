@@ -4,7 +4,7 @@
 
 #include "base/process/process_metrics.h"
 
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 
 namespace base {
 
@@ -22,10 +22,11 @@ std::unique_ptr<ProcessMetrics> ProcessMetrics::CreateProcessMetrics(
   return nullptr;
 }
 
-TimeDelta ProcessMetrics::GetCumulativeCPUUsage() {
+base::expected<TimeDelta, ProcessCPUUsageError>
+ProcessMetrics::GetCumulativeCPUUsage() {
   // TODO https://github.com/bitwiseworks/qtwebengine-chromium-os2/issues/8
   NOTIMPLEMENTED_LOG_ONCE();
-  return TimeDelta();
+  return base::unexpected(ProcessCPUUsageError::kSystemError);
 }
 
 bool GetSystemMemoryInfo(SystemMemoryInfoKB* meminfo) {

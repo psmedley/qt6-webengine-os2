@@ -6,7 +6,7 @@
 
 #include "base/threading/platform_thread_internal_posix.h"
 #include "base/threading/thread_id_name_manager.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
+#include <optional>
 
 #include "base/os2/os2_toolkit.h"
 
@@ -21,12 +21,12 @@ bool SetCurrentThreadTypeForPlatform(ThreadType thread_type,
     case ThreadType::kBackground:
       cls = PRTYC_IDLETIME;
       break;
-    case ThreadType::kResourceEfficient:
+    case ThreadType::kUtility:
     case ThreadType::kDefault:
-    case ThreadType::kCompositing:
       cls = PRTYC_REGULAR;
       break;
     case ThreadType::kDisplayCritical:
+    case ThreadType::kInteractive:
       cls = PRTYC_FOREGROUNDSERVER;
       break;
     case ThreadType::kRealtimeAudio:
@@ -36,9 +36,9 @@ bool SetCurrentThreadTypeForPlatform(ThreadType thread_type,
   return DosSetPriority(PRTYS_THREAD, cls, 0, _gettid()) == NO_ERROR;
 }
 
-absl::optional<ThreadPriorityForTest>
+std::optional<ThreadPriorityForTest>
 GetCurrentThreadPriorityForPlatformForTest() {
-  absl::optional<ThreadPriorityForTest> prio = absl::nullopt;
+  std::optional<ThreadPriorityForTest> prio = std::nullopt;
   PTIB ptib;
   APIRET arc = DosGetInfoBlocks(&ptib, NULL);
   if (arc == NO_ERROR) {
@@ -46,16 +46,16 @@ GetCurrentThreadPriorityForPlatformForTest() {
     ULONG cls = (ptib->tib_ptib2->tib2_ulpri >> 8) & 0xFF;
     switch (cls) {
       case PRTYC_IDLETIME:
-        prio = absl::make_optional(ThreadPriorityForTest::kBackground);
+        prio = std::make_optional(ThreadPriorityForTest::kBackground);
         break;
       case PRTYC_REGULAR:
-        prio = absl::make_optional(ThreadPriorityForTest::kNormal);
+        prio = std::make_optional(ThreadPriorityForTest::kNormal);
         break;
       case PRTYC_FOREGROUNDSERVER:
-        prio = absl::make_optional(ThreadPriorityForTest::kDisplay);
+        prio = std::make_optional(ThreadPriorityForTest::kDisplay);
         break;
       case PRTYC_TIMECRITICAL:
-        prio = absl::make_optional(ThreadPriorityForTest::kRealtimeAudio);
+        prio = std::make_optional(ThreadPriorityForTest::kRealtimeAudio);
         break;
     }
   }

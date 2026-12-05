@@ -298,7 +298,8 @@ void MessagePumpForUI::DoRunLoop() {
     if (more_work_is_plausible)
       continue;
 
-    more_work_is_plausible = state_->delegate->DoIdleWork();
+    state_->delegate->DoIdleWork();
+    more_work_is_plausible = false;
     // DoIdleWork() shouldn't end up in native nested loops and thus shouldn't
     // have any chance of reinstalling a native timer.
     DCHECK(!in_native_loop_);

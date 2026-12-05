@@ -4,6 +4,8 @@
 
 #include "base/memory/platform_shared_memory_mapper.h"
 
+#include <optional>
+
 #include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
 
@@ -11,7 +13,7 @@
 
 namespace base {
 
-absl::optional<span<uint8_t>> PlatformSharedMemoryMapper::Map(
+std::optional<span<uint8_t>> PlatformSharedMemoryMapper::Map(
     subtle::PlatformSharedMemoryHandle handle,
     bool write_allowed,
     uint64_t offset,
@@ -19,10 +21,10 @@ absl::optional<span<uint8_t>> PlatformSharedMemoryMapper::Map(
   void* address = shmem_map(handle, offset, size);
   if (!address) {
     DPLOG(ERROR) << "shmem_map(" << handle << ") failed";
-    return absl::nullopt;
+    return std::nullopt;
   }
 
-  return make_span(reinterpret_cast<uint8_t*>(address), size);
+  return span(reinterpret_cast<uint8_t*>(address), size);
 }
 
 void PlatformSharedMemoryMapper::Unmap(span<uint8_t> mapping) {
