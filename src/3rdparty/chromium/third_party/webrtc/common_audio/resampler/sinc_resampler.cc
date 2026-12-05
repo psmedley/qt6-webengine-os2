@@ -124,7 +124,7 @@ void SincResampler::InitializeCPUSpecificFeatures() {
 #if defined(WEBRTC_HAS_NEON)
   convolve_proc_ = Convolve_NEON;
 #elif __OS2__
-  if (GetCPUInfo(kSSE2))
+  if (cpu_info::Supports(cpu_info::ISA::kSSE2))
     convolve_proc_ = Convolve_SSE;
   else
     convolve_proc_ = Convolve_C;
