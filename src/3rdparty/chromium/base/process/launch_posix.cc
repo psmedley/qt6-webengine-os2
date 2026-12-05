@@ -417,7 +417,7 @@ Process LaunchProcess(const std::vector<std::string>& argv,
   }
 
   pid = spawn2(P_NOWAIT | P_2_XREDIR, executable_path, argv_cstr.data(),
-               current_directory, new_environ.get(), stdfds);
+               current_directory, new_environ.data(), stdfds);
 
   VLOG(1) << "spawn2: pid " << pid << ", errno " << errno;
 
