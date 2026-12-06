@@ -322,12 +322,14 @@ struct COMPONENT_EXPORT(PRINT_BACKEND) PrinterSemanticCapsAndDefaults {
 #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
   bool pin_supported = false;
   AdvancedCapabilities advanced_capabilities;
+#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
 
-  // Print scaling capability
+#if BUILDFLAG(IS_CHROMEOS)
+  // Print scaling capability. mojom::PrintScalingType is ChromeOS-only.
   std::vector<mojom::PrintScalingType> print_scaling_types;
   mojom::PrintScalingType print_scaling_type_default =
       mojom::PrintScalingType::kUnknownPrintScalingType;
-#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OS2)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_WIN)
   std::optional<PageOutputQuality> page_output_quality;
