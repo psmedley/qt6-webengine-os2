@@ -5,6 +5,7 @@
 #include "net/base/platform_mime_util.h"
 
 #include <string>
+#include <string_view>
 
 #include "base/logging.h"
 #include "build/build_config.h"
@@ -19,14 +20,14 @@ bool PlatformMimeUtil::GetPlatformMimeTypeFromExtension(
 }
 
 bool PlatformMimeUtil::GetPlatformPreferredExtensionForMimeType(
-    const std::string& mime_type,
+    std::string_view mime_type,
     base::FilePath::StringType* extension) const {
   // TODO: Implement it on OS/2.
   return false;
 }
 
 void PlatformMimeUtil::GetPlatformExtensionsForMimeType(
-    const std::string& mime_type,
+    std::string_view mime_type,
     std::unordered_set<base::FilePath::StringType>* extensions) const {
   // TODO: Implement it on OS/2.
 }
