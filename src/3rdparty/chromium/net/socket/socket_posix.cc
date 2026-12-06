@@ -37,6 +37,12 @@
 #include "net/socket/socket_apple.h"
 #endif  // BUILDFLAG(IS_APPLE)
 
+#if !defined(MSG_NOSIGNAL)
+// E.g. OS/2 has no MSG_NOSIGNAL. Chromium ignores SIGPIPE process-wide, so
+// sending without it is safe.
+#define MSG_NOSIGNAL 0
+#endif
+
 namespace net {
 
 namespace {
