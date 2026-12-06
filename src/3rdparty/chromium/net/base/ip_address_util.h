@@ -33,7 +33,9 @@ class IPAddress;
 // Since in_addr values are arrays of bytes, rather than representing the entire
 // address as a single value, there is no need to convert to network byte order.
 NET_EXPORT in_addr ToInAddr(const IPAddress& ip_address);
+#if !BUILDFLAG(IS_OS2)  // No IPv6 (in6_addr) on OS/2.
 NET_EXPORT in6_addr ToIn6Addr(const IPAddress& ip_address);
+#endif
 
 }  // namespace net
 

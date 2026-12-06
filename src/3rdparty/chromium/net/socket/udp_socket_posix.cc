@@ -573,7 +573,7 @@ int UDPSocketPosix::SetRecvTos() {
   DCHECK_NE(socket_, kInvalidSocket);
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
-  uint32_t ecn = 1;
+  [[maybe_unused]] uint32_t ecn = 1;
 #if defined(IPV6_RECVTCLASS)  // Not available on OS/2 (no IPv6).
   if (addr_family_ == AF_INET6) {
     if (setsockopt(socket_, IPPROTO_IPV6, IPV6_RECVTCLASS, &ecn, sizeof(ecn)) !=
@@ -859,6 +859,8 @@ int UDPSocketPosix::InternalRecvFromNonConnectedSocket(IOBuffer* buf,
         if ((cmsg->cmsg_level == IPPROTO_IP && cmsg->cmsg_type == IP_RECVTOS) ||
             (cmsg->cmsg_level == IPPROTO_IPV6 &&
              cmsg->cmsg_type == IPV6_TCLASS)) {
+#elif !defined(IPV6_TCLASS)  // No IPv6 on OS/2.
+        if (cmsg->cmsg_level == IPPROTO_IP && cmsg->cmsg_type == IP_TOS) {
 #else
         if ((cmsg->cmsg_level == IPPROTO_IP && cmsg->cmsg_type == IP_TOS) ||
             (cmsg->cmsg_level == IPPROTO_IPV6 &&
@@ -1166,11 +1168,15 @@ int UDPSocketPosix::SetTos(DiffServCodePoint dscp, EcnCodePoint ecn) {
   socklen_t size = sizeof(dscp_and_ecn);
   if (dscp == DSCP_NO_CHANGE || ecn == ECN_NO_CHANGE) {
     int rv;
+#if defined(IPV6_TCLASS)
     if (addr_family_ == AF_INET) {
       rv = getsockopt(socket_, IPPROTO_IP, IP_TOS, &dscp_and_ecn, &size);
     } else {
       rv = getsockopt(socket_, IPPROTO_IPV6, IPV6_TCLASS, &dscp_and_ecn, &size);
     }
+#else  // No IPv6 on OS/2.
+    rv = getsockopt(socket_, IPPROTO_IP, IP_TOS, &dscp_and_ecn, &size);
+#endif
     if (rv < 0) {
       return MapSystemError(errno);
     }

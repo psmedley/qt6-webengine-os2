@@ -31,6 +31,7 @@ in_addr ToInAddr(const IPAddress& ip_address) {
   return ret;
 }
 
+#if !BUILDFLAG(IS_OS2)  // No IPv6 (in6_addr) on OS/2.
 in6_addr ToIn6Addr(const IPAddress& ip_address) {
   static_assert(sizeof(in6_addr) == IPAddress::kIPv6AddressSize,
                 "Address size mismatch");
@@ -42,5 +43,6 @@ in6_addr ToIn6Addr(const IPAddress& ip_address) {
   base::byte_span_from_ref(ret).copy_from(span);
   return ret;
 }
+#endif  // !BUILDFLAG(IS_OS2)
 
 }  // namespace net
