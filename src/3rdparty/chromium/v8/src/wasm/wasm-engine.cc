@@ -4,12 +4,10 @@
 
 #include "src/wasm/wasm-engine.h"
 
+#include <algorithm>
 #include <optional>
 
 #include "src/base/hashing.h"
-#include <algorithm>
-
-#include "src/base/functional.h"
 #include "src/base/platform/time.h"
 #include "src/base/small-vector.h"
 #include "src/common/assert-scope.h"
