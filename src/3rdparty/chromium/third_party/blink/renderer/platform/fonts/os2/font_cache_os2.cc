@@ -45,22 +45,21 @@ void FontCache::SetSystemFontFamily(const AtomicString& family_name) {
   MutableSystemFontFamily() = family_name;
 }
 
-scoped_refptr<SimpleFontData> FontCache::PlatformFallbackFontForCharacter(
+const SimpleFontData* FontCache::PlatformFallbackFontForCharacter(
     const FontDescription& font_description,
     UChar32 c,
-    const SimpleFontData* font_data_to_substitute,
+    const SimpleFontData*,
     FontFallbackPriority fallback_priority) {
-  // SkFontMgr::RefDefault() is gone; use the same manager as FontCacheSkia.
+  // Use the same font manager as FontCacheSkia.
   sk_sp<SkFontMgr> font_mgr =
       font_manager_ ? font_manager_ : skia::DefaultFontMgr();
-  AtomicString family_name = GetFamilyNameForCharacter(
-      font_mgr.get(), c, font_description, nullptr, fallback_priority);
-  if (family_name.empty())
-    return GetLastResortFallbackFont(font_description, kDoNotRetain);
-  return FontDataFromFontPlatformData(
-      GetFontPlatformData(font_description,
-                          FontFaceCreationParams(family_name)),
-      kDoNotRetain);
+  const FontPlatformData* font_platform_data =
+      CreateFontPlatformDataForCharacter(font_mgr.get(), c, font_description,
+                                         nullptr, fallback_priority);
+  if (!font_platform_data) {
+    return GetLastResortFallbackFont(font_description);
+  }
+  return FontDataFromFontPlatformData(font_platform_data);
 }
 
 }  // namespace blink

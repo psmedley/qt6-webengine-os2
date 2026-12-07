@@ -5,6 +5,7 @@
 #include "ui/base/idle/idle.h"
 
 #include "base/logging.h"
+#include "base/notimplemented.h"
 
 namespace ui {
 

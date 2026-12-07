@@ -9,7 +9,7 @@
 
 #include "base/containers/small_map.h"
 #include "media/capture/video/video_capture_device_factory.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
+#include <optional>
 
 namespace media {
 

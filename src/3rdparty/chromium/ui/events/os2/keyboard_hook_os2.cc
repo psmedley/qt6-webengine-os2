@@ -5,6 +5,7 @@
 #include "ui/events/keyboard_hook.h"
 
 #include <memory>
+#include <optional>
 
 #include "base/functional/callback.h"
 #include "ui/events/keycodes/dom/dom_code.h"
@@ -14,7 +15,7 @@ namespace ui {
 
 // static
 std::unique_ptr<KeyboardHook> KeyboardHook::CreateModifierKeyboardHook(
-    absl::optional<base::flat_set<DomCode>> dom_codes,
+    std::optional<base::flat_set<DomCode>> dom_codes,
     gfx::AcceleratedWidget accelerated_widget,
     KeyboardHook::KeyEventCallback callback) {
   // TODO: Implement it on OS/2.

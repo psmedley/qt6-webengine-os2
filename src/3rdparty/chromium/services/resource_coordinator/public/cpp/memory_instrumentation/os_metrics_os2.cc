@@ -6,10 +6,13 @@
 
 #include <vector>
 
+#include "base/notimplemented.h"
+
 namespace memory_instrumentation {
 
 // static
-bool OSMetrics::FillOSMemoryDump(base::ProcessId pid,
+bool OSMetrics::FillOSMemoryDump(base::ProcessHandle handle,
+                                 const MemDumpFlagSet& flags,
                                  mojom::RawOSMemDump* dump) {
   // TODO: Implement this on OS/2.
   NOTIMPLEMENTED();
@@ -18,7 +21,7 @@ bool OSMetrics::FillOSMemoryDump(base::ProcessId pid,
 
 // static
 std::vector<mojom::VmRegionPtr> OSMetrics::GetProcessMemoryMaps(
-    base::ProcessId) {
+    base::ProcessHandle) {
   // TODO: Implement this on OS/2.
   NOTIMPLEMENTED();
   return std::vector<mojom::VmRegionPtr>();

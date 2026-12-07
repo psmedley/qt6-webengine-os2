@@ -6,6 +6,8 @@
 
 #include <vector>
 
+#include "base/notimplemented.h"
+
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/cursor_util.h"
 

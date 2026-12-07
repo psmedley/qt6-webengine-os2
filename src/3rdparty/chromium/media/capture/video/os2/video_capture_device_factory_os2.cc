@@ -5,6 +5,7 @@
 #include "media/capture/video/os2/video_capture_device_factory_os2.h"
 
 #include "base/logging.h"
+#include "base/notimplemented.h"
 
 namespace media {
 

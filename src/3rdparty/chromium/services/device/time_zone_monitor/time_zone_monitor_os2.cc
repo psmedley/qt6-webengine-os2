@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "base/logging.h"
+#include "base/notimplemented.h"
 
 namespace device {
 namespace {
