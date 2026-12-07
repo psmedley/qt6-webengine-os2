@@ -2544,6 +2544,13 @@ jumbo_source_set("browser") {
     # alignment problems). The pragma must precede every include, which it
     # can't in a jumbo unit (always_inline target mismatch with base/check.h).
     jumbo_excluded_sources += [ "renderer_host/render_frame_host_impl.cc" ]
+
+    # Compiled at '#pragma GCC optimize("O1")' on OS/2 to keep cc1plus within
+    # its address space; the pragma must not leak into other jumbo files.
+    jumbo_excluded_sources += [
+      "browser_interface_binders.cc",
+      "browsing_data/browsing_data_remover_impl.cc",
+    ]
   }
 
   if (enable_bluetooth_emulation) {

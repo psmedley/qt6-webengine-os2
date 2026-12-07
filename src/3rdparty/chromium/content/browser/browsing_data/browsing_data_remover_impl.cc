@@ -2,6 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#if defined(__OS2__)
+// Compile at -O1 on OS/2: at -O2 cc1plus runs out of its 32-bit address
+// space on this file. Must precede every include (kept out of jumbo units
+// in content/browser/BUILD.gn).
+#pragma GCC optimize("O1")
+#endif
+
 #include "content/browser/browsing_data/browsing_data_remover_impl.h"
 
 #include <map>
