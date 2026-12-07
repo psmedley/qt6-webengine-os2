@@ -121,7 +121,7 @@ AudioParameters AudioManagerOS2::GetPreferredOutputStreamParameters(
                          obtained.ulSamplingRate, frames_per_buffer);
 }
 
-const char* AudioManagerOS2::GetName() {
+const std::string_view AudioManagerOS2::GetName() {
   return "OS/2";
 }
 

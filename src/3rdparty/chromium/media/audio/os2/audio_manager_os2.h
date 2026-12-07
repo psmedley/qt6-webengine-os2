@@ -5,6 +5,8 @@
 #ifndef MEDIA_AUDIO_OS2_AUDIO_MANAGER_OS2_H_
 #define MEDIA_AUDIO_OS2_AUDIO_MANAGER_OS2_H_
 
+#include <string_view>
+
 #include "media/audio/audio_manager_base.h"
 
 namespace media {
@@ -22,7 +24,7 @@ class AudioManagerOS2 : public AudioManagerBase {
   void GetAudioOutputDeviceNames(AudioDeviceNames* device_names) override;
   AudioParameters GetInputStreamParameters(
       const std::string& device_id) override;
-  const char* GetName() override;
+  const std::string_view GetName() override;
 
   // Implementation of AudioManagerBase.
   AudioOutputStream* MakeLinearOutputStream(
