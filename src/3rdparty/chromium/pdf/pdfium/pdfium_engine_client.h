@@ -6,7 +6,12 @@
 #define PDF_PDFIUM_PDFIUM_ENGINE_CLIENT_H_
 
 #include <stdint.h>
+
+#include "build/build_config.h"
+
+#if !BUILDFLAG(IS_OS2)  // kLIBC has no <uchar.h>; nothing here needs it.
 #include <uchar.h>
+#endif
 
 #include <memory>
 #include <string>
