@@ -152,12 +152,13 @@ jumbo_static_library("devtools_protocol") {
 # On OS/2 a few sources exhaust cc1plus's 32-bit address space at the normal
 # settings. They are built in a second target from the same template
 # (:browser_os2_lowmem) so they get identical deps/configs/defines, plus
-# tighter GCC garbage collector settings. They also use
+# tighter GCC garbage collector settings. Some also use
 # '#pragma GCC optimize("O1")' (OS/2 only) in the source.
 if (is_os2) {
   os2_lowmem_browser_sources = [
     "browser_interface_binders.cc",
     "browsing_data/browsing_data_remover_impl.cc",
+    "devtools/protocol/device_orientation_handler.cc",
   ]
 
   config("os2_lowmem_gc") {
