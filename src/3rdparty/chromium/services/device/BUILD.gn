@@ -26,6 +26,7 @@ source_set("lib") {
     ":test_support",
     ":tests",
     "//content/browser",
+    "//content/browser:browser_os2_lowmem",
     "//content/test:test_support",
     "//services/device/public/cpp:test_support",
   ]

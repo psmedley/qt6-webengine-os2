@@ -635,6 +635,11 @@ jumbo_source_set("browser_sources") {
     "//content/browser",
   ]
 
+  if (is_os2) {
+    deps += [ "//content/browser:browser_os2_lowmem" ]
+    allow_circular_includes_from += [ "//content/browser:browser_os2_lowmem" ]
+  }
+
   if (enable_plugins) {
     sources += [
       "plugin_service.h",
