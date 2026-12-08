@@ -152,13 +152,35 @@ jumbo_static_library("devtools_protocol") {
 # On OS/2 a few sources exhaust cc1plus's 32-bit address space at the normal
 # settings. They are built in a second target from the same template
 # (:browser_os2_lowmem) so they get identical deps/configs/defines, plus
-# tighter GCC garbage collector settings. Some also use
-# '#pragma GCC optimize("O1")' (OS/2 only) in the source.
+# tighter GCC garbage collector settings.
 if (is_os2) {
+  # Files whose cc1plus peak memory (measured with the OS/2 flags) is at or
+  # above that of the first files seen failing on OS/2. Most of it is spent
+  # parsing headers, so lowering -O does not help; '#pragma GCC optimize'
+  # even raises the peak.
   os2_lowmem_browser_sources = [
     "browser_interface_binders.cc",
+    "browser_main_loop.cc",
     "browsing_data/browsing_data_remover_impl.cc",
+    "devtools/browser_devtools_agent_host.cc",
+    "devtools/devtools_instrumentation.cc",
+    "devtools/protocol/browser_handler.cc",
     "devtools/protocol/device_orientation_handler.cc",
+    "devtools/protocol/devtools_mhtml_helper.cc",
+    "devtools/protocol/emulation_handler.cc",
+    "devtools/protocol/network_handler.cc",
+    "devtools/protocol/page_handler.cc",
+    "devtools/protocol/storage_handler.cc",
+    "devtools/render_frame_devtools_agent_host.cc",
+    "fenced_frame/fenced_frame_reporter.cc",
+    "interest_group/interest_group_auction.cc",
+    "renderer_host/media/in_process_video_capture_device_launcher.cc",
+    "renderer_host/media/media_stream_manager.cc",
+    "renderer_host/navigation_request.cc",
+    "renderer_host/render_frame_host_impl.cc",
+    "renderer_host/render_process_host_impl.cc",
+    "renderer_host/render_widget_host_impl.cc",
+    "renderer_host/render_widget_host_view_base.cc",
   ]
 
   config("os2_lowmem_gc") {
@@ -3920,6 +3942,10 @@ template("content_browser_source_set") {
         configs += [ ":os2_lowmem_gc" ]
       } else {
         sources -= os2_lowmem_browser_sources
+        _os2_jumbo_excluded =
+            filter_exclude(jumbo_excluded_sources, os2_lowmem_browser_sources)
+        jumbo_excluded_sources = []
+        jumbo_excluded_sources = _os2_jumbo_excluded
       }
     }
   }
