@@ -406,7 +406,11 @@ source_set("capture_gpu_channel") {
   deps = []
 
   # Establish GPU Channel
-  if (enable_gpu_channel_media_capture) {
+  # OS/2: no GPU channel, but mappable_shared_image_utils.cc and
+  # video_capture_effects_processor.cc call VideoCaptureGpuChannelHost
+  # unconditionally; with no channel set it hands out a null interface,
+  # which they handle.
+  if (enable_gpu_channel_media_capture || is_os2) {
     sources += [
       "video/video_capture_gpu_channel_host.cc",
       "video/video_capture_gpu_channel_host.h",

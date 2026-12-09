@@ -29,6 +29,13 @@ ProcessMetrics::GetCumulativeCPUUsage() {
   return base::unexpected(ProcessCPUUsageError::kSystemError);
 }
 
+base::expected<ProcessMemoryInfo, ProcessUsageError>
+ProcessMetrics::GetMemoryInfo() const {
+  // TODO https://github.com/bitwiseworks/qtwebengine-chromium-os2/issues/8
+  NOTIMPLEMENTED_LOG_ONCE();
+  return base::unexpected(ProcessUsageError::kSystemError);
+}
+
 bool GetSystemMemoryInfo(SystemMemoryInfoKB* meminfo) {
   // TODO https://github.com/bitwiseworks/qtwebengine-chromium-os2/issues/8
   NOTIMPLEMENTED_LOG_ONCE();
