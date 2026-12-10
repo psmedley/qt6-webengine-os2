@@ -183,7 +183,8 @@ base::span<const base::cstring_view> ChromeURLHosts() {
       kChromeUINewTabPageThirdPartyHost,
       kChromeUISettingsHost,
       kChromeUISystemInfoHost,
-#if !BUILDFLAG(IS_CHROMEOS)
+// kChromeUIWhatsNewHost is only defined for Windows, Mac and Linux.
+#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_OS2)
       kChromeUIWhatsNewHost,
 #endif
 #endif
