@@ -149,7 +149,7 @@ IdentityManagerFactory::BuildServiceInstanceForBrowserContext(
         signin::SettingsDeleteSigninCookiesOnExit(cookie_settings.get());
   }
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-#else
+#elif BUILDFLAG(ENABLE_DICE_SUPPORT)  // OS/2 has no DICE support.
   params.delete_signin_cookies_on_exit = true;
 #endif  // !BUILDFLAG(IS_QTWEBENGINE)
 
