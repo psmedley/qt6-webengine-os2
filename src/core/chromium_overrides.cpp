@@ -79,7 +79,7 @@ base::FilePath getSandboxPath()
 #endif
 } // namespace content
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OZONE)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OZONE) || BUILDFLAG(IS_OS2)
 namespace content {
 
 // content/common/font_list.h
@@ -98,7 +98,7 @@ base::Value::List GetFontList_SlowBlocking()
 }
 
 } // namespace content
-#endif // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OZONE)
+#endif // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OZONE) || BUILDFLAG(IS_OS2)
 
 #if BUILDFLAG(ENABLE_VULKAN)
 namespace gpu {

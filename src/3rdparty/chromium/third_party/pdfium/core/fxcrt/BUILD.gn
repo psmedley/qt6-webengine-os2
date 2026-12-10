@@ -166,6 +166,10 @@ source_set("fxcrt") {
       "fx_folder_posix.cpp",
     ]
   }
+  if (is_os2) {
+    # OS/2 has a 16-bit wchar_t (WCHAR_T_IS_16_BIT), like Windows.
+    sources += [ "code_point_view.cpp" ]
+  }
   if (is_win) {
     sources += [
       "cfx_fileaccess_windows.cpp",
