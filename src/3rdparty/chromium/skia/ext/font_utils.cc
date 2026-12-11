@@ -5,6 +5,7 @@
 #include "skia/ext/font_utils.h"
 
 #include "base/check.h"
+#include "base/logging.h"
 #include "build/build_config.h"
 #include "third_party/skia/include/core/SkFont.h"
 #include "third_party/skia/include/core/SkFontMgr.h"
@@ -82,7 +83,23 @@ static sk_sp<SkFontMgr> fontmgr_factory() {
 #endif
 #elif BUILDFLAG(IS_OS2)
   // OS/2 has no font service process; use fontconfig directly.
-  return SkFontMgr_New_FontConfig(nullptr, SkFontScanner_Make_FreeType());
+  sk_sp<SkFontMgr> mgr =
+      SkFontMgr_New_FontConfig(nullptr, SkFontScanner_Make_FreeType());
+  // Blink crashes in FontCache::CrashWithFontInfo when no font at all can be
+  // created, so log what fontconfig and FreeType managed to find.
+  if (!mgr || mgr->countFamilies() == 0) {
+    LOG(ERROR) << "fontconfig found no font families; check FONTCONFIG_FILE/"
+                  "FONTCONFIG_PATH (default /etc/fonts/fonts.conf) and its "
+                  "<dir> entries (try FC_DEBUG=1024 or FC_DEBUG=128).";
+  } else if (!mgr->legacyMakeTypeface(nullptr, SkFontStyle())) {
+    LOG(ERROR) << "fontconfig found " << mgr->countFamilies()
+               << " font families but no default typeface could be created "
+                  "(font file could not be opened by FreeType?).";
+  } else {
+    VLOG(1) << "fontconfig found " << mgr->countFamilies()
+            << " font families";
+  }
+  return mgr;
 #elif BUILDFLAG(IS_FUCHSIA)
   fuchsia::fonts::ProviderSyncPtr provider;
   base::ComponentContextForProcess()->svc()->Connect(provider.NewRequest());
