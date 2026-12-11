@@ -159,7 +159,13 @@ public:
 
         const gpu::GPUInfo &gpuInfo = manager->GetGPUInfo();
         if (!gpuInfo.IsInitialized()) {
+#if defined(Q_OS_OS2)
+            // There is no GPU info collection on OS/2 (CollectBasicGraphicsInfo
+            // is a stub and GL is disabled), so this is always the case.
+            qCDebug(lcWebEngineCompositor, "GPUInfo not initialized on GpuInfoUpdate");
+#else
             qWarning("GPUInfo not initialized on GpuInfoUpdate");
+#endif
             return;
         }
 
