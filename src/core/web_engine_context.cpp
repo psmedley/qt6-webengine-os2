@@ -181,10 +181,16 @@ static std::string getGLType(const base::CommandLine &cmd)
     if (cmd.HasSwitch(switches::kUseGL))
         return cmd.GetSwitchValueASCII(switches::kUseGL);
 
+#if defined(Q_OS_OS2)
+    // Chromium has no GL implementation on OS/2 (ui/gl/init/gl_factory_os2.cc
+    // allows none), so always use software compositing.
+    return gl::kGLImplementationDisabledName;
+#else
     if (!usingSupportedSGBackend() || cmd.HasSwitch(switches::kDisableGpu))
         return gl::kGLImplementationDisabledName;
 
     return gl::kGLImplementationANGLEName;
+#endif
 }
 
 static bool isGLTypeSupported(const std::string &glType, bool usingVulkan = false)
@@ -197,6 +203,10 @@ static bool isGLTypeSupported(const std::string &glType, bool usingVulkan = fals
         return usingVulkan;
 #else
     Q_UNUSED(usingVulkan);
+#endif
+
+#if defined(Q_OS_OS2)
+    return glType == gl::kGLImplementationDisabledName;
 #endif
 
     if (glType == gl::kGLImplementationANGLEName || glType == gl::kGLImplementationDisabledName)
