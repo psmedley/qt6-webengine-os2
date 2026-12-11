@@ -7046,10 +7046,17 @@ static int unixFullPathname(
   path.nOut = nOut;
   path.zOut = zOut;
 #ifdef SQLITE_OS_OS2
-  if( !IS_ABSOLUTE_PATH(zPath) ){
+  /* appendOnePathElement() prefixes every element with '/', which turns
+  ** "C:/dir/file.db" into "/C:/dir/file.db" and makes every open fail with
+  ** SQLITE_CANTOPEN. Let kLIBC build the full path instead: _fullpath()
+  ** understands drive letters and '\\' separators, and (unlike realpath())
+  ** works for files that do not exist yet. */
+  if( _fullpath(zOut, zPath, nOut)!=0 ){
+    return unixLogError(SQLITE_CANTOPEN_BKPT, "_fullpath", zPath);
+  }
+  return SQLITE_OK;
 #else
   if( zPath[0]!='/' ){
-#endif
     char zPwd[SQLITE_MAX_PATHLEN+2];
     if( osGetcwd(zPwd, sizeof(zPwd)-2)==0 ){
       return unixLogError(SQLITE_CANTOPEN_BKPT, "getcwd", zPath);
@@ -7061,6 +7068,7 @@ static int unixFullPathname(
   if( path.rc || path.nUsed<2 ) return SQLITE_CANTOPEN_BKPT;
   if( path.nSymlink ) return SQLITE_OK_SYMLINK;
   return SQLITE_OK;
+#endif /* SQLITE_OS_OS2 */
 }
 
 #ifndef SQLITE_OMIT_LOAD_EXTENSION
