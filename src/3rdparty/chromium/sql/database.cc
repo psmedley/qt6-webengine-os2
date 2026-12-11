@@ -216,11 +216,6 @@ enum class OpenDatabaseFailedReason {
 // Reports the reason for a failure in Database::Open(...).
 void RecordOpenDatabaseFailureReason(const std::string& histogram_tag,
                                      OpenDatabaseFailedReason reason) {
-#if BUILDFLAG(IS_OS2)
-  // TODO(os2): temporary diagnostics; UMA is not collected in QtWebEngine.
-  LOG(ERROR) << "sql::Database::Open failed for " << histogram_tag
-             << ", reason " << static_cast<int>(reason);
-#endif
   base::UmaHistogramEnumeration(
       base::StrCat({"Sql.Database.Open.FailureReason.", histogram_tag}),
       reason);

@@ -19,7 +19,6 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/sequence_checker.h"
 #include "base/time/clock.h"
-#include "build/build_config.h"
 #include "components/services/storage/public/cpp/buckets/constants.h"
 #include "components/services/storage/public/cpp/quota_error_or.h"
 #include "sql/database.h"
@@ -1019,12 +1018,6 @@ QuotaError QuotaDatabase::EnsureOpened() {
 
   if (!OpenDatabase() || !EnsureDatabaseVersion()) {
     LOG(ERROR) << "Could not open the quota database, resetting.";
-#if BUILDFLAG(IS_OS2)
-    // TODO(os2): temporary diagnostics.
-    LOG(ERROR) << "Quota database: path " << db_file_path_ << ", last operation "
-               << last_operation_.value_or("none") << ", sqlite error "
-               << sqlite_error_code_;
-#endif
     if (!db_file_path_.empty() && ResetStorage()) {
       // ResetStorage() has succeeded and database is already open.
       return QuotaError::kNone;
