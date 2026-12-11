@@ -794,13 +794,16 @@ protected:
             resolvedFilename = fSysroot;
             resolvedFilename += filename;
             if (sk_exists(resolvedFilename.c_str(), kRead_SkFILE_Flag)) {
-                auto&& file(SkData::MakeFromFileName(resolvedFilename.c_str()));
-                return file && fScanner->scanFile(SkMemoryStream::Make(file).get(), nullptr);
+                // Use SkStream::MakeFromFile, which falls back to plain reads
+                // when mmap is unavailable (always the case on OS/2, see
+                // sk_fdmmap); SkData::MakeFromFileName only tries mmap.
+                auto stream = SkStream::MakeFromFile(resolvedFilename.c_str());
+                return stream && fScanner->scanFile(stream.get(), nullptr);
             }
         }
         if (sk_exists(filename, kRead_SkFILE_Flag)) {
-            auto&& file(SkData::MakeFromFileName(filename));
-            return file && fScanner->scanFile(SkMemoryStream::Make(file).get(), nullptr);
+            auto stream = SkStream::MakeFromFile(filename);
+            return stream && fScanner->scanFile(stream.get(), nullptr);
         }
         return false;
     }
