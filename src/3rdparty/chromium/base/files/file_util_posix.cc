@@ -71,6 +71,10 @@
 #endif
 
 #if BUILDFLAG(IS_OS2)
+#include <io.h>  // setmode()
+#endif
+
+#if BUILDFLAG(IS_OS2)
 #include <sys/socket.h>
 #define pipe(A) socketpair(AF_UNIX, SOCK_STREAM, 0, A)
 #endif
@@ -228,7 +232,9 @@ bool DoCopyDirectory(const FilePath& from_path,
     }
 
     // Add O_NONBLOCK so we can't block opening a pipe.
-    File infile(open(current.value().c_str(), O_RDONLY | O_NONBLOCK));
+    // O_BINARY: on OS/2 the default is text mode, which would strip CR
+    // bytes from the copy (e.g. when a download is moved across drives).
+    File infile(open(current.value().c_str(), O_RDONLY | O_NONBLOCK | O_BINARY));
     if (!infile.IsValid()) {
       DPLOG(ERROR) << "CopyDirectory() couldn't open file: " << current.value();
       return false;
@@ -547,7 +553,14 @@ ScopedFD CreateAndOpenFdForTemporaryFileInDir(const FilePath& directory,
   // this should be OK since mkstemp just replaces characters in place
   char* buffer = const_cast<char*>(tmpdir_string.c_str());
 
-  return ScopedFD(HANDLE_EINTR(mkstemp(buffer)));
+  ScopedFD fd(HANDLE_EINTR(mkstemp(buffer)));
+#if BUILDFLAG(IS_OS2)
+  // kLIBC's mkstemp() opens in text mode; temporary files hold binary data.
+  if (fd.is_valid()) {
+    setmode(fd.get(), O_BINARY);
+  }
+#endif
+  return fd;
 }
 
 #if !BUILDFLAG(IS_FUCHSIA)
@@ -834,7 +847,7 @@ bool ReadFileToStringNonBlocking(const base::FilePath& file, std::string* ret) {
 #ifndef __OS2__
       open(file.MaybeAsASCII().c_str(), O_CLOEXEC | O_NONBLOCK | O_RDONLY)));
 #else
-      open(file.MaybeAsASCII().c_str(), O_NONBLOCK | O_RDONLY)));
+      open(file.MaybeAsASCII().c_str(), O_NONBLOCK | O_RDONLY | O_BINARY)));
 #endif
   if (!fd.is_valid()) {
     return false;
