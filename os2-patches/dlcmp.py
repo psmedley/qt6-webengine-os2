@@ -32,6 +32,8 @@ def main():
     limit = int(sys.argv[3]) if len(sys.argv) > 3 else 40
     print(f"sizes: good {len(g)}  bad {len(b)}")
     i = j = events = 0
+    regions = []          # (good_start, good_end, max_delta, events)
+    reg = None
     while i < len(g) and j < len(b):
         # fast-forward over identical regions
         step = 65536
@@ -60,8 +62,22 @@ def main():
             print(f"good@{i} (0x{i:x}) bad@{j}: good skips {di}, bad skips {dj}; "
                   f"good {g[i:i+di].hex(' ') or '-'} | bad {b[j:j+dj].hex(' ') or '-'}"
                   f"  offset delta now {j + dj - i - di:+d}{note}")
+        if reg is None:
+            reg = [i, i, 0, 0]
         i += di
         j += dj
+        reg[1] = i
+        reg[2] = max(reg[2], j - i)
+        reg[3] += 1
+        if j == i:  # back in step
+            regions.append(tuple(reg))
+            reg = None
+    if reg is not None:
+        regions.append(tuple(reg))
+    print("damaged regions (good-file offsets):")
+    for (s0, e0, md, ev) in regions:
+        print(f"  {s0} (0x{s0:x}) - {e0} (0x{e0:x})  len {e0 - s0}  "
+              f"max drift +{md}  events {ev}")
     if i < len(g) or j < len(b):
         print(f"stopped at good@{i} bad@{j}")
     print(f"total divergence events: {events}")
