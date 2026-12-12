@@ -30,6 +30,9 @@ bool AudioOutputStreamOS2::Open() {
   memset(&wanted, 0, sizeof(wanted));
   wanted.ulType = KAIT_PLAY;
   wanted.ulBitsPerSample = kOS2BitsPerSample;
+  // Shareable, so that playback works while other applications (or other
+  // streams of ours) have the audio device open.
+  wanted.fShareable = TRUE;
   wanted.ulSamplingRate = parameters_.sample_rate();
   wanted.ulChannels = parameters_.channels() >= kOS2MaxChannels ? 2 : 1;
   wanted.pfnCallBack = kaiCallback;

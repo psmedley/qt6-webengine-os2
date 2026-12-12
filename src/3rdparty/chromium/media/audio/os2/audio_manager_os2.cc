@@ -10,9 +10,16 @@
 
 #include <kai.h>
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
 
 namespace media {
+
+namespace {
+// Used when the device can't be probed; ~21 ms at 48 kHz.
+constexpr int kDefaultFramesPerBuffer = 1024;
+}  // namespace
 
 AudioManagerOS2::AudioManagerOS2(
     std::unique_ptr<AudioThread> audio_thread,
@@ -83,11 +90,14 @@ AudioParameters AudioManagerOS2::GetPreferredOutputStreamParameters(
           << ", name " << caps.szPDDName;
 
   // Try to open the device to get the optimal frequency and buffer size.
+  // Open it shareable: an exclusive open fails while any other application
+  // (or another stream of ours) has the audio device open.
   HKAI handle;
   KAISPEC wanted, obtained;
   memset(&wanted, 0, sizeof(wanted));
   wanted.ulType = KAIT_PLAY;
   wanted.ulBitsPerSample = kOS2BitsPerSample;
+  wanted.fShareable = TRUE;
   if (input_params.IsValid()) {
     wanted.ulSamplingRate = input_params.sample_rate();
     wanted.ulChannels = input_params.channels() >= kOS2MaxChannels ? 2 : 1;
@@ -97,12 +107,31 @@ AudioParameters AudioManagerOS2::GetPreferredOutputStreamParameters(
   }
   wanted.pfnCallBack = (PFNKAICB)this; // Any valid pointer, won't be used anyway.
 
-  arc = kaiOpen(&wanted, &obtained, &handle);
-  if (arc) {
+  // Not every audio driver supports every rate; fall back to the common ones.
+  const ULONG kFallbackRates[] = {wanted.ulSamplingRate, 48000, 44100};
+  arc = KAIE_NOT_OPENED;
+  for (size_t i = 0; i < std::size(kFallbackRates); ++i) {
+    const ULONG rate = kFallbackRates[i];
+    if (std::find(kFallbackRates, kFallbackRates + i, rate) !=
+        kFallbackRates + i) {
+      continue;  // Already tried.
+    }
+    wanted.ulSamplingRate = rate;
+    arc = kaiOpen(&wanted, &obtained, &handle);
+    if (!arc)
+      break;
     LOG(ERROR) << "kaiOpen returned " << (LONG)arc << " for sampling rate "
                << wanted.ulSamplingRate << " and channels "
                << wanted.ulChannels;
-    return AudioParameters();
+  }
+  if (arc) {
+    // Don't return invalid parameters: AudioManagerBase would then use a fake
+    // (silent) output for the rest of the session. Return sensible defaults so
+    // that streams opened later, e.g. once the device is free again, can still
+    // play; AudioOutputStreamOS2::Open() reports a failure if they can't.
+    return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                           ChannelLayoutConfig::Stereo(), 48000,
+                           kDefaultFramesPerBuffer);
   }
   kaiClose(handle);
 
