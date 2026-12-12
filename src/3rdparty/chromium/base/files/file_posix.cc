@@ -51,6 +51,12 @@ static_assert(sizeof(base::stat_wrapper_t::st_size) >= 8);
 #if !defined(O_BINARY)
 #define O_BINARY 0
 #endif
+
+#if BUILDFLAG(IS_OS2)
+#include <io.h>  // setmode()
+
+#include "base/logging.h"
+#endif
 namespace base {
 
 // Make sure our Whence mappings match the system headers.
@@ -59,6 +65,29 @@ static_assert(File::FROM_BEGIN == SEEK_SET && File::FROM_CURRENT == SEEK_CUR &&
               "whence mapping must match the system headers");
 
 namespace {
+
+#if BUILDFLAG(IS_OS2)
+// kLIBC descriptors default to text mode, which turns LF into CR LF on write
+// and strips CR on read. A descriptor in text mode once slipped through and
+// corrupted downloads, so force binary mode before every read and write, and
+// say once which file it was so the source can be tracked down.
+void EnsureBinaryMode(PlatformFile file, const FilePath& path) {
+  if (file < 0) {
+    return;
+  }
+  int old_mode = setmode(file, O_BINARY);
+  if (old_mode != -1 && (old_mode & O_TEXT)) {
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      LOG(WARNING) << "base::File: fd " << file << " was in text mode ("
+                   << (path.empty() ? std::string("unknown path")
+                                    : path.AsUTF8Unsafe())
+                   << "); switched to binary";
+    }
+  }
+}
+#endif
 
 #if BUILDFLAG(IS_APPLE)
 // When enabled, `F_FULLFSYNC` is not used in `File::Flush`. Instead,
@@ -314,6 +343,9 @@ int File::Read(int64_t offset, char* data, int size) {
   }
 
   SCOPED_FILE_TRACE_WITH_SIZE("Read", size);
+#if BUILDFLAG(IS_OS2)
+  EnsureBinaryMode(file_.get(), path_);
+#endif
 
   int bytes_read = 0;
   long rv;
@@ -347,6 +379,9 @@ int File::ReadAtCurrentPos(char* data, int size) {
   }
 
   SCOPED_FILE_TRACE_WITH_SIZE("ReadAtCurrentPos", size);
+#if BUILDFLAG(IS_OS2)
+  EnsureBinaryMode(file_.get(), path_);
+#endif
 
   int bytes_read = 0;
   long rv;
@@ -371,6 +406,9 @@ int File::ReadNoBestEffort(int64_t offset, char* data, int size) {
   }
 
   SCOPED_FILE_TRACE_WITH_SIZE("ReadNoBestEffort", size);
+#if BUILDFLAG(IS_OS2)
+  EnsureBinaryMode(file_.get(), path_);
+#endif
   return checked_cast<int>(
       HANDLE_EINTR(pread(file_.get(), data, static_cast<size_t>(size),
                          static_cast<off_t>(offset))));
@@ -384,6 +422,9 @@ int File::ReadAtCurrentPosNoBestEffort(char* data, int size) {
   }
 
   SCOPED_FILE_TRACE_WITH_SIZE("ReadAtCurrentPosNoBestEffort", size);
+#if BUILDFLAG(IS_OS2)
+  EnsureBinaryMode(file_.get(), path_);
+#endif
   return checked_cast<int>(
       HANDLE_EINTR(read(file_.get(), data, static_cast<size_t>(size))));
 }
@@ -401,6 +442,9 @@ int File::Write(int64_t offset, const char* data, int size) {
   }
 
   SCOPED_FILE_TRACE_WITH_SIZE("Write", size);
+#if BUILDFLAG(IS_OS2)
+  EnsureBinaryMode(file_.get(), path_);
+#endif
 
   int bytes_written = 0;
   long rv;
@@ -434,6 +478,9 @@ int File::WriteAtCurrentPos(const char* data, int size) {
   }
 
   SCOPED_FILE_TRACE_WITH_SIZE("WriteAtCurrentPos", size);
+#if BUILDFLAG(IS_OS2)
+  EnsureBinaryMode(file_.get(), path_);
+#endif
 
   int bytes_written = 0;
   long rv;
@@ -458,6 +505,9 @@ int File::WriteAtCurrentPosNoBestEffort(const char* data, int size) {
   }
 
   SCOPED_FILE_TRACE_WITH_SIZE("WriteAtCurrentPosNoBestEffort", size);
+#if BUILDFLAG(IS_OS2)
+  EnsureBinaryMode(file_.get(), path_);
+#endif
   return checked_cast<int>(
       HANDLE_EINTR(write(file_.get(), data, static_cast<size_t>(size))));
 }
@@ -714,6 +764,9 @@ void File::DoInitialize(const FilePath& path, uint32_t flags) {
   async_ = ((flags & FLAG_ASYNC) == FLAG_ASYNC);
   error_details_ = FILE_OK;
   file_.reset(descriptor);
+#if BUILDFLAG(IS_OS2)
+  EnsureBinaryMode(file_.get(), path);
+#endif
 }
 
 bool File::Flush() {
