@@ -22,7 +22,9 @@ namespace extensions {
 Feature::Platform Feature::GetCurrentPlatform() {
 #if BUILDFLAG(IS_CHROMEOS)
   return CHROMEOS_PLATFORM;
-#elif BUILDFLAG(IS_LINUX)
+#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OS2)
+  // OS/2 follows the Linux code paths; without a platform, features limited
+  // to desktop platforms (e.g. pdfViewerPrivate) would be unavailable.
   return LINUX_PLATFORM;
 #elif BUILDFLAG(IS_MAC)
   return MACOSX_PLATFORM;
