@@ -7,6 +7,7 @@
 
 #include <libcx/shmem.h>
 
+#include "base/logging.h"
 #include "base/scoped_generic.h"
 
 namespace base {
@@ -17,10 +18,12 @@ struct BASE_EXPORT ScopedShmemHandleCloseTraits {
     return SHMEM_INVALID;
   }
   static void Free(SHMEM h) {
-    // It's important to crash here. Keeping the memory handle open will
-    // keep access to the underlying memory object making it non-freeable.
+    // A failed close leaks the handle (and keeps the memory object alive),
+    // but crashing the browser over it is worse: it happens when a handle
+    // received from another process turns out to be unusable, e.g. after
+    // shmem_map() failed on it in DataPipeConsumerDispatcher::Deserialize().
     int ret = shmem_close(h);
-    PCHECK(0 == ret);
+    PLOG_IF(ERROR, ret != 0) << "shmem_close(" << h << ") failed";
   }
 };
 
