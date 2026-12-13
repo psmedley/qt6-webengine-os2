@@ -18,7 +18,8 @@ absl::optional<span<uint8_t>> PlatformSharedMemoryMapper::Map(
     size_t size) {
   void* address = shmem_map(handle, offset, size);
   if (!address) {
-    DPLOG(ERROR) << "shmem_map(" << handle << ") failed";
+    PLOG(ERROR) << "shmem_map(" << handle << ", " << offset << ", " << size
+                << ") failed";
     return absl::nullopt;
   }
 
