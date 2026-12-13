@@ -158,7 +158,11 @@ void ChannelPosix::Write(MessagePtr message) {
         int rc = libcx_send_handles(handles, message->num_handles(),
             remote_process().Handle(), 0);
         // The process may have gone already, shouldn't assert in this case.
-        DPCHECK(rc == 0 || errno == ESRCH);
+        // Any other failure leaves the receiver with unusable handles, so
+        // say so in release builds too.
+        PLOG_IF(ERROR, rc != 0 && errno != ESRCH)
+            << "libcx_send_handles(" << message->num_handles()
+            << " handles) to pid " << remote_process().Pid() << " failed";
         // Drop our access to blocks describing files sent by path.
         for (size_t i = 0; i < message->num_handles(); ++i)
           PlatformHandleInTransit::ReleaseSentLIBCxHandle(handles[i]);

@@ -36,6 +36,7 @@
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/posix/eintr_wrapper.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/threading/thread_checker.h"
 #include "base/time/time.h"
 #include "base/trace_event/heap_profiler.h"
@@ -581,6 +582,43 @@ bool MessagePumpEpoll::GetEventsPoll(int epoll_timeout,
     return false;
   }
 
+#if BUILDFLAG(IS_OS2)
+  {
+    // Detect a descriptor that keeps poll() returning immediately (e.g. a
+    // condition reported over and over that its handler never clears) and
+    // say which one it is, at most every 10 seconds.
+    bool fd_event = false;
+    for (const struct pollfd& p : pollfds_) {
+      if (p.revents && p.fd != wake_event_.get()) {
+        fd_event = true;
+        break;
+      }
+    }
+    if (fd_event) {
+      const TimeTicks now = TimeTicks::Now();
+      if (now - spin_window_start_ > Seconds(1)) {
+        spin_window_start_ = now;
+        spin_count_ = 0;
+      }
+      if (++spin_count_ == 5000 &&
+          (spin_last_log_.is_null() || now - spin_last_log_ > Seconds(10))) {
+        spin_last_log_ = now;
+        std::string ready;
+        for (const struct pollfd& p : pollfds_) {
+          if (p.revents && p.fd != wake_event_.get()) {
+            ready += " fd " + NumberToString(p.fd) + " events 0x" +
+                     NumberToString(p.events) + " revents 0x" +
+                     NumberToString(p.revents) + ";";
+          }
+        }
+        LOG(WARNING) << "MessagePumpEpoll: poll() returned descriptor events "
+                     << spin_count_ << " times within 1s (busy loop?):"
+                     << ready;
+      }
+    }
+  }
+#endif
+
   for (struct pollfd& pollfd_entry : pollfds_) {
     if (pollfd_entry.revents == 0) {
       continue;
@@ -602,6 +640,15 @@ bool MessagePumpEpoll::GetEventsPoll(int epoll_timeout,
         event.events |= epoll_poll.first;
       }
     }
+#if BUILDFLAG(IS_OS2)
+    // POLLNVAL (descriptor not open) has no epoll equivalent. Left unmapped,
+    // the event carries no flags, no watcher is told, the descriptor stays in
+    // the poll set and poll() returns immediately forever. Report it as an
+    // error so watchers are notified and stop watching.
+    if (pollfd_entry.revents & POLLNVAL) {
+      event.events |= EPOLLERR;
+    }
+#endif
     epoll_events->push_back(event);
     pollfd_entry.revents = 0;
   }

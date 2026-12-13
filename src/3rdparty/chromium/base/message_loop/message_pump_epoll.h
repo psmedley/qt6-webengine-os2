@@ -297,6 +297,13 @@ class BASE_EXPORT MessagePumpEpoll : public MessagePump,
 #if BUILDFLAG(IS_OS2)
   // The write end of the wake-up pipe.
   ScopedFD wake_event_write_;
+
+  // Busy-loop detection: poll() returns with descriptor events far more often
+  // than real I/O would explain when a descriptor keeps reporting a condition
+  // nobody consumes. See GetEventsPoll().
+  base::TimeTicks spin_window_start_;
+  int spin_count_ = 0;
+  base::TimeTicks spin_last_log_;
 #endif
 
   // Tracks when we should next record periodic metrics.
