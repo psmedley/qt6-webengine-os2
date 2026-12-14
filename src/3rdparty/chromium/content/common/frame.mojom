@@ -49,7 +49,7 @@ import "third_party/blink/public/mojom/navigation/navigation_initiator_activatio
 import "third_party/blink/public/mojom/page/page.mojom";
 import "third_party/blink/public/mojom/page/prerender_page_param.mojom";
 import "third_party/blink/public/mojom/partitioned_popins/partitioned_popin_params.mojom";
-import "third_party/blink/public/mojom/picture_in_picture_window_options/picture_in_picture_window_options.mojom";
+import "third_party/blink/public/mojom/pip_window_options/pip_window_options.mojom";
 import "third_party/blink/public/mojom/widget/platform_widget.mojom";
 import "third_party/blink/public/mojom/page/widget.mojom";
 import "third_party/blink/public/mojom/renderer_preferences.mojom";
