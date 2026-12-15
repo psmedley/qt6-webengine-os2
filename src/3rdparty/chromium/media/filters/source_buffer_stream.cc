@@ -1048,7 +1048,11 @@ size_t SourceBufferStream::FreeBuffers(size_t total_bytes_to_free,
 
     // Check to see if we've just deleted the GOP that was last appended.
     base::TimeDelta end_timestamp = buffers.back()->timestamp();
-    if (end_timestamp == last_appended_buffer_timestamp_ &&
+    if (range_for_next_append_ != ranges_.end() &&
+        current_range == range_for_next_append_->get() &&
+        end_timestamp == last_appended_buffer_timestamp_ &&
+        buffers.back()->GetDecodeTimestamp() ==
+            last_appended_buffer_decode_timestamp_ &&
         buffers.front()->timestamp() == last_appended_gop_keyframe_timestamp_) {
       DCHECK(last_appended_buffer_timestamp_ != kNoTimestamp);
       DCHECK(last_appended_gop_keyframe_timestamp_ != kNoTimestamp);
@@ -1259,12 +1263,18 @@ void SourceBufferStream::PrepareRangesForNextAppend(
   // 2. Delete the buffers that |new_buffers| overlaps.
   // There may be buffers in |new_buffers| with timestamp before
   // |highest_timestamp_in_append_sequence_| that shouldn't trigger removal of
-  // stuff before |highest_timestamp_in_append_sequence_|.
+  // stuff at or before |highest_timestamp_in_append_sequence_|. Using
+  // |highest_timestamp_in_append_sequence_ + 1us| instead of
+  // |highest_buffered_end_time_in_append_sequence_| ensures that any subsequent
+  // range merged into |range_for_next_append_| (or buffered after it) starting
+  // before |highest_buffered_end_time_in_append_sequence_| is still split or
+  // overlap-removed as needed before appending |new_buffers|.
   if (highest_timestamp_in_append_sequence_ != kNoTimestamp &&
       buffers_start_timestamp < highest_timestamp_in_append_sequence_) {
     DCHECK(highest_timestamp_in_append_sequence_ <=
            highest_buffered_end_time_in_append_sequence_);
-    buffers_start_timestamp = highest_buffered_end_time_in_append_sequence_;
+    buffers_start_timestamp =
+        highest_timestamp_in_append_sequence_ + base::Microseconds(1);
   }
 
   if (new_coded_frame_group_) {

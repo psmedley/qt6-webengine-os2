@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
 
 #include <util.h>
+#include <httpserver.h>
 #include <QtTest/QtTest>
 #include <QTemporaryDir>
 #include <QtWebEngineCore/qwebengineprofile.h>
@@ -35,12 +36,15 @@ private Q_SLOTS:
     void uninstallOutsideFromProfileDir();
     void loadFailures();
     void actionPopupUrl();
+    void extensionDocumentClosesItsOwnWindow();
     void usingDefaultConstructedExtensionInfo();
     void listExtensionsOffTheRecord();
     void loadOffTheRecord();
     void installOffTheRecord();
     void loadInstalledExtensions();
     void serviceWorkerMessaging();
+    void webAccessibleResource();
+    void serviceWorkerLocalization();
     void anOffscreenDocumentCanBeCreated();
 
 private:
@@ -403,6 +407,85 @@ void tst_QWebEngineExtension::serviceWorkerMessaging()
     QSignalSpy clearCacheSpy(m_profile, SIGNAL(clearHttpCacheCompleted()));
     m_profile->clearHttpCache();
     QTRY_COMPARE(clearCacheSpy.size(), 1);
+}
+
+void tst_QWebEngineExtension::webAccessibleResource()
+{
+    // A resource an extension declares web accessible can be loaded by an ordinary page. Served
+    // over HTTP because an extension's host permissions cannot match qrc.
+    HttpServer server;
+    server.setResourceDirs({ resourcesPath() });
+    QVERIFY(server.start());
+
+    QWebEngineExtensionInfo extension = loadExtensionSync(resourcesPath() + "web_accessible_ext"_L1);
+    QVERIFY2(extension.isLoaded(), qPrintable(extension.error()));
+    m_manager->setExtensionEnabled(extension, true);
+
+    QSignalSpy loadSpy(m_page, SIGNAL(loadFinished(bool)));
+    m_page->load(server.url("/index.html"_L1));
+    QTRY_COMPARE(loadSpy.size(), 1);
+
+    const QString resource = "chrome-extension://"_L1 + extension.id() + "/shared.txt"_L1;
+    evaluateJavaScriptSync(m_page,
+                           "fetch(\"" + resource
+                                   + "\").then(async r => window.fetched = r.ok ? await r.text() "
+                                     ": \"status \" + r.status).catch(e => window.fetched = "
+                                     "\"threw: \" + e.message)");
+    QTRY_VERIFY(evaluateJavaScriptSync(m_page, "window.fetched !== undefined").toBool());
+    QCOMPARE(evaluateJavaScriptSync(m_page, "window.fetched.trim()"), "shared"_L1);
+
+    // And as a script element, which is how an injected bundle arrives.
+    const QString script = "chrome-extension://"_L1 + extension.id() + "/shared.js"_L1;
+    evaluateJavaScriptSync(m_page,
+                           "const el = document.createElement('script');"
+                           "el.onload = () => window.scriptRan = globalThis.sharedLoaded === true;"
+                           "el.onerror = () => window.scriptRan = false;"
+                           "el.src = \"" + script + "\"; document.head.appendChild(el)");
+    QTRY_VERIFY(evaluateJavaScriptSync(m_page, "window.scriptRan !== undefined").toBool());
+    QVERIFY(evaluateJavaScriptSync(m_page, "window.scriptRan").toBool());
+}
+
+void tst_QWebEngineExtension::serviceWorkerLocalization()
+{
+    // chrome.i18n.getMessage() is a synchronous call into the browser. A worker that calls it at
+    // its top level cannot finish evaluating, and so never starts, unless the browser answers.
+    QWebEngineExtensionInfo extension =
+            loadExtensionSync(resourcesPath() + "localized_worker_ext"_L1);
+    QVERIFY2(extension.isLoaded(), qPrintable(extension.error()));
+    QCOMPARE(extension.name(), "localized worker"_L1);
+    m_manager->setExtensionEnabled(extension, true);
+
+    QSignalSpy loadSpy(m_page, SIGNAL(loadFinished(bool)));
+    m_page->load(QUrl("qrc:///resources/index.html"));
+    QTRY_COMPARE(loadSpy.size(), 1);
+    QTRY_COMPARE(evaluateJavaScriptSync(m_page, "document.getElementById('testNode').textContent"),
+                 "hello from the worker"_L1);
+}
+
+void tst_QWebEngineExtension::extensionDocumentClosesItsOwnWindow()
+{
+    // An extension page closes itself when its work is done. Blink lets a page close a window it
+    // did not open only while its history is one entry long, and a popup that routes by hash is
+    // past that within a click or two. Chrome exempts extension documents; so does this.
+    QWebEngineExtensionInfo extension = loadExtensionSync(resourcesPath() + "action_popup_ext"_L1);
+    QVERIFY2(extension.isLoaded(), qPrintable(extension.error()));
+    m_manager->setExtensionEnabled(extension, true);
+    QVERIFY(extension.actionPopupUrl().isValid());
+
+    QWebEnginePage popup(m_profile);
+    QSignalSpy loadSpy(&popup, SIGNAL(loadFinished(bool)));
+    popup.load(extension.actionPopupUrl());
+    QTRY_COMPARE(loadSpy.size(), 1);
+
+    evaluateJavaScriptSync(&popup,
+                           "history.pushState({}, '', '#one');"
+                           "history.pushState({}, '', '#two');"
+                           "history.pushState({}, '', '#three')");
+    QTRY_COMPARE(evaluateJavaScriptSync(&popup, "history.length").toInt(), 4);
+
+    QSignalSpy closeSpy(&popup, SIGNAL(windowCloseRequested()));
+    evaluateJavaScriptSync(&popup, "window.close()");
+    QTRY_COMPARE(closeSpy.size(), 1);
 }
 
 void tst_QWebEngineExtension::anOffscreenDocumentCanBeCreated()

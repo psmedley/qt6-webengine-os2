@@ -941,6 +941,16 @@
             "issue": "http://crbug.com/529991907"
         },
         {
+            "name": "limit_shader_variable_fields_at_compile_time",
+            "category": "Workarounds",
+            "description": [
+                "Limit the total number of declared variables and expanded struct and ",
+                "interface-block fields per shader at compile time to work around a PowerVR ",
+                "driver bug."
+            ],
+            "issue": "https://crbug.com/583945831"
+        },
+        {
             "name": "upload_oversized_mip_levels_via_unpack_buffer",
             "category": "Workarounds",
             "description": [
@@ -990,6 +1000,42 @@
                 "Issue a two-step clear with distinct values during robust resource init to prevent value-collision driver clear-dedup elision on invalidate."
             ],
             "issue": "http://crbug.com/550489336"
+        },
+        {
+            "name": "limit_max_texture_image_units_to_13",
+            "category": "Workarounds",
+            "description": [
+                "Clamp GL_MAX_TEXTURE_IMAGE_UNITS to 13 so programs with more than 13 active ",
+                "fragment shader samplers are rejected during linking."
+            ],
+            "issue": "https://crbug.com/577781532"
+        },
+        {
+            "name": "finish_before_same_texture_copy",
+            "category": "Workarounds",
+            "description": [
+                "Force a finish before copying from a framebuffer whose read attachment is the ",
+                "destination texture to work around driver bugs."
+            ],
+            "issue": "https://crbug.com/552672183"
+        },
+        {
+            "name": "recreate_fbo_on_attachment_respecification",
+            "category": "Workarounds",
+            "description": [
+                "Recreate native FBOs on attachment, draw buffers, or read buffer respecification. ",
+                "Prevents driver hash collisions on PowerVR hardware."
+            ],
+            "issue": "http://crbug.com/551065275"
+        },
+        {
+            "name": "flush_before_draw_framebuffer_change",
+            "category": "Workarounds",
+            "description": [
+                "Force a flush before changing a non-default draw framebuffer binding to ",
+                "avoid stale cross-framebuffer state in PowerVR drivers."
+            ],
+            "issue": "https://crbug.com/584036299"
         }
     ]
 }

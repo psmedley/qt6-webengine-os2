@@ -44,10 +44,14 @@ set_source_files_properties(BrowserManager.qml
 qt_add_qml_module(quicknanobrowser
     URI BrowserUtils
     QML_FILES
+        ActionManager.qml
         ApplicationRoot.qml
         BrowserManager.qml
         BrowserDialog.qml
+        BrowserTab.qml
         BrowserWindow.qml
+        BrowserStackLayout.qml
+        BrowserTabBar.qml
         WebToolBar.qml
         DownloadView.qml
         FindBar.qml
@@ -64,11 +68,12 @@ qt_add_qml_module(quicknanobrowser
         icons/3rdparty/view-refresh.png
 )
 
-if(TARGET Qt::Widgets)
-    target_link_libraries(quicknanobrowser PUBLIC
-        Qt::Widgets
-    )
-endif()
+qt_add_resources(quicknanobrowser "resources"
+    PREFIX
+        "/"
+    FILES
+        qtquickcontrols2.conf
+)
 
 if (APPLE)
     set_target_properties(quicknanobrowser PROPERTIES

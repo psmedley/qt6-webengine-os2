@@ -35,6 +35,7 @@ public:
         int page;
         int index;
     };
+    QString matchedText(const PageAndIndex &pi) const;
     PageAndIndex pageAndIndexForResult(int resultIndex);
     int rowsBeforePage(int page);
     void setStatus(QPdfSearchModel::Status s);
@@ -44,8 +45,8 @@ public:
     QList<bool> pagesSearched;
     QList<QList<QPdfLink>> searchResults;
     int rowCountSoFar = 0;
-    int updateTimerId = -1;
     int nextPageToUpdate = 0;
+    Qt::TimerId updateTimerId = Qt::TimerId::Invalid;
     QPdfSearchModel::Status status = QPdfSearchModel::Status::Null;
 
     QMetaObject::Connection documentConnection;

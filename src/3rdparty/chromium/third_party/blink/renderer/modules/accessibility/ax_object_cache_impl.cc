@@ -1866,6 +1866,10 @@ void AXObjectCacheImpl::Remove(AXID ax_id, bool notify_parent) {
 #if AX_FAIL_FAST_BUILD()
   DCHECK(!nodes_requiring_cache_update_.Contains(ax_id));
 #endif
+  if (!in_remove_subtree_ && relation_cache_ &&
+      lifecycle_.StateAllowsImmediateTreeUpdates() && !IsDisposing()) {
+    relation_cache_->RestorePendingParents();
+  }
 }
 
 void AXObjectCacheImpl::Remove(LayoutObject* layout_object,
@@ -2022,11 +2026,19 @@ void AXObjectCacheImpl::RemoveIncludedSubtree(AXObject* object,
     return;
   }
 
-  for (const auto& ax_child : object->CachedChildrenIncludingIgnored()) {
-    RemoveIncludedSubtree(ax_child, /* remove_root */ true);
+  {
+    base::AutoReset<bool> in_remove_subtree(&in_remove_subtree_, true);
+    for (const auto& ax_child : object->CachedChildrenIncludingIgnored()) {
+      RemoveIncludedSubtree(ax_child, /*remove_root=*/true);
+    }
+    if (remove_root) {
+      Remove(object, /*notify_parent=*/false);
+    }
   }
-  if (remove_root) {
-    Remove(object, /* notify_parent */ false);
+
+  if (!in_remove_subtree_ && relation_cache_ &&
+      lifecycle_.StateAllowsImmediateTreeUpdates()) {
+    relation_cache_->RestorePendingParents();
   }
 }
 
@@ -2054,10 +2066,35 @@ void AXObjectCacheImpl::RemoveSubtree(const Node* node) {
 void AXObjectCacheImpl::RemoveSubtree(const Node* node,
                                       bool remove_root,
                                       bool notify_parent) {
+  {
+    base::AutoReset<bool> in_remove_subtree(&in_remove_subtree_, true);
+    HashSet<AXID> removing_subtree_axids;
+    RemoveSubtreeInternal(node, remove_root, notify_parent,
+                          removing_subtree_axids);
+  }
+
+  if (!in_remove_subtree_ && relation_cache_ &&
+      lifecycle_.StateAllowsImmediateTreeUpdates()) {
+    relation_cache_->RestorePendingParents();
+  }
+}
+
+void AXObjectCacheImpl::RemoveSubtreeInternal(
+    const Node* node,
+    bool remove_root,
+    bool notify_parent,
+    HashSet<AXID>& removing_subtree_axids) {
   DCHECK(node);
   AXObject* object = Get(node);
+  AXID ax_id = object ? object->AXObjectID() : 0;
+  if (ax_id && !removing_subtree_axids.insert(ax_id).is_new_entry) {
+    return;
+  }
+
   if (!object && !remove_root) {
-    // Nothing remaining to do for this subtree. Already removed.
+    // With remove_root=false, this operation prunes a cached AX subtree
+    // anchored at the root object. If the root has no cached AXObject, there is
+    // no such subtree to prune.
     return;
   }
 
@@ -2092,8 +2129,8 @@ void AXObjectCacheImpl::RemoveSubtree(const Node* node,
   // Remove children found through dom traversal.
   for (Node* child_node = NodeTraversal::FirstChild(*node); child_node;
        child_node = NodeTraversal::NextSibling(*child_node)) {
-    RemoveSubtree(child_node, /* remove_root */ true,
-                  /* notify_parent */ false);
+    RemoveSubtreeInternal(child_node, /* remove_root */ true,
+                          /* notify_parent */ false, removing_subtree_axids);
   }
 
   if (!object) {
@@ -2112,9 +2149,9 @@ void AXObjectCacheImpl::RemoveSubtree(const Node* node,
       Remove(ax_included_child, /* notify_parent */ false);
     } else if (ax_included_child->GetNode()) {
       DCHECK(ax_included_child->GetNode() != node);
-      RemoveSubtree(ax_included_child->GetNode(),
-                    /* remove_root */ true,
-                    /* notify_parent */ false);
+      RemoveSubtreeInternal(ax_included_child->GetNode(),
+                            /* remove_root */ true,
+                            /* notify_parent */ false, removing_subtree_axids);
     } else {
       RemoveIncludedSubtree(ax_included_child, /* remove_root */ true);
     }
@@ -3552,6 +3589,7 @@ bool AXObjectCacheImpl::CommitAXUpdates(Document& document, bool force) {
         MarkDocumentDirtyWithCleanLayout();
         mark_all_dirty_ = false;
       }
+      relation_cache_->ProcessUpdatesWithCleanLayout();
 
       CHECK(tree_update_callback_queue_main_.empty());
       CHECK(tree_update_callback_queue_popup_.empty());
@@ -5489,8 +5527,11 @@ void AXObjectCacheImpl::MarkAXSubtreeDirtyWithCleanLayout(AXObject* obj) {
     return;
   }
   if (!obj->IsIncludedInTree()) {
-    for (const auto& included_child : obj->ChildrenIncludingIgnored()) {
-      MarkAXSubtreeDirtyWithCleanLayout(included_child);
+    HeapVector<Member<AXObject>> children = obj->ChildrenIncludingIgnored();
+    for (AXObject* included_child : children) {
+      if (!included_child->IsDetached()) {
+        MarkAXSubtreeDirtyWithCleanLayout(included_child);
+      }
     }
     return;
   }
@@ -5649,8 +5690,21 @@ void AXObjectCacheImpl::RestoreParentOrPruneWithCleanLayout(Node* child_node) {
     ChildrenChangedOnAncestorOf(child);
   } else {
     // If no parent is currently available, the child may no longer be part of
-    // the tree. Remove the child's subtree and ask the parent (if any) to
-    // rebuild its subtree.
+    // the tree. However, if the node is still connected to the document, it
+    // will get a parent once tree building reaches its natural ancestor. This
+    // can happen during eager subtree construction in CreateAndInit(), where
+    // aria-owns re-evaluation runs before the parent's AXObject exists.
+    // Pruning such a node would corrupt the tree. See crbug.com/501371770.
+    if (child_node && child_node->isConnected()) {
+      // Mark the parent dirty so it picks up this child on next update.
+      if (parent) {
+        ChildrenChangedWithCleanLayout(parent);
+        if (!parent->IsDetached() && !parent->IsMissingParent()) {
+          parent->UpdateChildrenIfNecessary();
+        }
+      }
+      return;
+    }
     RemoveSubtree(child_node);
     ChildrenChangedWithCleanLayout(parent);
   }

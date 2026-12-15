@@ -81,8 +81,7 @@ TextureD3D::TextureD3D(const gl::TextureState &state, RendererD3D *renderer)
       mDirtyImages(true),
       mImmutable(false),
       mTexStorage(nullptr),
-      mTexStorageObserverBinding(this, kTextureStorageObserverMessageIndex),
-      mBaseLevel(0)
+      mTexStorageObserverBinding(this, kTextureStorageObserverMessageIndex)
 {}
 
 TextureD3D::~TextureD3D()
@@ -127,16 +126,35 @@ angle::Result TextureD3D::getImageAndSyncFromStorageIfNeeded(const gl::Context *
     return angle::Result::Continue;
 }
 
+// For immutable textures (glTexStorage*D), all mip levels from 0 to levels-1 are fixed at creation
+// time and mTexStorage is not released when GL_TEXTURE_BASE_LEVEL changes. If storage is later
+// recreated (e.g. via ensureBindFlags to add RenderTarget bind flags) while getBaseLevel() > 0, we
+// must use mTexStorage's actual level-0 dimensions rather than extrapolating via
+// `getBaseLevel*() << getBaseLevel()`, which can produce wrong level-0 dimensions in two cases:
+// 1. A dimension already clamped to 1 at getBaseLevel() (e.g. a 16384x1 texture at baseLevel 13 has
+//    height 1, so `1 << 13` would compute 8192 instead of 1).
+// 2. Non-power-of-two dimensions where low bits were shifted out at getBaseLevel() (e.g. a 13x13
+//    texture at baseLevel 1 has width 6, so `6 << 1` would compute 12 instead of 13).
 GLint TextureD3D::getLevelZeroWidth() const
 {
+    if (isImmutable())
+    {
+        ASSERT(mTexStorage);
+        return mTexStorage->getLevelWidth(0);
+    }
     ASSERT(gl::CountLeadingZeros(static_cast<uint32_t>(getBaseLevelWidth())) > getBaseLevel());
-    return getBaseLevelWidth() << mBaseLevel;
+    return getBaseLevelWidth() << getBaseLevel();
 }
 
 GLint TextureD3D::getLevelZeroHeight() const
 {
+    if (isImmutable())
+    {
+        ASSERT(mTexStorage);
+        return mTexStorage->getLevelHeight(0);
+    }
     ASSERT(gl::CountLeadingZeros(static_cast<uint32_t>(getBaseLevelHeight())) > getBaseLevel());
-    return getBaseLevelHeight() << mBaseLevel;
+    return getBaseLevelHeight() << getBaseLevel();
 }
 
 GLint TextureD3D::getLevelZeroDepth() const
@@ -183,6 +201,58 @@ angle::Result TextureD3D::setStorage(const gl::Context *context,
                                      const gl::Extents &size)
 {
     ANGLE_HR_UNREACHABLE(GetImplAs<ContextD3D>(context));
+    return angle::Result::Continue;
+}
+
+angle::Result TextureD3D::setStorageImpl(const gl::Context *context,
+                                         gl::TextureType type,
+                                         size_t levels,
+                                         GLenum internalFormat,
+                                         const gl::Extents &size)
+{
+    // TODO(geofflang): Verify storage creation had no errors
+    BindFlags bindFlags;
+    bindFlags.renderTarget = IsRenderTargetUsage(mState.getUsage());
+
+    TexStoragePointer storage;
+    switch (type)
+    {
+        case gl::TextureType::_2D:
+            storage = {mRenderer->createTextureStorage2D(internalFormat, bindFlags, size.width,
+                                                         size.height, static_cast<int>(levels),
+                                                         mState.getLabel(), false),
+                       context};
+            break;
+        case gl::TextureType::CubeMap:
+            storage = {
+                mRenderer->createTextureStorageCube(internalFormat, bindFlags, size.width,
+                                                    static_cast<int>(levels), false, mState.getLabel()),
+                context};
+            break;
+        case gl::TextureType::_3D:
+            storage = {mRenderer->createTextureStorage3D(
+                           internalFormat, bindFlags, size.width, size.height, size.depth,
+                           static_cast<int>(levels), mState.getLabel()),
+                       context};
+            break;
+        case gl::TextureType::_2DArray:
+            storage = {mRenderer->createTextureStorage2DArray(
+                           internalFormat, bindFlags, size.width, size.height, size.depth,
+                           static_cast<int>(levels), mState.getLabel()),
+                       context};
+            break;
+        default:
+            UNREACHABLE();
+            return angle::Result::Stop;
+    }
+
+    ANGLE_TRY(setCompleteTexStorage(context, storage.get()));
+    storage.release();
+
+    mImmutable = true;
+
+    ANGLE_TRY(updateStorage(context));
+
     return angle::Result::Continue;
 }
 
@@ -573,11 +643,12 @@ TextureStorage *TextureD3D::getStorage()
 
 ImageD3D *TextureD3D::getBaseLevelImage() const
 {
-    if (mBaseLevel >= gl::IMPLEMENTATION_MAX_TEXTURE_LEVELS)
+    const GLuint baseLevel = getBaseLevel();
+    if (baseLevel >= gl::IMPLEMENTATION_MAX_TEXTURE_LEVELS)
     {
         return nullptr;
     }
-    return getImage(getImageIndex(mBaseLevel, 0));
+    return getImage(getImageIndex(baseLevel, 0));
 }
 
 angle::Result TextureD3D::setImageExternal(const gl::Context *context,
@@ -626,11 +697,12 @@ angle::Result TextureD3D::generateMipmap(const gl::Context *context)
 angle::Result TextureD3D::generateMipmapUsingImages(const gl::Context *context,
                                                     const GLuint maxLevel)
 {
+    const GLuint baseLevel = getBaseLevel();
     // We know that all layers have the same dimension, for the texture to be complete
-    GLint layerCount = static_cast<GLint>(getLayerCount(mBaseLevel));
+    GLint layerCount = static_cast<GLint>(getLayerCount(baseLevel));
 
     if (mTexStorage && !mTexStorage->isRenderTarget() &&
-        canCreateRenderTargetForImage(getImageIndex(mBaseLevel, 0)) &&
+        canCreateRenderTargetForImage(getImageIndex(baseLevel, 0)) &&
         mRenderer->getRendererClass() == RENDERER_D3D11)
     {
         if (!mRenderer->getFeatures().setDataFasterThanImageUpload.enabled)
@@ -649,7 +721,7 @@ angle::Result TextureD3D::generateMipmapUsingImages(const gl::Context *context,
             // Copy from the storage mip 0 to Image mip 0
             for (GLint layer = 0; layer < layerCount; ++layer)
             {
-                gl::ImageIndex srcIndex = getImageIndex(mBaseLevel, layer);
+                gl::ImageIndex srcIndex = getImageIndex(baseLevel, layer);
 
                 ImageD3D *image = getImage(srcIndex);
                 ANGLE_TRY(image->copyFromTexStorage(context, srcIndex, mTexStorage));
@@ -677,7 +749,7 @@ angle::Result TextureD3D::generateMipmapUsingImages(const gl::Context *context,
 
     for (GLint layer = 0; layer < layerCount; ++layer)
     {
-        for (GLuint mip = mBaseLevel + 1; mip <= maxLevel; ++mip)
+        for (GLuint mip = baseLevel + 1; mip <= maxLevel; ++mip)
         {
             ASSERT(getLayerCount(mip) == layerCount);
 
@@ -859,10 +931,12 @@ angle::Result TextureD3D::getAttachmentRenderTarget(const gl::Context *context,
 
 angle::Result TextureD3D::setBaseLevel(const gl::Context *context, GLuint baseLevel)
 {
-    mBaseLevel = baseLevel;
+    // gl::Texture::setBaseLevel updates mState before calling into the backend, so getBaseLevel()
+    // (which queries mState.getEffectiveBaseLevel()) already returns the new baseLevel.
+    ASSERT(baseLevel == getBaseLevel());
 
     // If mTexStorage has not been created yet, there is no existing storage to back up or release;
-    // when storage is later initialized, it will use the updated mBaseLevel.
+    // when storage is later initialized, it will use the updated getBaseLevel().
     // For immutable textures (created via glTexStorage*D), the storage already covers all mip
     // levels with the correct dimensions, so it should never be released on base level change.
     if (!mTexStorage || isImmutable())
@@ -1591,22 +1665,7 @@ angle::Result TextureD3D_2D::setStorage(const gl::Context *context,
         ANGLE_TRY(redefineImage(context, level, GL_NONE, gl::Extents(0, 0, 1), true));
     }
 
-    // TODO(geofflang): Verify storage creation had no errors
-    BindFlags flags;
-    flags.renderTarget        = IsRenderTargetUsage(mState.getUsage());
-    TexStoragePointer storage = {
-        mRenderer->createTextureStorage2D(internalFormat, flags, size.width, size.height,
-                                          static_cast<int>(levels), mState.getLabel(), false),
-        context};
-
-    ANGLE_TRY(setCompleteTexStorage(context, storage.get()));
-    storage.release();
-
-    ANGLE_TRY(updateStorage(context));
-
-    mImmutable = true;
-
-    return angle::Result::Continue;
+    return setStorageImpl(context, type, levels, internalFormat, size);
 }
 
 angle::Result TextureD3D_2D::bindTexImage(const gl::Context *context, egl::Surface *surface)
@@ -2300,23 +2359,7 @@ angle::Result TextureD3D_Cube::setStorage(const gl::Context *context,
         }
     }
 
-    // TODO(geofflang): Verify storage creation had no errors
-    BindFlags bindFlags;
-    bindFlags.renderTarget = IsRenderTargetUsage(mState.getUsage());
-
-    TexStoragePointer storage = {
-        mRenderer->createTextureStorageCube(internalFormat, bindFlags, size.width,
-                                            static_cast<int>(levels), false, mState.getLabel()),
-        context};
-
-    ANGLE_TRY(setCompleteTexStorage(context, storage.get()));
-    storage.release();
-
-    ANGLE_TRY(updateStorage(context));
-
-    mImmutable = true;
-
-    return angle::Result::Continue;
+    return setStorageImpl(context, type, levels, internalFormat, size);
 }
 
 // Tests for cube texture completeness. [OpenGL ES 2.0.24] section 3.7.10 page 81.
@@ -3003,22 +3046,7 @@ angle::Result TextureD3D_3D::setStorage(const gl::Context *context,
         mImageArray[level]->redefine(gl::TextureType::_3D, GL_NONE, gl::Extents(0, 0, 0), true);
     }
 
-    // TODO(geofflang): Verify storage creation had no errors
-    BindFlags bindFlags;
-    bindFlags.renderTarget    = IsRenderTargetUsage(mState.getUsage());
-    TexStoragePointer storage = {
-        mRenderer->createTextureStorage3D(internalFormat, bindFlags, size.width, size.height,
-                                          size.depth, static_cast<int>(levels), mState.getLabel()),
-        context};
-
-    ANGLE_TRY(setCompleteTexStorage(context, storage.get()));
-    storage.release();
-
-    ANGLE_TRY(updateStorage(context));
-
-    mImmutable = true;
-
-    return angle::Result::Continue;
+    return setStorageImpl(context, type, levels, internalFormat, size);
 }
 
 angle::Result TextureD3D_3D::bindTexImage(const gl::Context *context, egl::Surface *surface)
@@ -3258,6 +3286,12 @@ void TextureD3D_3D::markAllImagesDirty()
 
 GLint TextureD3D_3D::getLevelZeroDepth() const
 {
+    // See comment in TextureD3D::getLevelZeroWidth().
+    if (isImmutable())
+    {
+        ASSERT(mTexStorage);
+        return mTexStorage->getLevelDepth(0);
+    }
     ASSERT(gl::CountLeadingZeros(static_cast<uint32_t>(getBaseLevelDepth())) > getBaseLevel());
     return getBaseLevelDepth() << getBaseLevel();
 }
@@ -3701,22 +3735,7 @@ angle::Result TextureD3D_2DArray::setStorage(const gl::Context *context,
         }
     }
 
-    // TODO(geofflang): Verify storage creation had no errors
-    BindFlags bindFlags;
-    bindFlags.renderTarget    = IsRenderTargetUsage(mState.getUsage());
-    TexStoragePointer storage = {mRenderer->createTextureStorage2DArray(
-                                     internalFormat, bindFlags, size.width, size.height, size.depth,
-                                     static_cast<int>(levels), mState.getLabel()),
-                                 context};
-
-    ANGLE_TRY(setCompleteTexStorage(context, storage.get()));
-    storage.release();
-
-    ANGLE_TRY(updateStorage(context));
-
-    mImmutable = true;
-
-    return angle::Result::Continue;
+    return setStorageImpl(context, type, levels, internalFormat, size);
 }
 
 angle::Result TextureD3D_2DArray::bindTexImage(const gl::Context *context, egl::Surface *surface)

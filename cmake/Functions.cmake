@@ -102,7 +102,10 @@ function(add_linker_options target buildDir completeStatic)
     set(libs_rsp "${buildDir}/${ninjaTarget}_libs.rsp")
     set(ldir_rsp "${buildDir}/${ninjaTarget}_ldir.rsp")
     set(lflags_rsp "${buildDir}/${ninjaTarget}_lflags.rsp")
-    set_target_properties(${cmakeTarget} PROPERTIES STATIC_LIBRARY_OPTIONS "@${objects_rsp}")
+    # One entry per config; a plain set would keep only the last config's objects.
+    set_property(TARGET ${cmakeTarget} APPEND PROPERTY STATIC_LIBRARY_OPTIONS
+        "$<$<CONFIG:${config}>:@${objects_rsp}>"
+    )
     if(LINUX OR ANDROID OR OHOS)
          get_gn_arch(cpu ${TEST_architecture_arch})
 
@@ -156,8 +159,8 @@ function(add_linker_options target buildDir completeStatic)
         get_copy_of_response_file(libs_rsp ${target} libs)
         target_link_options(${cmakeTarget} PRIVATE "$<$<CONFIG:${config}>:@${libs_rsp}>")
         # we need libs rsp also when linking process with sandbox lib
-        set_property(TARGET ${cmakeTarget} PROPERTY LIBS_RSP ${libs_rsp})
-        set_property(TARGET ${cmakeTarget} PROPERTY ARCHIVES_RSP ${archives_rsp})
+        set_property(TARGET ${cmakeTarget} PROPERTY LIBS_RSP_${cfg} ${libs_rsp})
+        set_property(TARGET ${cmakeTarget} PROPERTY ARCHIVES_RSP_${cfg} ${archives_rsp})
     endif()
 endfunction()
 
@@ -504,8 +507,8 @@ function(add_gn_build_artifacts_to_target)
             qt_webengine_add_gn_target_to_sbom(${arg_NINJA_TARGET} ${arg_BUILDDIR}/${config}/${arch})
             qt_webengine_add_gn_artifact_relationship_to_sbom(${arg_NINJA_TARGET} ${arg_CMAKE_TARGET})
             add_dependencies(run_${arg_MODULE}_NinjaDone ${target})
-            set_target_properties(${arg_CMAKE_TARGET} PROPERTIES
-                LINK_DEPENDS ${arg_BUILDDIR}/${config}/${arch}/${arg_NINJA_STAMP}
+            set_property(TARGET ${arg_CMAKE_TARGET} APPEND PROPERTY LINK_DEPENDS
+                "$<$<CONFIG:${config}>:${arg_BUILDDIR}/${config}/${arch}/${arg_NINJA_STAMP}>"
             )
             if(APPLE)
                 if(QT_IS_MACOS_UNIVERSAL AND QT_FEATURE_shared)

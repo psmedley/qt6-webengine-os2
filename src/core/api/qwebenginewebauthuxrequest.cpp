@@ -19,7 +19,7 @@
     \l WebEngineView::webAuthUxRequested() signal.
 
     For more information about how to handle web engine authenticator requests, see the
-    \l{WebEngine Quick Nano Browser}{Nano Browser}.
+    \l{WebEngineView in Qt Quick} example.
 */
 
 /*!
@@ -51,7 +51,7 @@
     accordingly.
 
     For more information about how to handle web engine authenticator requests, see the
-     \l{WebEngine Widgets Simple Browser Example}{Simple Browser}.
+    \l{QWebEngineView in QtWidgets} example.
 */
 
 /*!
@@ -166,7 +166,7 @@
     \value RequestFailed WebAuth request failed. Display error details.
     \value Cancelled  WebAuth request is cancelled. Close the WebAuth dialog.
     \value Completed WebAuth request is completed. Close the WebAuth dialog.
-    \value [since 6.12] Discovery Authentication is requested. No devices are available, but once one is
+    \value [since 6.140] Discovery Authentication is requested. No devices are available, but once one is
            visible, for example by inserting a physical passkey device, authentication will
            continue.
 */
@@ -346,7 +346,7 @@ QWebEngineWebAuthPinRequest QWebEngineWebAuthUxRequest::pinRequest() const
            Close the WebAuth dialog.
     \value WebEngineWebAuthUxRequest.WebAuthUxState.Completed WebAuth request is completed.
            Close the WebAuth dialog.
-    \value [since 6.12] WebEngineWebAuthUxRequest.WebAuthUxState.Discovery Authentication is requested.
+    \value [since 6.140] WebEngineWebAuthUxRequest.WebAuthUxState.Discovery Authentication is requested.
            No devices are available, but once one is visible, for example by inserting a physical passkey
            device, authentication will continue.
 */

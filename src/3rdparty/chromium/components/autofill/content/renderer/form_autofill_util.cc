@@ -1889,7 +1889,7 @@ std::vector<WebFormControlElement> GetOwnedFormControls(
   return form_controls;
 }
 
-// Fills out a FormField object from a given autofillable WebFormControlElement.
+// Populates a FormField object from a given autofillable WebFormControlElement.
 // |extract_options|: See the enum ExtractOption above for details. Field
 // properties will be copied from |field_data_manager|, if the argument is not
 // null and has entry for |element| (see properties in FieldPropertiesFlags).
@@ -1902,7 +1902,6 @@ void WebFormControlElementToFormField(
     ShadowFieldData* shadow_data) {
   DCHECK(field);
   DCHECK(element);
-  DCHECK(element.GetDocument().GetFrame());
   DCHECK(IsAccessible(element));
   DCHECK(IsAutofillableElement(element));
 
@@ -2013,16 +2012,11 @@ void WebFormControlElementToFormField(
   if (auto input_element = element.DynamicTo<WebInputElement>()) {
     SetCheckStatus(field, IsCheckableElement(input_element),
                    input_element.IsChecked());
-    if (extract_options.contains(ExtractOption::kDatalist) ||
-        base::FeatureList::IsEnabled(
-            features::kAutofillOptimizeFormExtraction)) {
-      // TODO(crbug.com/316143236): Remove this metric once debugging is
-      // complete.
-      base::UmaHistogramEnumeration(
-          "Autofill.DataList.Events",
-          AutofillDataListEvents::kDataListOptionsParsed);
-      field->set_datalist_options(GetDataListOptions(input_element));
-    }
+    // TODO(crbug.com/316143236): Remove this metric once debugging is complete.
+    base::UmaHistogramEnumeration(
+        "Autofill.DataList.Events",
+        AutofillDataListEvents::kDataListOptionsParsed);
+    field->set_datalist_options(GetDataListOptions(input_element));
   } else if (IsTextAreaElement(element)) {
     // Nothing more to do in this case.
   } else {
@@ -2030,14 +2024,15 @@ void WebFormControlElementToFormField(
     DCHECK(IsSelectElement(element));
     field->set_options(GetSelectOptions(element.To<WebSelectElement>()));
   }
-  if (extract_options.contains(ExtractOption::kBounds) ||
-      base::FeatureList::IsEnabled(features::kAutofillOptimizeFormExtraction)) {
-    if (auto* local_frame = element.GetDocument().GetFrame()) {
-      if (auto* render_frame =
-              content::RenderFrame::FromWebFrame(local_frame)) {
-        field->set_bounds(gfx::RectF(
-            render_frame->ConvertViewportToWindow(element.BoundsInWidget())));
-      }
+
+  // `BoundsInWidget()` triggers style and layout updates, which may
+  // synchronously detach the frame and destroy the `content::RenderFrame`.
+  // Evaluate it before retrieving the frame.
+  gfx::Rect bounds = element.BoundsInWidget();
+  if (auto* local_frame = element.GetDocument().GetFrame()) {
+    if (auto* render_frame = content::RenderFrame::FromWebFrame(local_frame)) {
+      field->set_bounds(
+          gfx::RectF(render_frame->ConvertViewportToWindow(bounds)));
     }
   }
 
@@ -2088,25 +2083,22 @@ std::optional<FormData> ExtractFormDataWithFieldsAndFrames(
 
   std::vector<WebFormControlElement> control_elements =
       GetOwnedAutofillableFormControls(document, form_element);
-  if (base::FeatureList::IsEnabled(features::kAutofillOptimizeFormExtraction) &&
-      control_elements.size() > kMaxExtractableFields) {
+  if (control_elements.size() > kMaxExtractableFields) {
     return std::nullopt;
   }
   std::vector<WebElement> iframe_elements =
       GetIframeElements(document, form_element);
 
-  if (base::FeatureList::IsEnabled(features::kAutofillOptimizeFormExtraction)) {
-    std::erase_if(iframe_elements, [](const WebElement& iframe_element) {
-      WebFrame* iframe = WebFrame::FromFrameOwnerElement(iframe_element);
-      return !iframe ||
-             (!iframe->IsWebLocalFrame() && !iframe->IsWebRemoteFrame());
-    });
-    if (iframe_elements.size() > kMaxExtractableChildFrames) {
-      iframe_elements.clear();
-    }
-    if (control_elements.empty() && iframe_elements.empty()) {
-      return std::nullopt;
-    }
+  std::erase_if(iframe_elements, [](const WebElement& iframe_element) {
+    WebFrame* iframe = WebFrame::FromFrameOwnerElement(iframe_element);
+    return !iframe ||
+           (!iframe->IsWebLocalFrame() && !iframe->IsWebRemoteFrame());
+  });
+  if (iframe_elements.size() > kMaxExtractableChildFrames) {
+    iframe_elements.clear();
+  }
+  if (control_elements.empty() && iframe_elements.empty()) {
+    return std::nullopt;
   }
 
   // Extracts fields from `control_elements` into `fields` and sets
@@ -2178,26 +2170,16 @@ std::optional<FormData> ExtractFormDataWithFieldsAndFrames(
     } else if (iframe && iframe->IsWebRemoteFrame()) {
       child_frame.token = RemoteFrameToken(
           iframe->ToWebRemoteFrame()->GetRemoteFrameToken().value());
-    } else if (base::FeatureList::IsEnabled(
-                   features::kAutofillOptimizeFormExtraction)) {
-      NOTREACHED();
     }
   }
-  if (!base::FeatureList::IsEnabled(
-          features::kAutofillOptimizeFormExtraction)) {
-    std::erase_if(child_frames, [](const auto& child_frame) {
-      return std::visit([](const auto& token) { return token.is_empty(); },
-                        child_frame.token);
-    });
-    if (child_frames.size() > kMaxExtractableChildFrames) {
-      child_frames.clear();
-    }
-    const bool success = (!fields.empty() || !child_frames.empty()) &&
-                         fields.size() <= kMaxExtractableFields;
-    if (!success) {
-      return std::nullopt;
-    }
-  }
+
+  // `WebFormControlElementToFormField()` triggers layout via
+  // `BoundsInWidget()`, which may synchronously detach frames that were alive
+  // when `iframe_elements` was filtered above.
+  std::erase_if(child_frames, [](const auto& child_frame) {
+    return std::visit([](const auto& token) { return token.is_empty(); },
+                      child_frame.token);
+  });
 
   base::UmaHistogramCounts1000(!form_element
                                    ? "Autofill.ExtractFormUnowned.FieldCount2"
@@ -2584,10 +2566,14 @@ std::optional<FormData> FindFormForContentEditable(
   field.set_autocomplete_attribute(GetAutocompleteAttribute(content_editable));
   field.set_parsed_autocomplete(
       ParseAutocompleteAttribute(field.autocomplete_attribute()));
+  // `BoundsInWidget()` triggers style and layout updates, which may
+  // synchronously detach the frame and destroy the `content::RenderFrame`.
+  // Evaluate it before retrieving the frame.
+  gfx::Rect bounds = content_editable.BoundsInWidget();
   if (auto* local_frame = document.GetFrame()) {
     if (auto* render_frame = content::RenderFrame::FromWebFrame(local_frame)) {
-      field.set_bounds(gfx::RectF(render_frame->ConvertViewportToWindow(
-          content_editable.BoundsInWidget())));
+      field.set_bounds(
+          gfx::RectF(render_frame->ConvertViewportToWindow(bounds)));
     }
   }
   if (base::EqualsCaseInsensitiveASCII(

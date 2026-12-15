@@ -160,6 +160,11 @@ class TextureD3D : public TextureImpl, public angle::ObserverInterface
                                      const gl::PixelUnpackState &unpack,
                                      const uint8_t *pixels,
                                      ptrdiff_t layerOffset);
+    angle::Result setStorageImpl(const gl::Context *context,
+                                 gl::TextureType type,
+                                 size_t levels,
+                                 GLenum internalFormat,
+                                 const gl::Extents &size);
     bool isFastUnpackable(const gl::Buffer *unpackBuffer,
                           const gl::PixelUnpackState &unpack,
                           GLenum sizedInternalFormat);
@@ -220,7 +225,7 @@ class TextureD3D : public TextureImpl, public angle::ObserverInterface
                                                 const gl::Extents &size,
                                                 bool forceReleaseStorage);
 
-    GLuint getBaseLevel() const { return mBaseLevel; }
+    GLuint getBaseLevel() const { return mState.getEffectiveBaseLevel(); }
 
     virtual void markAllImagesDirty() = 0;
 
@@ -249,8 +254,6 @@ class TextureD3D : public TextureImpl, public angle::ObserverInterface
                                            size_t storageLevels) const;
 
     angle::Result generateMipmapUsingImages(const gl::Context *context, const GLuint maxLevel);
-
-    GLuint mBaseLevel;
 };
 
 class TextureD3D_2D : public TextureD3D

@@ -36,6 +36,9 @@
 #include "third_party/ipcz/include/ipcz/ipcz.h"
 
 #if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
+#include "base/win/security_util.h"
 #include "base/win/win_util.h"
 #include "mojo/public/cpp/platform/platform_handle_security_util_win.h"
 #endif
@@ -234,6 +237,21 @@ std::optional<PlatformHandle> DecodeHandle(HandleData data,
     return std::nullopt;
   }
   return PlatformHandle(base::win::ScopedHandle(local_dupe));
+}
+
+// Returns true if `handle` is a named pipe end and is the only open handle to
+// its underlying kernel file object, in any process.
+//
+// On Windows, I/O completion port association is a property of the file
+// object rather than of any one handle to it. A Channel registers its handle
+// with this process's I/O completion port, so it must only adopt pipe ends on
+// which nothing outside this process can start I/O. Once ours is the only
+// handle, no less privileged process can obtain another: opening a pipe by
+// name creates a new file object, and duplicating a handle out of this process
+// requires PROCESS_DUP_HANDLE access to it.
+bool IsExclusivelyOwnedPipe(HANDLE handle) {
+  return base::win::GetObjectHandleCount(handle) == 1u &&
+         ::GetNamedPipeInfo(handle, nullptr, nullptr, nullptr, nullptr);
 }
 #endif  // BUILDFLAG(IS_WIN)
 
@@ -683,21 +701,35 @@ scoped_refptr<Transport> Transport::Deserialize(
 
   // A non-broker implicitly trusts its broker; otherwise the peer must be
   // explicitly trusted. When both endpoints are brokers, the peer being a
-  // broker does not by itself confer any trust on this end.
-  const bool is_source_trusted = from_transport.is_source_trusted();
+  // broker does not by itself confer any trust on this end. Additionally, an
+  // elevated endpoint does not trust a less-privileged peer (e.g. the broker
+  // which invited it) to vouch for other transports.
+  const bool is_source_at_least_as_privileged =
+      from_transport.is_source_trusted() && !from_transport.is_elevated();
 
   const bool is_new_peer_trusted = header.is_peer_trusted;
   const bool is_trusted_by_peer = header.is_trusted_by_peer;
 
-  if (is_new_peer_trusted && !is_source_trusted) {
+  if (is_new_peer_trusted && !is_source_at_least_as_privileged) {
     // Untrusted transports cannot send us trusted transports.
     return nullptr;
   }
 
-  if (header.destination_type == kBroker && !is_source_trusted) {
+  if (header.destination_type == kBroker && !is_source_at_least_as_privileged) {
     // Do not accept broker connections from untrusted transports.
     return nullptr;
   }
+
+#if BUILDFLAG(IS_WIN)
+  // A less privileged peer must hand over its pipe end outright. If it kept
+  // another handle to the same pipe end, it could keep generating completion
+  // packets for the Channel which adopts it. Transferring a handle closes the
+  // sender's copy, so the handle we now hold must be the only one.
+  if (!is_source_at_least_as_privileged &&
+      !IsExclusivelyOwnedPipe(handles[0].GetHandle().get())) {
+    return nullptr;
+  }
+#endif
 
   // A peer may choose the new transport's remote process, by attaching a
   // process handle or by claiming the process is its own. Honor either only if
@@ -721,6 +753,10 @@ scoped_refptr<Transport> Transport::Deserialize(
              from_transport.remote_process_trust());
   transport->set_is_peer_trusted(is_new_peer_trusted);
   transport->set_is_trusted_by_peer(is_trusted_by_peer);
+
+  // A transport adopted by an elevated endpoint is likewise elevated relative
+  // to its peer, which was introduced by a less-privileged node.
+  transport->set_is_elevated(from_transport.is_elevated());
 
   // Inherit the IO task used by the receiving Transport. Deserialized
   // transports are always adopted by the receiving node, and we want any given
