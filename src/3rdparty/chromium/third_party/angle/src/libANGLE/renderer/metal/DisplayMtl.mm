@@ -504,6 +504,10 @@ void DisplayMtl::initializeFrontendFeatures(angle::FrontendFeatures *features) c
     ANGLE_FEATURE_CONDITION(features, linkJobIsThreadSafe, true);
 
     ANGLE_FEATURE_CONDITION(features, setNeedInitOnInvalidation, true);
+
+    // Metal compiler optimizations may remove infinite loops causing crashes later in shader
+    // execution. http://crbug.com/41486305
+    ANGLE_FEATURE_CONDITION(features, ensureLoopForwardProgress, true);
 }
 
 void DisplayMtl::populateFeatureList(angle::FeatureList *features)
@@ -1319,17 +1323,6 @@ void DisplayMtl::initializeFeatures()
     // the textureGrad shadow sampler emulation. The latter is used only on AMD.
     ASSERT(!mFeatures.preTransformTextureCubeGradDerivatives.enabled ||
            mFeatures.allowSamplerCompareGradient.enabled);
-
-    // Metal compiler optimizations may remove infinite loops causing crashes later in shader
-    // execution. http://crbug.com/1513738
-    ANGLE_FEATURE_CONDITION((&mFeatures), ensureLoopForwardProgress, false);
-
-    // Once not used, injectAsmStatementIntoLoopBodies should be removed and
-    // ensureLoopForwardProgress should default to true.
-    // http://crbug.com/1522730
-    bool shouldUseInjectAsmIntoLoopBodies = !mFeatures.ensureLoopForwardProgress.enabled;
-    ANGLE_FEATURE_CONDITION((&mFeatures), injectAsmStatementIntoLoopBodies,
-                            shouldUseInjectAsmIntoLoopBodies);
 }
 
 angle::Result DisplayMtl::initializeShaderLibrary()

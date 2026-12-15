@@ -69,6 +69,7 @@
 #include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
 #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
 #include "third_party/blink/renderer/core/dom/static_node_list.h"
 #include "third_party/blink/renderer/core/editing/drag_caret.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
@@ -355,10 +356,21 @@ void LocalFrameView::Trace(Visitor* visitor) const {
 
 void LocalFrameView::ForAllChildViewsAndPlugins(
     base::FunctionRef<void(EmbeddedContentView&)> function) {
+#if DCHECK_IS_ON()
+  const unsigned initial_child_count = frame_->Tree().ChildCount();
+#endif
   for (Frame* child = frame_->Tree().FirstChild(); child;
        child = child->Tree().NextSibling()) {
+#if DCHECK_IS_ON()
+    Frame* next_sibling = child->Tree().NextSibling();
+#endif
     if (child->View())
       function(*child->View());
+#if DCHECK_IS_ON()
+    DCHECK_EQ(child->Tree().Parent(), frame_);
+    DCHECK_EQ(child->Tree().NextSibling(), next_sibling);
+    DCHECK_EQ(frame_->Tree().ChildCount(), initial_child_count);
+#endif
   }
 
   for (const auto& plugin : plugins_) {
@@ -683,6 +695,7 @@ void LocalFrameView::PerformLayout() {
   const bool in_subtree_layout = IsSubtreeLayout();
 
   Document* document = GetFrame().GetDocument();
+  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*document);
   if (!in_subtree_layout) {
     ClearLayoutSubtreeRootsAndMarkContainingBlocks();
     Node* body = document->body();
@@ -1921,7 +1934,7 @@ bool LocalFrameView::UpdateAllLifecyclePhases(DocumentUpdateReason reason) {
     // kLayoutClean.
     ForAllThrottledLocalFrameViews([](LocalFrameView& frame_view) {
       DCHECK(frame_view.intersection_observation_state_ != kRequired ||
-             frame_view.IsDisplayLocked() ||
+             frame_view.IsDisplayLockThrottled() ||
              frame_view.Lifecycle().GetState() >=
                  DocumentLifecycle::kLayoutClean);
     });
@@ -2084,7 +2097,8 @@ void LocalFrameView::PrepareForLifecycleUpdateRecursive() {
   // We will run lifecycle phases for LocalFrameViews that are unthrottled; or
   // are throttled but require IntersectionObserver steps to run.
   if (!ShouldThrottleRendering() ||
-      intersection_observation_state_ == kRequired) {
+      (intersection_observation_state_ == kRequired &&
+       !IsDisplayLockThrottled())) {
     Lifecycle().EnsureStateAtMost(DocumentLifecycle::kVisualUpdatePending);
     ForAllChildLocalFrameViews([](LocalFrameView& child) {
       child.PrepareForLifecycleUpdateRecursive();
@@ -2228,27 +2242,9 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
   // Note that after ResizeObserver has settled, we also run intersection
   // observations that need to be delievered in post-layout. This process can
   // also dirty layout, which will run this loop again.
-
-  // A LocalFrameView can be unthrottled at this point, but become throttled as
-  // it advances through lifecycle stages. If that happens, it will prevent
-  // subsequent passes through the loop from updating the newly-throttled views.
-  // To avoid that, we lock in the set of unthrottled views before entering the
-  // loop.
-  HeapVector<Member<LocalFrameView>> unthrottled_frame_views;
-  ForAllNonThrottledLocalFrameViews(
-      [&unthrottled_frame_views](LocalFrameView& frame_view) {
-        unthrottled_frame_views.push_back(&frame_view);
-      });
-
   while (true) {
-    for (LocalFrameView* frame_view : unthrottled_frame_views) {
-      // RunResizeObserverSteps may run arbitrary script, which can cause a
-      // frame to become detached.
-      if (frame_view->GetFrame().IsAttached()) {
-        frame_view->Lifecycle().EnsureStateAtMost(
-            DocumentLifecycle::kVisualUpdatePending);
-      }
-    }
+    PrepareForLifecycleUpdateRecursive();
+
     bool run_more_lifecycle_phases =
         RunStyleAndLayoutLifecyclePhases(target_state);
     if (!run_more_lifecycle_phases)
@@ -2536,7 +2532,11 @@ bool LocalFrameView::RunStyleAndLayoutLifecyclePhases(
     frame_view.PerformScrollAnchoringAdjustments();
   });
 
-  ExecutePendingSnapUpdates();
+  {
+    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(
+        *frame_->GetDocument());
+    ExecutePendingSnapUpdates();
+  }
 
   // Fire scrollsnapchanging events based on the new layout if necessary.
   EnqueueScrollSnapChangingFromImplIfNecessary();
@@ -3672,7 +3672,7 @@ void LocalFrameView::AttachToLayout() {
     SetParentVisible(true);
   UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
                                parent_view->CanThrottleRendering(),
-                               IsDisplayLocked());
+                               IsDisplayLockThrottled());
 
   // This is to handle a special case: a display:none iframe may have a fully
   // populated layout tree if it contains an <embed>. In that case, we must
@@ -4351,13 +4351,13 @@ void LocalFrameView::CrossOriginToNearestMainFrameChanged() {
   // If any of these conditions hold, then a change in cross-origin status does
   // not affect throttling.
   if (lifecycle_updates_throttled_ || IsSubtreeThrottled() ||
-      IsDisplayLocked() || !IsHiddenForThrottling()) {
+      IsDisplayLockThrottled() || !IsHiddenForThrottling()) {
     return;
   }
   RenderThrottlingStatusChanged();
   // Immediately propagate changes to children.
   UpdateRenderThrottlingStatus(IsHiddenForThrottling(), IsSubtreeThrottled(),
-                               IsDisplayLocked(), true);
+                               IsDisplayLockThrottled(), true);
 }
 
 void LocalFrameView::CrossOriginToParentFrameChanged() {
@@ -4427,6 +4427,7 @@ void LocalFrameView::RenderThrottlingStatusChanged() {
     }
   }
 
+  SetIntersectionObservationState(kDesired);
   if (!CanThrottleRendering()) {
     // Start ticking animation frames again if necessary.
     if (GetPage())
@@ -4510,8 +4511,19 @@ unsigned LocalFrameView::GetIntersectionObservationFlags(
     flags |= IntersectionObservation::kReportImplicitRootBounds;
   }
 
-  if (!target_frame.IsLocalRoot() && !target_frame.OwnerLayoutObject())
+  if (!target_frame.IsLocalRoot() && !target_frame.OwnerLayoutObject()) {
     flags |= IntersectionObservation::kAncestorFrameIsDetachedFromLayout;
+  }
+
+  // If this is true, then we skipped lifecycle update work and we should not
+  // try to do any geometry computation, but should still queue degenerate
+  // "not intersecting" notifications for any observations that were previously
+  // intersecting.
+  if (RuntimeEnabledFeatures::
+          StaleIntersectionGeometryForThrottledFramesEnabled() &&
+      intersection_observation_state_ != kRequired && CanThrottleRendering()) {
+    flags |= IntersectionObservation::kStaleGeometry;
+  }
 
   // Observers with explicit roots only need to be checked on the same frame,
   // since in this case target and root must be in the same document.
@@ -4562,7 +4574,8 @@ bool LocalFrameView::ShouldThrottleRendering() const {
   // geometry. So there is no point in suppressing throttling here.
   auto* local_frame_root_view = GetFrame().LocalFrameRoot().View();
   if (local_frame_root_view->IsUpdatingLifecycle() &&
-      intersection_observation_state_ == kRequired && !IsDisplayLocked()) {
+      intersection_observation_state_ == kRequired &&
+      !IsDisplayLockThrottled()) {
     return Lifecycle().GetState() >= DocumentLifecycle::kPrePaintClean;
   }
 
@@ -4576,7 +4589,7 @@ bool LocalFrameView::ShouldThrottleRenderingForTest() const {
 
 bool LocalFrameView::CanThrottleRendering() const {
   if (lifecycle_updates_throttled_ || IsSubtreeThrottled() ||
-      IsDisplayLocked() || throttled_for_view_transition_) {
+      IsDisplayLockThrottled() || throttled_for_view_transition_) {
     return true;
   }
   // We only throttle hidden cross-origin frames. This is to avoid a situation
@@ -5137,38 +5150,55 @@ void LocalFrameView::RemovePendingSnapUpdate(PaintLayerScrollableArea* object) {
   if (pending_snap_updates_) {
     pending_snap_updates_->erase(object);
   }
+  if (pending_perform_snap_) {
+    pending_perform_snap_->erase(object);
+  }
 }
 
 void LocalFrameView::ExecutePendingSnapUpdates() {
-  if (pending_snap_updates_) {
-    // Some scroll containers might be mid-scroll animation. Defer snapping
-    // those containers until after the scroll animation is done.
-    HeapHashSet<Member<PaintLayerScrollableArea>> deferred_updates;
+  if (pending_snap_updates_ && !pending_snap_updates_->empty()) {
+    // Move to a local set before iterating, since updating snap container data
+    // may detach layout objects and mutate `pending_snap_updates_`.
+    HeapHashSet<Member<PaintLayerScrollableArea>> snap_updates;
+    pending_snap_updates_->swap(snap_updates);
+
     // Iteration order of the objects doesn't matter as the snap-areas are
     // contained within each scroll-container.
-    for (PaintLayerScrollableArea* scrollable_area : *pending_snap_updates_) {
+    for (PaintLayerScrollableArea* scrollable_area : snap_updates) {
       auto* snap_container = scrollable_area->GetLayoutBox();
+      if (!snap_container) {
+        continue;
+      }
       DCHECK(snap_container->IsScrollContainer());
       if (SnapCoordinator::UpdateSnapContainerData(*snap_container)) {
-        if (!pending_perform_snap_) {
-          pending_perform_snap_ = MakeGarbageCollected<
-              GCedHeapHashSet<Member<PaintLayerScrollableArea>>>();
+        if (!scrollable_area->GetLayoutBox()) {
+          continue;
         }
         if (scrollable_area->HasRunningAnimation()) {
-          deferred_updates.insert(scrollable_area);
+          // Some scroll containers might be mid-scroll animation. Defer
+          // snapping those containers until after the scroll animation is done.
+          pending_snap_updates_->insert(scrollable_area);
         } else {
+          if (!pending_perform_snap_) {
+            pending_perform_snap_ = MakeGarbageCollected<
+                GCedHeapHashSet<Member<PaintLayerScrollableArea>>>();
+          }
           pending_perform_snap_->insert(scrollable_area);
         }
       }
     }
-    pending_snap_updates_->swap(deferred_updates);
   }
 
-  if (pending_perform_snap_ && !ShouldDeferLayoutSnap()) {
-    for (PaintLayerScrollableArea* scrollable_area : *pending_perform_snap_) {
+  if (pending_perform_snap_ && !pending_perform_snap_->empty() &&
+      !ShouldDeferLayoutSnap()) {
+    HeapHashSet<Member<PaintLayerScrollableArea>> perform_snap;
+    pending_perform_snap_->swap(perform_snap);
+    for (PaintLayerScrollableArea* scrollable_area : perform_snap) {
+      if (!scrollable_area->GetLayoutBox()) {
+        continue;
+      }
       scrollable_area->SnapAfterLayout();
     }
-    pending_perform_snap_->clear();
   }
 }
 

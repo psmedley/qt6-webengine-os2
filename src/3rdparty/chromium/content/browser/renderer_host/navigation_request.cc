@@ -992,7 +992,8 @@ ukm::SourceId GetPageUkmSourceId(FrameTreeNode* frame_tree_node) {
 }
 
 bool IsMhtmlMimeType(const std::string& mime_type) {
-  return mime_type == "multipart/related" || mime_type == "message/rfc822";
+  return base::EqualsCaseInsensitiveASCII(mime_type, "multipart/related") ||
+         base::EqualsCaseInsensitiveASCII(mime_type, "message/rfc822");
 }
 
 network::mojom::WebSandboxFlags GetSandboxFlagsInitiator(
@@ -1915,6 +1916,10 @@ NavigationRequest::NavigationRequest(
     shared_storage_writable_eligible_ =
         IsSharedStorageWritableEligibleForNavigationRequest(
             frame_tree_node_, common_params_->url);
+  }
+
+  if (common_params_->url.IsAboutSrcdoc()) {
+    commit_params_->srcdoc_value = frame_tree_node_->srcdoc_value();
   }
 
   if (from_begin_navigation_) {
@@ -5555,9 +5560,9 @@ void NavigationRequest::OnStartChecksComplete(
   // Only initialize the ServiceWorkerMainResourceHandle if it can be created
   // for this frame.
   bool can_create_service_worker =
-      (frame_tree_node_->pending_frame_policy().sandbox_flags &
-       network::mojom::WebSandboxFlags::kOrigin) !=
-      network::mojom::WebSandboxFlags::kOrigin;
+      !IsPdf() && (commit_params_->frame_policy.sandbox_flags &
+                   network::mojom::WebSandboxFlags::kOrigin) !=
+                   network::mojom::WebSandboxFlags::kOrigin;
   if (can_create_service_worker) {
     ServiceWorkerContextWrapper* service_worker_context =
         static_cast<ServiceWorkerContextWrapper*>(
@@ -6300,9 +6305,9 @@ void NavigationRequest::InheritServiceWorkerControllerFromParentIfNeeded() {
     return;
   }
 
-  if ((frame_tree_node_->pending_frame_policy().sandbox_flags &
-       network::mojom::WebSandboxFlags::kOrigin) ==
-      network::mojom::WebSandboxFlags::kOrigin) {
+  if (IsPdf() && (commit_params_->frame_policy.sandbox_flags &
+                  network::mojom::WebSandboxFlags::kOrigin) ==
+                     network::mojom::WebSandboxFlags::kOrigin) {
     return;
   }
   GetContentClient()->browser()->LogWebFeatureForCurrentPage(

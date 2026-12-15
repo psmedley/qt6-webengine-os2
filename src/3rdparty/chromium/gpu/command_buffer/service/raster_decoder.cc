@@ -2159,7 +2159,7 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
 
   bool success =
       shared_context_state_->FlushWriteAccess(dest_scoped_access.get());
-  shared_context_state_->SubmitIfNecessary(
+  success &= shared_context_state_->SubmitIfNecessary(
       std::move(end_semaphores),
       dest_scoped_access->NeedGraphiteContextSubmit());
 
@@ -2420,7 +2420,7 @@ bool RasterDecoderImpl::DoWritePixelsINTERNALDirectTextureUpload(
 
   bool success =
       shared_context_state_->FlushWriteAccess(dest_scoped_access.get());
-  shared_context_state_->SubmitIfNecessary(
+  success &= shared_context_state_->SubmitIfNecessary(
       std::move(end_semaphores),
       dest_scoped_access->NeedGraphiteContextSubmit());
 
@@ -3287,8 +3287,8 @@ void RasterDecoderImpl::DoEndRasterCHROMIUM() {
       bool need_graphite_submit =
           paint_op_shared_image_provider_->NeedGraphiteContextSubmit() ||
           scoped_shared_image_write_->NeedGraphiteContextSubmit();
-      shared_context_state_->SubmitIfNecessary(std::move(end_semaphores_),
-                                               need_graphite_submit);
+      success &= shared_context_state_->SubmitIfNecessary(
+          std::move(end_semaphores_), need_graphite_submit);
       if (success && should_clear_shared_image_) {
         shared_image_->SetCleared();
       }
@@ -3377,15 +3377,10 @@ void RasterDecoderImpl::DoCreateTransferCacheEntryINTERNAL(
   ServiceDiscardableHandle handle(std::move(handle_buffer), handle_shm_offset,
                                   handle_shm_id);
 
-  // If the entry is going to use skia during deserialization, make sure we
-  // mark the context state dirty.
-  bool use_gpu = cc::ServiceTransferCacheEntry::UsesGpuContext(entry_type);
   if (!transfer_cache()->CreateLockedEntry(
           ServiceTransferCache::EntryKey(raster_decoder_id_, entry_type,
                                          entry_id),
-          handle, use_gpu ? gr_context() : nullptr,
-          use_gpu ? graphite_recorder() : nullptr,
-          base::span(data_memory, data_size))) {
+          handle, base::span(data_memory, data_size))) {
     LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glCreateTransferCacheEntryINTERNAL",
                        "Failure to deserialize transfer cache entry.");
     return;
@@ -3394,7 +3389,7 @@ void RasterDecoderImpl::DoCreateTransferCacheEntryINTERNAL(
   // The only entry using the GrContext are image transfer cache entries for
   // image uploads. Since this tends to a slow operation, yield to allow the
   // decoder to be pre-empted.
-  if (use_gpu) {
+  if (cc::ServiceTransferCacheEntry::UsesGpuContext(entry_type)) {
     ExitCommandProcessingEarly();
   }
 }

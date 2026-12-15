@@ -716,6 +716,12 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
+    FeatureInfo limitShaderVariableFieldsAtCompileTime = {
+        "limitShaderVariableFieldsAtCompileTime",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
     FeatureInfo flushQueriesBeforeDeletingOrUnbindingFbo = {
         "flushQueriesBeforeDeletingOrUnbindingFbo",
         FeatureCategory::OpenGLWorkarounds,
@@ -748,6 +754,30 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo doubleClearForRobustInit = {
         "doubleClearForRobustInit",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo finishBeforeSameTextureCopy = {
+        "finishBeforeSameTextureCopy",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo limitMaxTextureImageUnitsTo13 = {
+        "limitMaxTextureImageUnitsTo13",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo recreateFboOnAttachmentRespecification = {
+        "recreateFboOnAttachmentRespecification",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo flushBeforeDrawFramebufferChange = {
+        "flushBeforeDrawFramebufferChange",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };

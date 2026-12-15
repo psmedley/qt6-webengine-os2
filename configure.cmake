@@ -24,7 +24,7 @@ qt_webengine_set_version(harfbuzz 4.3.0)
 qt_webengine_set_version(libpng 1.6.0)
 qt_webengine_set_version(libtiff 4.5.0)
 qt_webengine_set_version(re2 11.0.0)
-qt_webengine_set_version(icu 70)
+qt_webengine_set_version(icu 78)
 qt_webengine_set_version(opus 1.3.1)
 qt_webengine_set_version(vpx 1.10.0)
 qt_webengine_set_version(libavutil 58.29.100)
@@ -362,7 +362,7 @@ qt_webengine_configure_check("ninja"
     MODULES QtWebEngine QtPdf
     CONDITION Ninja_FOUND
     MESSAGE "Ninja version ${QT_CONFIGURE_CHECK_ninja_version} or later is required."
-    DOCUMENTATION "Ninja version ${QT_CONFIGURE_CHECK_python3_version} or later."
+    DOCUMENTATION "Ninja version ${QT_CONFIGURE_CHECK_ninja_version} or later."
 )
 qt_webengine_configure_check("python3-html5lib"
     MODULES QtWebEngine
@@ -485,7 +485,7 @@ qt_webengine_configure_check("gcc"
 qt_webengine_configure_check("clang"
     MODULES QtWebEngine
     CONDITION NOT (LINUX OR MINGW) OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "CLANG" OR
-              NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${QT_CONFIGURE_CHECK_calng_version}
+              NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${QT_CONFIGURE_CHECK_clang_version}
     MESSAGE "Clang version must be at least ${QT_CONFIGURE_CHECK_clang_version}"
     DOCUMENTATION "Clang version must be at least ${QT_CONFIGURE_CHECK_clang_version} to compile QtWebEngine."
     TAGS LINUX_PLATFORM
@@ -886,6 +886,11 @@ qt_configure_add_report_entry(
     TYPE WARNING
     MESSAGE "Building fat libray with device and simulator architectures will disable NEON."
     CONDITION IOS AND simulator AND device AND QT_FEATURE_qtpdf_build
+)
+qt_configure_add_report_entry(
+    TYPE ERROR
+    MESSAGE "QtWebEngine/Chromium is only compatible with specially patched versions of FFMPEG's libavformat"
+    CONDITION QT_FEATURE_webengine_system_ffmpeg AND NOT TEST_libavformat
 )
 if(PRINT_BFD_LINKER_WARNING)
     qt_configure_add_report_entry(

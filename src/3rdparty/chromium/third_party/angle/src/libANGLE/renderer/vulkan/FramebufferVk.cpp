@@ -548,7 +548,10 @@ angle::Result FramebufferVk::invalidateSub(const gl::Context *context,
     // glCopyTex[Sub]Image, shader storage image, etc).
     restageDeferredClears(contextVk);
 
-    if (contextVk->hasActiveRenderPass() &&
+    // If robust resource initialization is enabled, do not invalidate sub-regions of the
+    // framebuffer.  This is because otherwise the contents of that region becomes undefined and
+    // ANGLE doesn't clear it back to black.
+    if (!contextVk->isRobustResourceInitEnabled() && contextVk->hasActiveRenderPass() &&
         rotatedInvalidateArea.encloses(contextVk->getStartedRenderPassCommands().getRenderArea()))
     {
         // Because the render pass's render area is within the invalidated area, it is fine for
@@ -560,7 +563,10 @@ angle::Result FramebufferVk::invalidateSub(const gl::Context *context,
     {
         ANGLE_VK_PERF_WARNING(
             contextVk, GL_DEBUG_SEVERITY_LOW,
-            "InvalidateSubFramebuffer ignored due to area not covering the render area");
+            contextVk->isRobustResourceInitEnabled()
+                ? "InvalidateSubFramebuffer ignored due to area not covering the entire "
+                  "framebuffer while robust resource initialization is enabled"
+                : "InvalidateSubFramebuffer ignored due to area not covering the render area");
     }
 
     return angle::Result::Continue;
@@ -2202,31 +2208,17 @@ angle::Result FramebufferVk::invalidateImpl(ContextVk *contextVk,
     // Shouldn't try to issue deferred clears if invalidating sub framebuffer.
     ASSERT(mDeferredClears.empty() || !isSubInvalidate);
 
-    // Remove deferred clears for the invalidated attachments.
-    if (invalidateDepthBuffer)
-    {
-        mDeferredClears.reset(vk::kUnpackedDepthIndex);
-    }
-    if (invalidateStencilBuffer)
-    {
-        mDeferredClears.reset(vk::kUnpackedStencilIndex);
-    }
-    for (size_t colorIndexGL : mState.getEnabledDrawBuffers())
-    {
-        if (invalidateColorBuffers.test(colorIndexGL))
-        {
-            mDeferredClears.reset(colorIndexGL);
-        }
-    }
-
-    // If there are still deferred clears, restage them. See relevant comment in invalidateSub.
-    restageDeferredClears(contextVk);
-
     const auto &colorRenderTargets           = mRenderTargetCache.getColors();
     RenderTargetVk *depthStencilRenderTarget = mRenderTargetCache.getDepthStencil();
 
     // If not a partial invalidate, mark the contents of the invalidated attachments as undefined,
     // so their loadOp can be set to DONT_CARE in the following render pass.
+
+    // If robust resource initialization is enabled, restage clears on the invalidated resources.
+    // This way, STORE_OP_DONT_CARE can be used, but the application can still not observe garbage
+    // data in the image.
+    const bool isRobustResourceInitEnabled = contextVk->isRobustResourceInitEnabled();
+    ASSERT(!(isRobustResourceInitEnabled && isSubInvalidate));
     if (!isSubInvalidate)
     {
         for (size_t colorIndexGL : mState.getEnabledDrawBuffers())
@@ -2236,16 +2228,30 @@ angle::Result FramebufferVk::invalidateImpl(ContextVk *contextVk,
                 RenderTargetVk *colorRenderTarget = colorRenderTargets[colorIndexGL];
                 ASSERT(colorRenderTarget);
 
+                // All pending deferred clears on this attachment are dropped, unless it is
+                // preferred that its content remain defined, in which case the invalidation is
+                // skipped instead.
                 bool preferToKeepContentsDefined = false;
                 colorRenderTarget->invalidateEntireContent(contextVk, &preferToKeepContentsDefined);
                 if (preferToKeepContentsDefined)
                 {
                     invalidateColorBuffers.reset(colorIndexGL);
                 }
+                else
+                {
+                    mDeferredClears.reset(colorIndexGL);
+
+                    if (isRobustResourceInitEnabled)
+                    {
+                        gl::ImageIndex imageIndex = colorRenderTarget->getImageIndexForClear(
+                            mCurrentFramebufferDesc.getLayerCount());
+                        colorRenderTarget->getImageForWrite().stageRobustResourceClear(
+                            imageIndex, VK_IMAGE_ASPECT_COLOR_BIT);
+                    }
+                }
             }
         }
 
-        // If we have a depth / stencil render target, invalidate its aspects.
         if (depthStencilRenderTarget)
         {
             if (invalidateDepthBuffer)
@@ -2257,6 +2263,10 @@ angle::Result FramebufferVk::invalidateImpl(ContextVk *contextVk,
                 {
                     invalidateDepthBuffer = false;
                 }
+                else if (contextVk->getFeatures().dropDepthStencilClearOnInvalidate.enabled)
+                {
+                    mDeferredClears.reset(vk::kUnpackedDepthIndex);
+                }
             }
             if (invalidateStencilBuffer)
             {
@@ -2267,9 +2277,43 @@ angle::Result FramebufferVk::invalidateImpl(ContextVk *contextVk,
                 {
                     invalidateStencilBuffer = false;
                 }
+                else if (contextVk->getFeatures().dropDepthStencilClearOnInvalidate.enabled)
+                {
+                    mDeferredClears.reset(vk::kUnpackedStencilIndex);
+                }
+            }
+        }
+
+        // If there are still deferred clears, restage them. See relevant comment in invalidateSub.
+        // This must be called before depth/stencil robust clearing below, so that any pending D/S
+        // clears are not restaged on top of the robust clear.
+        restageDeferredClears(contextVk);
+
+        // If we have a D/S render target, stage robust clear for its invalidated aspects.
+        if (depthStencilRenderTarget)
+        {
+            if (isRobustResourceInitEnabled)
+            {
+                VkImageAspectFlags dsAspectFlags = 0;
+                if (invalidateDepthBuffer)
+                {
+                    dsAspectFlags |= VK_IMAGE_ASPECT_DEPTH_BIT;
+                }
+                if (invalidateStencilBuffer)
+                {
+                    dsAspectFlags |= VK_IMAGE_ASPECT_STENCIL_BIT;
+                }
+                if (dsAspectFlags)
+                {
+                    gl::ImageIndex imageIndex = depthStencilRenderTarget->getImageIndexForClear(
+                        mCurrentFramebufferDesc.getLayerCount());
+                    depthStencilRenderTarget->getImageForWrite().stageRobustResourceClear(
+                        imageIndex, dsAspectFlags);
+                }
             }
         }
     }
+    ASSERT(mDeferredClears.empty());
 
     // To ensure we invalidate the right renderpass we require that the current framebuffer be the
     // same as the current renderpass' framebuffer. E.g. prevent sequence like:
@@ -2279,7 +2323,10 @@ angle::Result FramebufferVk::invalidateImpl(ContextVk *contextVk,
     // to invalidate the D/S of FBO 2 since it would be the currently active renderpass.
     if (contextVk->hasStartedRenderPassWithQueueSerial(mLastRenderPassQueueSerial))
     {
-        bool closeRenderPass = false;
+        // When robust-resource init is enabled, a clear is stashed in the image after invalidating
+        // it.  The render pass is closed for the same reason as with images with emulated alpha
+        // channel as described below.
+        bool closeRenderPass = isRobustResourceInitEnabled;
 
         // Mark the invalidated attachments in the render pass for loadOp and storeOp determination
         // at its end.

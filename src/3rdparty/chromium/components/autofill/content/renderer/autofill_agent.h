@@ -288,7 +288,7 @@ class AutofillAgent : public content::RenderFrameObserver,
         std::is_void_v<T>,
         "Beware that the RenderFrame may become nullptr by OnDestruct() "
         "because AutofillAgent destructs itself asynchronously. Use "
-        "unsafe_render_frame() instead and make test that it is non-nullptr.");
+        "unsafe_render_frame() instead and test that it is non-nullptr.");
   }
 
   // To be called when all forms are irretrievably gone, e.g., when a new
@@ -414,6 +414,8 @@ class AutofillAgent : public content::RenderFrameObserver,
 
   // Hides any currently showing Autofill popup.
   void HidePopup();
+
+  gfx::Rect GetCaretBounds() const;
 
   // Returns an approximation of the submitted form. The candidates are:
   // - `provisionally_saved_form_` , because it may be the last-known complete
@@ -570,7 +572,6 @@ class AutofillAgent : public content::RenderFrameObserver,
     FieldRendererId field = {};
   } last_ask_for_values_to_fill_;
 
-  const bool optimize_form_extraction_ = false;
   const bool replace_form_element_observer_ = false;
 
   base::WeakPtrFactory<AutofillAgent> weak_ptr_factory_{this};

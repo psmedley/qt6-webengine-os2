@@ -3,7 +3,7 @@
 
 /*!
     \example webenginequick/quicknanobrowser
-    \title Qt WebEnginQuick Examples - A example for a WebEngineView in Qt Quick
+    \title WebEngineView in Qt Quick
     \ingroup webengine-examples
     \brief This example demonstrates how to use the QtWebEngineQuick module with Qt Quick.
 
@@ -29,7 +29,7 @@
     \section1 Creating the Main Browser Window
 
     When the browser main window is loaded, it creates an empty tab using the default profile. Each
-    tab is a web engine view that fills the main window.
+    tab has its own tool bar and a web engine view that fills the rest of the main window.
 
     We create the main window in the \e BrowserWindow.qml file using the ApplicationWindow type:
 
@@ -40,22 +40,37 @@
     \skipto width
     \printuntil title
 
-    We use the TabBar Qt Quick control to create a tab bar anchored to the top of the window, and
-    create a new, empty tab:
+    We use the TabBar Qt Quick control to create a tab bar anchored to the top of the window:
 
-    \skipto TabBar {
+    \skipto BrowserTabBar {
+    \printuntil /^\ {4}\}/
+
+    We implement the tab bar in the \e BrowserTabBar.qml file. The tabs themselves are kept in a
+    StackLayout that we implement in the \e BrowserStackLayout.qml file, where we also create a new,
+    empty tab:
+
+    \quotefromfile webenginequick/quicknanobrowser/BrowserStackLayout.qml
+    \skipto StackLayout {
+    \printuntil id: root
+    \dots
+    \skipto currentIndex:
     \printuntil return webview
     \printuntil }
 
-    The tab contains a web engine view that loads web content:
+    Each tab contains its own tool bar and a web engine view that loads web content, arranged in a
+    column layout. We create them in the \e BrowserTab.qml file:
 
-    \skipto Component {
-    \printuntil currentWebView.reload
+    \quotefromfile webenginequick/quicknanobrowser/BrowserTab.qml
+    \skipto ColumnLayout {
+    \printuntil id: root
+    \dots
+    \skipto WebToolBar {
+    \printuntil tabWebView.reload
     \printuntil /^\ {8}\}/
 
     We use the \l Action type to create new tabs:
 
-    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
+    \quotefromfile webenginequick/quicknanobrowser/ActionManager.qml
     \skipto reload
     \skipto Action
     \printuntil }
@@ -81,7 +96,7 @@
     For all other cases, we call the \l{webEngineCertificateError::}{defer()} QML method to pause
     the URL request and wait for user input:
 
-    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
+    \quotefromfile webenginequick/quicknanobrowser/BrowserTab.qml
     \skipto onCertificateError
     \printuntil }
     \printuntil }
@@ -93,6 +108,7 @@
     \l{webEngineCertificateError::}{rejectCertificate()} method to reject the request and stop
     loading content from the URL:
 
+    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
     \skipto Dialog {
     \printuntil /^\ {4}\}/
 
@@ -103,7 +119,7 @@
     WebEnginePermission type, which can be used to handle the incoming request. We temporarily store
     this object, since we need to use it to construct the message of the dialog:
 
-    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
+    \quotefromfile webenginequick/quicknanobrowser/BrowserTab.qml
     \skipto onPermissionRequested
     \printuntil }
 
@@ -113,6 +129,7 @@
     If user selects \uicontrol Yes, we call the \l{webEnginePermission::grant}{grant()}
     method, and if they select \uicontrol No we call \l{webEnginePermission::deny}{deny()}.
 
+    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
     \skipto id: sslDialog
     \skipto Dialog {
     \printuntil /^\ {4}\}/
@@ -126,8 +143,12 @@
     The methdod sets the \l{WebEngineView::}{isFullScreen} property to be equal to the
     \l{fullScreenRequest::}{toggleOn} property.
 
-    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
+    \quotefromfile webenginequick/quicknanobrowser/BrowserTab.qml
     \skipto onFullScreenRequested
+    \printuntil /^\ {8}\}/
+
+    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
+    \skipto onFullScreenToggled
     \printuntil /^\ {16}\}/
 
     When entering fullscreen mode, we display a notification using the FullScreenNotification custom
@@ -136,12 +157,9 @@
     We use the \l Action type in the settings menu to create a shortcut for leaving fullscreen mode
     by pressing the escape key:
 
-    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
-    \skipto Settings
-    \printuntil appSettings
-    \skipto fullScreenSupportEnabled
-    \printuntil Action
-    \skipto Escape
+    \quotefromfile webenginequick/quicknanobrowser/ActionManager.qml
+    \skipuntil root.browserWindow.close
+    \skipuntil }
     \printuntil /^\ {4}\}/
 
     \section1 Handling WebAuth/FIDO UX Requests
@@ -151,7 +169,7 @@
     which contains UX request details and APIs required to process the request.
     We use it to construct WebAuthUX dialog and initiates the UX request flow.
 
-    \quotefromfile webenginequick/quicknanobrowser/BrowserWindow.qml
+    \quotefromfile webenginequick/quicknanobrowser/BrowserTab.qml
     \skipto onWebAuthUxRequested
     \printuntil }
 
