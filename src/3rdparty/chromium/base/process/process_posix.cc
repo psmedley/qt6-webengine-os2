@@ -37,6 +37,44 @@
 #include "TargetConditionals.h"
 #endif
 
+#if BUILDFLAG(IS_OS2)
+#include <emx/startup.h>
+
+namespace {
+
+// Set by Process::TerminateCurrentProcessImmediately() just before _exit().
+volatile bool g_os2_fast_exit = false;
+
+}  // namespace
+
+// Replaces kLIBC's default DLL init/term routine (startup/dllinit.c) for the
+// module that contains this code. It is identical except that, when the
+// process is going away through TerminateCurrentProcessImmediately(), it
+// skips the C++ static destructors and _CRT_term(), as _exit() does on other
+// platforms. On OS/2 the DLL termination routine still runs after _exit(),
+// when the other threads are already gone and may have held the heap or
+// stdio locks; a destructor that then allocated made kLIBC abort with
+// SIGABRT (__fmutex_abort), leaving a trap file for every renderer exit.
+extern "C" unsigned long _System _DLL_InitTerm(unsigned long hmod,
+                                               unsigned long flag) {
+  switch (flag) {
+    case 0:
+      if (_CRT_init() != 0) {
+        break;
+      }
+      __ctordtorInit();
+      return 1;
+    case 1:
+      if (!g_os2_fast_exit) {
+        __ctordtorTerm();
+        _CRT_term();
+      }
+      return 1;
+  }
+  return 0;
+}
+#endif  // BUILDFLAG(IS_OS2)
+
 namespace {
 
 #if BUILDFLAG(IS_OS2)
@@ -254,6 +292,9 @@ Process Process::OpenWithExtraPrivileges(ProcessId pid) {
 void Process::TerminateCurrentProcessImmediately(int exit_code) {
 #if BUILDFLAG(CLANG_PROFILING)
   WriteClangProfilingProfile();
+#endif
+#if BUILDFLAG(IS_OS2)
+  g_os2_fast_exit = true;
 #endif
   _exit(exit_code);
 }
