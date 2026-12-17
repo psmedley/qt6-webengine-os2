@@ -411,6 +411,37 @@ static void fcpattern_from_skfontstyle(SkFontStyle style, FcPattern* pattern) {
     FcPatternAddInteger(pattern, FC_SLANT , slant);
 }
 
+// Opens the font file that backs a typeface.
+//
+// On OS/2 sk_fdmmap() is disabled (LIBCx's mmap emulation could not page in
+// large fonts), so SkStream::MakeFromFile() returns an SkFILEStream and
+// FreeType opens the face as a callback stream: every glyph load then
+// allocates a frame, pread()s the charstring into it and frees it again
+// (FT_Stream_ExtractFrame/ReleaseFrame). Renderers died in that path with
+// "Tried to free block twice" in FT_Stream_ReleaseFrame while rasterising
+// CFF glyphs. On Linux fonts are always mmap()ed, so FreeType sees a memory
+// stream and those frame allocations never happen. Do the same on OS/2 by
+// reading the file into memory, except for very large fonts (e.g. full CJK
+// collections), which stay file-backed to limit address-space use.
+static std::unique_ptr<SkStreamAsset> make_typeface_stream(const char* path) {
+    std::unique_ptr<SkStreamAsset> stream = SkStream::MakeFromFile(path);
+#if defined(__OS2__)
+    constexpr size_t kMaxInMemoryFontSize = 32 * 1024 * 1024;
+    if (stream && !stream->getMemoryBase() && stream->hasLength() &&
+        stream->getLength() > 0 && stream->getLength() <= kMaxInMemoryFontSize) {
+        sk_sp<SkData> data = SkData::MakeFromStream(stream.get(), stream->getLength());
+        if (data) {
+            return std::make_unique<SkMemoryStream>(std::move(data));
+        }
+        // Short read; fall back to the file stream.
+        if (!stream->rewind()) {
+            stream = SkStream::MakeFromFile(path);
+        }
+    }
+#endif
+    return stream;
+}
+
 class SkTypeface_fontconfig : public SkTypeface_proxy {
 public:
     static sk_sp<SkTypeface> Make(SkAutoFcPattern pattern,
@@ -429,7 +460,7 @@ public:
         }
         // TODO: FC_VARIABLE and FC_FONT_VARIATIONS in arguments
         int ttcIndex = get_int(pattern, FC_INDEX, 0);
-        auto realTypeface = scanner->MakeFromStream(SkStream::MakeFromFile(filename),
+        auto realTypeface = scanner->MakeFromStream(make_typeface_stream(filename),
                                                     SkFontArguments().setCollectionIndex(ttcIndex));
         if (!realTypeface) {
             // Unref the pattern while holding the lock.
@@ -979,7 +1010,7 @@ protected:
     }
 
     sk_sp<SkTypeface> onMakeFromFile(const char path[], int ttcIndex) const override {
-        return this->makeFromStream(SkStream::MakeFromFile(path), ttcIndex);
+        return this->makeFromStream(make_typeface_stream(path), ttcIndex);
     }
 
     sk_sp<SkTypeface> onLegacyMakeTypeface(const char familyName[], SkFontStyle style) const override {
