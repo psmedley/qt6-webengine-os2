@@ -17,6 +17,10 @@
 #include "base/threading/scoped_blocking_call.h"
 #include "build/build_config.h"
 
+#if BUILDFLAG(IS_OS2)
+#include "base/os2/os2_toolkit.h"
+#endif
+
 namespace base {
 
 MemoryMappedFile::MemoryMappedFile() = default;
@@ -69,6 +73,45 @@ bool MemoryMappedFile::MapFileRegionToMemory(
     // invalid.
     return false;
   }
+
+#if BUILDFLAG(IS_OS2)
+  // LIBCx emulates file mmap() by committing pages from its exception handler
+  // when they are first touched (and, for MAP_SHARED, by sharing one region
+  // between all processes mapping the file). That page-in has been seen to
+  // fail under load, killing the process with SIGSEGV on an ordinary read of
+  // mapped data (e.g. ICU reading icudtl.dat, fonts). For read-only and
+  // copy-on-write access there is no need for a real mapping: read the
+  // region into private committed memory instead.
+  if (access == READ_ONLY || access == READ_WRITE_COPY) {
+    PVOID mem = nullptr;
+    APIRET arc = DosAllocMem(&mem, byte_size,
+                             PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY);
+    if (arc != NO_ERROR) {
+      arc = DosAllocMem(&mem, byte_size, PAG_COMMIT | PAG_READ | PAG_WRITE);
+    }
+    if (arc != NO_ERROR) {
+      LOG(ERROR) << "DosAllocMem(" << byte_size << ") failed: " << arc;
+      return false;
+    }
+    // SAFETY: `mem` points to `byte_size` committed bytes.
+    auto buffer =
+        UNSAFE_BUFFERS(base::span(static_cast<uint8_t*>(mem), byte_size));
+    const int64_t read_start =
+        region == MemoryMappedFile::Region::kWholeFile ? 0 : region.offset;
+    if (!file_.ReadAndCheck(read_start, buffer)) {
+      PLOG(ERROR) << "Reading " << byte_size << " bytes at " << read_start
+                  << " of fd " << file_.GetPlatformFile() << " failed";
+      DosFreeMem(mem);
+      return false;
+    }
+    if (access == READ_ONLY) {
+      DosSetMem(mem, byte_size, PAG_READ);
+    }
+    bytes_ = buffer;
+    os2_read_copy_ = true;
+    return true;
+  }
+#endif  // BUILDFLAG(IS_OS2)
 
   int prot = 0;
   int flags = MAP_SHARED;
@@ -133,10 +176,18 @@ void MemoryMappedFile::CloseHandles() {
   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
 
   if (!bytes_.empty()) {
+#if BUILDFLAG(IS_OS2)
+    if (os2_read_copy_) {
+      DosFreeMem(bytes_.data());
+    } else
+#endif
     munmap(bytes_.data(), bytes_.size());
   }
   file_.Close();
   bytes_ = base::span<uint8_t>();
+#if BUILDFLAG(IS_OS2)
+  os2_read_copy_ = false;
+#endif
 }
 
 }  // namespace base

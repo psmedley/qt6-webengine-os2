@@ -156,6 +156,11 @@ class BASE_EXPORT MemoryMappedFile {
 #if BUILDFLAG(IS_WIN)
   win::ScopedHandle file_mapping_;
 #endif
+#if BUILDFLAG(IS_OS2)
+  // True when `bytes_` is a DosAllocMem() copy of the file region rather than
+  // an mmap() (see MapFileRegionToMemory()).
+  bool os2_read_copy_ = false;
+#endif
 };
 
 }  // namespace base
