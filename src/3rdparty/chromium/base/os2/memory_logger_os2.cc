@@ -5,10 +5,13 @@
 #include "base/os2/memory_logger_os2.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <umalloc.h>
 
+#include <algorithm>
 #include <atomic>
+#include <vector>
 
 #include "base/logging.h"
 #include "base/memory/discardable_memory_allocator.h"
@@ -30,6 +33,15 @@ struct ArenaUsage {
   uint64_t shared_committed = 0;
 };
 
+// One private allocation object (DosAllocMem() call, DLL data object, thread
+// stack, ...), as found by WalkAddressSpace().
+struct MemObject {
+  uintptr_t base = 0;
+  uint64_t size = 0;
+  uint64_t committed = 0;
+  ULONG flags = 0;  // Attributes of the object's first region.
+};
+
 ULONG QuerySysInfo(ULONG index) {
   ULONG value = 0;
   if (DosQuerySysInfo(index, index, &value, sizeof(value)) != NO_ERROR) {
@@ -40,7 +52,8 @@ ULONG QuerySysInfo(ULONG index) {
 
 // Walks this process' address space with DosQueryMem() and adds up the
 // reserved and committed ranges, split into private and shared memory.
-ArenaUsage WalkAddressSpace() {
+// If |objects| is given, also collects the private allocation objects.
+ArenaUsage WalkAddressSpace(std::vector<MemObject>* objects = nullptr) {
   ArenaUsage usage;
   const ULONG limit_mb = QuerySysInfo(QSV_VIRTUALADDRESSLIMIT);
   // 512 MB is the limit without high memory; cap at 4 GB - 64 KB.
@@ -63,6 +76,18 @@ ArenaUsage WalkAddressSpace() {
       if (flags & PAG_COMMIT) {
         (shared ? usage.shared_committed : usage.priv_committed) += size;
       }
+      if (objects && !shared) {
+        // DosQueryMem() returns runs of pages with the same attributes;
+        // PAG_BASE marks the first run of an allocation object.
+        if ((flags & PAG_BASE) || objects->empty() ||
+            objects->back().base + objects->back().size != addr) {
+          objects->push_back({addr, 0, 0, flags});
+        }
+        objects->back().size += size;
+        if (flags & PAG_COMMIT) {
+          objects->back().committed += size;
+        }
+      }
     }
     if (size > end - addr) {
       break;
@@ -76,11 +101,60 @@ std::string MB(uint64_t bytes) {
   return NumberToString((bytes + kMB / 2) / kMB);
 }
 
+// Logs the largest private allocation objects of this process, with the
+// module (EXE/DLL) an object belongs to when OS/2 knows it.
+void DumpLargestObjects(const std::string& process_type,
+                        std::vector<MemObject>& objects) {
+  constexpr size_t kMaxListed = 20;
+  std::sort(objects.begin(), objects.end(),
+            [](const MemObject& a, const MemObject& b) {
+              return a.size > b.size;
+            });
+  uint64_t total = 0;
+  for (const MemObject& o : objects) {
+    total += o.size;
+  }
+  LOG(WARNING) << "OS2MEM-DUMP type=" << process_type << " begin: "
+               << objects.size() << " private objects, " << MB(total)
+               << "MB reserved";
+  uint64_t listed = 0;
+  for (size_t i = 0; i < objects.size() && i < kMaxListed; ++i) {
+    const MemObject& o = objects[i];
+    listed += o.size;
+    HMODULE hmod = NULLHANDLE;
+    ULONG obj = 0;
+    ULONG offset = 0;
+    char module[CCHMAXPATH] = "";
+    if (DosQueryModFromEIP(&hmod, &obj, sizeof(module), module, &offset,
+                           static_cast<ULONG>(o.base)) != NO_ERROR) {
+      module[0] = '\0';
+    }
+    char line[400];
+    snprintf(line, sizeof(line),
+             "OS2MEM-DUMP type=%s #%u base=0x%08lx size=%luKB com=%luKB "
+             "flags=0x%05lx%s%s",
+             process_type.c_str(), static_cast<unsigned>(i + 1),
+             static_cast<unsigned long>(o.base),
+             static_cast<unsigned long>(o.size / 1024),
+             static_cast<unsigned long>(o.committed / 1024),
+             static_cast<unsigned long>(o.flags), module[0] ? " module=" : "",
+             module);
+    LOG(WARNING) << line;
+  }
+  LOG(WARNING) << "OS2MEM-DUMP type=" << process_type << " end: "
+               << (objects.size() > kMaxListed ? objects.size() - kMaxListed
+                                               : 0)
+               << " smaller objects, " << MB(total - listed) << "MB";
+}
+
 class MemoryLogger : public PlatformThread::Delegate {
  public:
-  MemoryLogger(std::string process_type, int interval_seconds)
+  MemoryLogger(std::string process_type,
+               int interval_seconds,
+               uint64_t dump_threshold)
       : process_type_(process_type.empty() ? "browser" : process_type),
-        interval_(Seconds(interval_seconds)) {}
+        interval_(Seconds(interval_seconds)),
+        dump_threshold_(dump_threshold) {}
 
   void ThreadMain() override {
     PlatformThread::SetName("OS2MemoryLogger");
@@ -92,7 +166,9 @@ class MemoryLogger : public PlatformThread::Delegate {
 
  private:
   void LogOnce() {
-    const ArenaUsage usage = WalkAddressSpace();
+    std::vector<MemObject> objects;
+    const ArenaUsage usage =
+        WalkAddressSpace(dumps_left_ > 0 ? &objects : nullptr);
 
     _HEAPSTATS heap = {};
     const bool have_heap = _ustats(_um_regular_heap, &heap) == 0;
@@ -118,10 +194,22 @@ class MemoryLogger : public PlatformThread::Delegate {
                                : std::string("?"))
                  << "MB"
                  << " discardable=" << MB(discardable) << "MB";
+
+    // Once private reservations pass the threshold, list the largest
+    // objects; repeat only if they grow by another 128 MB (a few times).
+    if (dumps_left_ > 0 && usage.priv_reserved >= dump_threshold_ &&
+        usage.priv_reserved >= last_dumped_ + 128 * kMB) {
+      DumpLargestObjects(process_type_, objects);
+      last_dumped_ = usage.priv_reserved;
+      --dumps_left_;
+    }
   }
 
   const std::string process_type_;
   const TimeDelta interval_;
+  const uint64_t dump_threshold_;
+  int dumps_left_ = 3;
+  uint64_t last_dumped_ = 0;
 };
 
 std::atomic<bool> g_started{false};
@@ -140,8 +228,16 @@ void StartMemoryLoggerIfRequested(const std::string& process_type) {
   if (seconds < 5) {
     seconds = 5;
   }
+  // Private reservation (in MB) that triggers a dump of the largest
+  // objects; default 256 MB.
+  int dump_mb = 256;
+  if (const char* dump_env = getenv("QTWEBENGINE_OS2_MEMLOG_DUMPMB")) {
+    if (!StringToInt(dump_env, &dump_mb) || dump_mb <= 0) {
+      dump_mb = 256;
+    }
+  }
   // Leaked on purpose: the thread runs until the process exits.
-  auto* logger = new MemoryLogger(process_type, seconds);
+  auto* logger = new MemoryLogger(process_type, seconds, dump_mb * kMB);
   if (!PlatformThread::CreateNonJoinable(0, logger)) {
     LOG(ERROR) << "OS2MEM: could not start the memory logger thread";
   }
