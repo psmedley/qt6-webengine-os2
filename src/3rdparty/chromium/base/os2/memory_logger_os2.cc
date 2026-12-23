@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
+#include <tuple>
 #include <vector>
 
 #include "base/logging.h"
@@ -101,11 +103,80 @@ std::string MB(uint64_t bytes) {
   return NumberToString((bytes + kMB / 2) / kMB);
 }
 
+// Name of the module (EXE/DLL) OS/2 associates with |address|, or "-".
+std::string OwnerOf(uintptr_t address) {
+  HMODULE hmod = NULLHANDLE;
+  ULONG obj = 0;
+  ULONG offset = 0;
+  char module[CCHMAXPATH] = "";
+  if (DosQueryModFromEIP(&hmod, &obj, sizeof(module), module, &offset,
+                         static_cast<ULONG>(address)) != NO_ERROR ||
+      !module[0]) {
+    return "-";
+  }
+  return module;
+}
+
+// Logs the private allocation objects grouped by size, committed or not,
+// flags and owner, largest total first, so that many equal objects (e.g.
+// hundreds of 1 MB reservations) show up as one line with a count.
+void DumpObjectGroups(const std::string& process_type,
+                      const std::vector<MemObject>& objects) {
+  constexpr size_t kMaxGroups = 25;
+  struct Group {
+    size_t count = 0;
+    uint64_t total = 0;
+    uint64_t committed = 0;
+    uintptr_t lowest = UINTPTR_MAX;
+    uintptr_t highest = 0;
+  };
+  // Key: size in KB, any page committed, flags of the first region, owner.
+  std::map<std::tuple<uint64_t, bool, ULONG, std::string>, Group> groups;
+  for (const MemObject& o : objects) {
+    Group& g = groups[{o.size / 1024, o.committed != 0, o.flags,
+                       OwnerOf(o.base)}];
+    ++g.count;
+    g.total += o.size;
+    g.committed += o.committed;
+    g.lowest = std::min(g.lowest, o.base);
+    g.highest = std::max(g.highest, o.base);
+  }
+  std::vector<std::pair<const decltype(groups)::key_type*, const Group*>>
+      sorted;
+  for (const auto& [key, group] : groups) {
+    sorted.push_back({&key, &group});
+  }
+  std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+    return a.second->total > b.second->total;
+  });
+  LOG(WARNING) << "OS2MEM-GROUPS type=" << process_type << " begin: "
+               << groups.size() << " groups";
+  for (size_t i = 0; i < sorted.size() && i < kMaxGroups; ++i) {
+    const auto& [size_kb, any_committed, flags, owner] = *sorted[i].first;
+    const Group& g = *sorted[i].second;
+    char line[400];
+    snprintf(line, sizeof(line),
+             "OS2MEM-GROUPS type=%s %ux %luKB total=%luMB com=%luKB "
+             "flags=0x%05lx owner=%s range=0x%08lx-0x%08lx",
+             process_type.c_str(), static_cast<unsigned>(g.count),
+             static_cast<unsigned long>(size_kb),
+             static_cast<unsigned long>((g.total + kMB / 2) / kMB),
+             static_cast<unsigned long>(g.committed / 1024),
+             static_cast<unsigned long>(flags), owner.c_str(),
+             static_cast<unsigned long>(g.lowest),
+             static_cast<unsigned long>(g.highest));
+    LOG(WARNING) << line;
+    (void)any_committed;
+  }
+  LOG(WARNING) << "OS2MEM-GROUPS type=" << process_type << " end";
+}
+
 // Logs the largest private allocation objects of this process, with the
 // module (EXE/DLL) an object belongs to when OS/2 knows it.
 void DumpLargestObjects(const std::string& process_type,
                         std::vector<MemObject>& objects) {
-  constexpr size_t kMaxListed = 20;
+  DumpObjectGroups(process_type, objects);
+  constexpr size_t kMaxListed = 10;
   std::sort(objects.begin(), objects.end(),
             [](const MemObject& a, const MemObject& b) {
               return a.size > b.size;
@@ -121,24 +192,16 @@ void DumpLargestObjects(const std::string& process_type,
   for (size_t i = 0; i < objects.size() && i < kMaxListed; ++i) {
     const MemObject& o = objects[i];
     listed += o.size;
-    HMODULE hmod = NULLHANDLE;
-    ULONG obj = 0;
-    ULONG offset = 0;
-    char module[CCHMAXPATH] = "";
-    if (DosQueryModFromEIP(&hmod, &obj, sizeof(module), module, &offset,
-                           static_cast<ULONG>(o.base)) != NO_ERROR) {
-      module[0] = '\0';
-    }
+    const std::string owner = OwnerOf(o.base);
     char line[400];
     snprintf(line, sizeof(line),
              "OS2MEM-DUMP type=%s #%u base=0x%08lx size=%luKB com=%luKB "
-             "flags=0x%05lx%s%s",
+             "flags=0x%05lx owner=%s",
              process_type.c_str(), static_cast<unsigned>(i + 1),
              static_cast<unsigned long>(o.base),
              static_cast<unsigned long>(o.size / 1024),
              static_cast<unsigned long>(o.committed / 1024),
-             static_cast<unsigned long>(o.flags), module[0] ? " module=" : "",
-             module);
+             static_cast<unsigned long>(o.flags), owner.c_str());
     LOG(WARNING) << line;
   }
   LOG(WARNING) << "OS2MEM-DUMP type=" << process_type << " end: "
@@ -158,9 +221,11 @@ class MemoryLogger : public PlatformThread::Delegate {
 
   void ThreadMain() override {
     PlatformThread::SetName("OS2MemoryLogger");
-    for (;;) {
+    // Sample every second for the first 10 seconds to catch short-lived
+    // startup reservations, then at the requested interval.
+    for (int i = 0;; ++i) {
       LogOnce();
-      PlatformThread::Sleep(interval_);
+      PlatformThread::Sleep(i < 10 ? Seconds(1) : interval_);
     }
   }
 
