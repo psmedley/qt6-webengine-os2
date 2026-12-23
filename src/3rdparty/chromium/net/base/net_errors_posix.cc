@@ -46,6 +46,14 @@ Error MapSystemError(logging::SystemErrorCode os_error) {
     case EHOSTDOWN:
     case ENETUNREACH:
     case EAFNOSUPPORT:
+#if BUILDFLAG(IS_OS2)
+    // kLIBC returns EPFNOSUPPORT ("Protocol family not supported") where
+    // Linux returns EAFNOSUPPORT, e.g. from socket(AF_INET6, ...) without an
+    // IPv6 stack. HostResolverManager probes IPv6 reachability that way about
+    // once a second while browsing, which used to log "Unknown error" each
+    // time.
+    case EPFNOSUPPORT:
+#endif
       return ERR_ADDRESS_UNREACHABLE;
     case EADDRNOTAVAIL:
       return ERR_ADDRESS_INVALID;
