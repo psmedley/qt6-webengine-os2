@@ -63,6 +63,12 @@ bool IsInaccessible(PageAccessibilityConfiguration accessibility) {
              PageAccessibilityConfiguration::kInaccessibleWillJitLater;
 }
 
+void NotePageOp(int op, uintptr_t address, size_t length) {
+  if (auto* hook = g_os2_page_op_hook) {
+    hook(op, address, length);
+  }
+}
+
 } // namespace
 
 // |DosAllocMemEx| will fail if allocation at the hint address is blocked.
@@ -119,6 +125,7 @@ uintptr_t SystemAllocPagesInternal(
     // VirtualAlloc() does on Windows.
     return 0;
   }
+  NotePageOp(0, reinterpret_cast<uintptr_t>(base), length);
   return reinterpret_cast<uintptr_t>(base);
 }
 
@@ -144,10 +151,15 @@ bool TrySetSystemPagesAccessInternal(
     size_t length,
     PageAccessibilityConfiguration accessibility) {
   void* ptr = reinterpret_cast<void*>(address);
-  if (IsInaccessible(accessibility))
-    return MyDosSetMem(ptr, length, PAG_DECOMMIT) == NO_ERROR;
-  return MyDosSetMem(ptr, length, PAG_COMMIT |
-                     GetAccessFlags(accessibility)) == NO_ERROR;
+  const bool decommit = IsInaccessible(accessibility);
+  const bool ok =
+      (decommit ? MyDosSetMem(ptr, length, PAG_DECOMMIT)
+                : MyDosSetMem(ptr, length,
+                              PAG_COMMIT | GetAccessFlags(accessibility))) ==
+      NO_ERROR;
+  if (ok)
+    NotePageOp(decommit ? 2 : 3, address, length);
+  return ok;
 }
 
 void SetSystemPagesAccessInternal(
@@ -162,6 +174,7 @@ void SetSystemPagesAccessInternal(
       // report we get the error number.
       PA_CHECK(static_cast<ULONG>(NO_ERROR) == arc);
     }
+    NotePageOp(2, address, length);
   } else {
     APIRET arc = MyDosSetMem(ptr, length, PAG_COMMIT |
                              GetAccessFlags(accessibility));
@@ -172,10 +185,12 @@ void SetSystemPagesAccessInternal(
       // report we get the arc number.
       PA_CHECK(static_cast<ULONG>(NO_ERROR) == arc);
     }
+    NotePageOp(3, address, length);
   }
 }
 
 void FreePagesInternal(uintptr_t address, size_t length) {
+  NotePageOp(1, address, length);
   APIRET arc = DosFreeMemEx(reinterpret_cast<void*>(address));
   // As in the 6.2.6 port: freeing must succeed. ERROR_INVALID_ADDRESS used
   // to be ignored here, which hid callers freeing never-allocated hint
@@ -202,6 +217,7 @@ bool DecommitAndZeroSystemPagesInternal(uintptr_t address,
   PA_CHECK(static_cast<ULONG>(NO_ERROR) ==
            MyDosSetMem(reinterpret_cast<void*>(address), length,
                        PAG_DECOMMIT));
+  NotePageOp(2, address, length);
   return true;
 }
 

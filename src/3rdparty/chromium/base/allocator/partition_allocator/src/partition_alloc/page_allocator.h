@@ -26,6 +26,14 @@
 
 namespace partition_alloc {
 
+#if PA_BUILDFLAG(IS_OS2)
+// Optional diagnostics hook (set by Qt WebEngine's OS/2 memory logger):
+// called for OS/2 page operations with 0 = allocated, 1 = freed,
+// 2 = decommitted, 3 = recommitted. Must not call into PartitionAlloc.
+PA_COMPONENT_EXPORT(PARTITION_ALLOC)
+extern void (*g_os2_page_op_hook)(int op, uintptr_t address, size_t length);
+#endif
+
 struct PageAccessibilityConfiguration {
   enum Permissions {
     kInaccessible,

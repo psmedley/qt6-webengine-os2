@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <umalloc.h>
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include "base/synchronization/lock.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "partition_alloc/page_allocator.h"
 
 namespace base::os2 {
 
@@ -158,6 +160,38 @@ std::string OwnerOf(uintptr_t address) {
   return module;
 }
 
+// The first bytes of a memory object, as hex and text, if its first page is
+// committed and readable; the contents often tell which code owns it.
+// (Another thread could free the object between the check and the read;
+// the dump runs at most a few times, so that risk is accepted.)
+std::string SampleBytes(uintptr_t base) {
+  constexpr size_t kBytes = 48;
+  ULONG length = 4096;
+  ULONG flags = 0;
+  if (DosQueryMem(reinterpret_cast<PVOID>(base), &length, &flags) !=
+      NO_ERROR) {
+    return "(query failed)";
+  }
+  if (!(flags & PAG_COMMIT) || !(flags & PAG_READ) ||
+      (flags & (PAG_GUARD | PAG_FREE)) || length < kBytes) {
+    return "(first page not readable)";
+  }
+  const auto* bytes = reinterpret_cast<const unsigned char*>(base);
+  std::string hex;
+  std::string text;
+  for (size_t i = 0; i < kBytes; ++i) {
+    char buf[4];
+    snprintf(buf, sizeof(buf), "%02x", bytes[i]);
+    hex += buf;
+    if (i % 4 == 3) {
+      hex += ' ';
+    }
+    text += (bytes[i] >= 0x20 && bytes[i] < 0x7f) ? static_cast<char>(bytes[i])
+                                                    : '.';
+  }
+  return hex + "|" + text + "|";
+}
+
 // Logs the private allocation objects grouped by size, committed or not,
 // flags and owner, largest total first, so that many equal objects (e.g.
 // hundreds of 1 MB reservations) show up as one line with a count.
@@ -178,6 +212,7 @@ void DumpObjectGroups(const std::string& process_type,
     uint64_t committed = 0;
     uintptr_t lowest = UINTPTR_MAX;
     uintptr_t highest = 0;
+    std::vector<uintptr_t> samples;  // Committed objects of unknown source.
   };
   // Key: size in KB, any page committed, flags of the first region, owner
   // (plus where gin's allocator last left it, if it came from there).
@@ -185,10 +220,14 @@ void DumpObjectGroups(const std::string& process_type,
   for (const MemObject& o : objects) {
     std::string owner = OwnerOf(o.base);
     const auto gin = gin_regions.find(o.base);
+    const bool known = gin != gin_regions.end();
     owner += " src=";
-    owner += gin != gin_regions.end() ? GinTag(gin->second) : "-";
+    owner += known ? GinTag(gin->second) : "-";
     Group& g = groups[{o.size / 1024, o.committed != 0, o.flags,
                        std::move(owner)}];
+    if (!known && o.committed && g.samples.size() < 3) {
+      g.samples.push_back(o.base);
+    }
     ++g.count;
     g.total += o.size;
     g.committed += o.committed;
@@ -221,6 +260,11 @@ void DumpObjectGroups(const std::string& process_type,
              static_cast<unsigned long>(g.highest));
     LOG(WARNING) << line;
     (void)any_committed;
+    for (uintptr_t base : g.samples) {
+      LOG(WARNING) << "OS2MEM-GROUPS type=" << process_type << "   sample 0x"
+                   << std::hex << base << std::dec << ": "
+                   << SampleBytes(base);
+    }
   }
   std::map<std::string, std::pair<size_t, uint64_t>> live_by_source;
   for (const auto& [base, region] : gin_regions) {
@@ -442,7 +486,11 @@ void NotePageAllocatorOp(PageAllocatorOp op,
   const uintptr_t addr = reinterpret_cast<uintptr_t>(address);
   GinRegistry& registry = Registry();
   AutoLock guard(registry.lock);
-  ++registry.ops[static_cast<int>(op)];
+  // PartitionAlloc's low-level notes also cover gin's blocks (gin allocates
+  // through it), so count operations for gin and V8 only.
+  if (strcmp(source, "pa") != 0) {
+    ++registry.ops[static_cast<int>(op)];
+  }
   if (op == PageAllocatorOp::kAlloc) {
     registry.regions[addr] = GinRegion{length, source};
     return;
@@ -474,6 +522,13 @@ void StartMemoryLoggerIfRequested(const std::string& process_type) {
     return;
   }
   g_track_gin.store(true, std::memory_order_relaxed);
+  // Also tag blocks PartitionAlloc reserves for itself (gin's own note,
+  // made right after, renames gin's blocks to src=gin).
+  partition_alloc::g_os2_page_op_hook = [](int op, uintptr_t address,
+                                           size_t length) {
+    NotePageAllocatorOp(static_cast<PageAllocatorOp>(op),
+                        reinterpret_cast<const void*>(address), length, "pa");
+  };
   if (seconds < 5) {
     seconds = 5;
   }

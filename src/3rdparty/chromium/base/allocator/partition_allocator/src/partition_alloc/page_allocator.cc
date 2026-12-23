@@ -29,6 +29,10 @@
 
 #if PA_BUILDFLAG(IS_OS2)
 #include "base/os2/os2_toolkit.h"
+
+namespace partition_alloc {
+void (*g_os2_page_op_hook)(int op, uintptr_t address, size_t length) = nullptr;
+}  // namespace partition_alloc
 #endif
 
 #if PA_BUILDFLAG(IS_WIN)
