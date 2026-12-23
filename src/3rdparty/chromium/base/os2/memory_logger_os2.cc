@@ -17,8 +17,10 @@
 
 #include "base/logging.h"
 #include "base/memory/discardable_memory_allocator.h"
+#include "base/no_destructor.h"
 #include "base/os2/os2_toolkit.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/synchronization/lock.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 
@@ -43,6 +45,40 @@ struct MemObject {
   uint64_t committed = 0;
   ULONG flags = 0;  // Attributes of the object's first region.
 };
+
+// Blocks handed out by gin's page allocator, keyed by base address.
+struct GinRegion {
+  size_t size = 0;
+  PageAllocatorOp last_op = PageAllocatorOp::kAlloc;
+  bool last_op_whole = true;  // Last decommit/recommit covered all of it.
+};
+
+struct GinRegistry {
+  Lock lock;
+  std::map<uintptr_t, GinRegion> regions;
+  uint64_t ops[4] = {};
+};
+
+std::atomic<bool> g_track_gin{false};
+
+GinRegistry& Registry() {
+  static NoDestructor<GinRegistry> registry;
+  return *registry;
+}
+
+const char* GinTag(const GinRegion& r) {
+  switch (r.last_op) {
+    case PageAllocatorOp::kAlloc:
+      return "gin";
+    case PageAllocatorOp::kDecommit:
+      return r.last_op_whole ? "gin-decommit" : "gin-partdecommit";
+    case PageAllocatorOp::kRecommit:
+      return r.last_op_whole ? "gin-recommit" : "gin-partrecommit";
+    case PageAllocatorOp::kFree:
+      break;
+  }
+  return "gin-?";
+}
 
 ULONG QuerySysInfo(ULONG index) {
   ULONG value = 0;
@@ -123,6 +159,14 @@ std::string OwnerOf(uintptr_t address) {
 void DumpObjectGroups(const std::string& process_type,
                       const std::vector<MemObject>& objects) {
   constexpr size_t kMaxGroups = 25;
+  std::map<uintptr_t, GinRegion> gin_regions;
+  uint64_t gin_ops[4] = {};
+  if (g_track_gin.load(std::memory_order_relaxed)) {
+    GinRegistry& registry = Registry();
+    AutoLock guard(registry.lock);
+    gin_regions = registry.regions;
+    std::copy(std::begin(registry.ops), std::end(registry.ops), gin_ops);
+  }
   struct Group {
     size_t count = 0;
     uint64_t total = 0;
@@ -130,11 +174,16 @@ void DumpObjectGroups(const std::string& process_type,
     uintptr_t lowest = UINTPTR_MAX;
     uintptr_t highest = 0;
   };
-  // Key: size in KB, any page committed, flags of the first region, owner.
+  // Key: size in KB, any page committed, flags of the first region, owner
+  // (plus where gin's allocator last left it, if it came from there).
   std::map<std::tuple<uint64_t, bool, ULONG, std::string>, Group> groups;
   for (const MemObject& o : objects) {
+    std::string owner = OwnerOf(o.base);
+    const auto gin = gin_regions.find(o.base);
+    owner += " src=";
+    owner += gin != gin_regions.end() ? GinTag(gin->second) : "-";
     Group& g = groups[{o.size / 1024, o.committed != 0, o.flags,
-                       OwnerOf(o.base)}];
+                       std::move(owner)}];
     ++g.count;
     g.total += o.size;
     g.committed += o.committed;
@@ -168,7 +217,14 @@ void DumpObjectGroups(const std::string& process_type,
     LOG(WARNING) << line;
     (void)any_committed;
   }
-  LOG(WARNING) << "OS2MEM-GROUPS type=" << process_type << " end";
+  uint64_t gin_live = 0;
+  for (const auto& [base, region] : gin_regions) {
+    gin_live += region.size;
+  }
+  LOG(WARNING) << "OS2MEM-GROUPS type=" << process_type << " end: gin live="
+               << gin_regions.size() << " blocks/" << MB(gin_live)
+               << "MB ops alloc/free/decommit/recommit=" << gin_ops[0] << "/"
+               << gin_ops[1] << "/" << gin_ops[2] << "/" << gin_ops[3];
 }
 
 // Logs the largest private allocation objects of this process, with the
@@ -281,6 +337,37 @@ std::atomic<bool> g_started{false};
 
 }  // namespace
 
+void NotePageAllocatorOp(PageAllocatorOp op,
+                         const void* address,
+                         size_t length) {
+  if (!g_track_gin.load(std::memory_order_relaxed) || !address) {
+    return;
+  }
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(address);
+  GinRegistry& registry = Registry();
+  AutoLock guard(registry.lock);
+  ++registry.ops[static_cast<int>(op)];
+  if (op == PageAllocatorOp::kAlloc) {
+    registry.regions[addr] = GinRegion{length};
+    return;
+  }
+  // Find the block containing |addr|.
+  auto it = registry.regions.upper_bound(addr);
+  if (it == registry.regions.begin()) {
+    return;
+  }
+  --it;
+  if (addr >= it->first + it->second.size) {
+    return;  // Allocated before tracking started, or not gin's.
+  }
+  if (op == PageAllocatorOp::kFree) {
+    registry.regions.erase(it);
+    return;
+  }
+  it->second.last_op = op;
+  it->second.last_op_whole = addr == it->first && length >= it->second.size;
+}
+
 void StartMemoryLoggerIfRequested(const std::string& process_type) {
   const char* env = getenv("QTWEBENGINE_OS2_MEMLOG");
   int seconds = 0;
@@ -290,6 +377,7 @@ void StartMemoryLoggerIfRequested(const std::string& process_type) {
   if (g_started.exchange(true)) {
     return;
   }
+  g_track_gin.store(true, std::memory_order_relaxed);
   if (seconds < 5) {
     seconds = 5;
   }

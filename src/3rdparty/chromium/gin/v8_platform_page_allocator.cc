@@ -17,6 +17,17 @@
 #include "partition_alloc/page_allocator_constants.h"
 #include "partition_alloc/random.h"
 
+#if BUILDFLAG(IS_OS2)
+#include "base/os2/memory_logger_os2.h"
+#define OS2_NOTE(op, address, length)                                  \
+  base::os2::NotePageAllocatorOp(base::os2::PageAllocatorOp::op,       \
+                                 address, length)
+#else
+#define OS2_NOTE(op, address, length) \
+  do {                                \
+  } while (0)
+#endif
+
 namespace {
 
 template <typename T>
@@ -92,11 +103,14 @@ void* PageAllocator::AllocatePages(void* address,
                                    v8::PageAllocator::Permission permissions) {
   partition_alloc::PageAccessibilityConfiguration config =
       GetPageConfig(permissions);
-  return partition_alloc::AllocPages(address, length, alignment, config,
-                                     ::partition_alloc::PageTag::kV8);
+  void* result = partition_alloc::AllocPages(
+      address, length, alignment, config, ::partition_alloc::PageTag::kV8);
+  OS2_NOTE(kAlloc, result, length);
+  return result;
 }
 
 bool PageAllocator::FreePages(void* address, size_t length) {
+  OS2_NOTE(kFree, address, length);
   partition_alloc::FreePages(address, length);
   return true;
 }
@@ -114,6 +128,7 @@ bool PageAllocator::ReleasePages(void* address,
   // On Windows, we can only de-commit the trailing pages. FreePages() will
   // still free all pages in the region including the released tail, so it's
   // safe to just decommit the tail.
+  OS2_NOTE(kDecommit, release_base, release_size);
   partition_alloc::DecommitSystemPages(
       release_base, release_size,
       ::partition_alloc::PageAccessibilityDisposition::kRequireUpdate);
@@ -127,6 +142,11 @@ bool PageAllocator::SetPermissions(void* address,
                                    size_t length,
                                    Permission permissions) {
   // If V8 sets permissions to none, we can discard the memory.
+  if (permissions == v8::PageAllocator::Permission::kNoAccess) {
+    OS2_NOTE(kDecommit, address, length);
+  } else {
+    OS2_NOTE(kRecommit, address, length);
+  }
   if (permissions == v8::PageAllocator::Permission::kNoAccess) {
     // Use PageAccessibilityDisposition::kAllowKeepForPerf as an
     // optimization, to avoid perf regression (see crrev.com/c/2563038 for
@@ -145,6 +165,7 @@ bool PageAllocator::SetPermissions(void* address,
 bool PageAllocator::RecommitPages(void* address,
                                   size_t length,
                                   Permission permissions) {
+  OS2_NOTE(kRecommit, address, length);
   partition_alloc::RecommitSystemPages(
       reinterpret_cast<uintptr_t>(address), length, GetPageConfig(permissions),
       partition_alloc::PageAccessibilityDisposition::kAllowKeepForPerf);
@@ -157,6 +178,7 @@ bool PageAllocator::DiscardSystemPages(void* address, size_t size) {
 }
 
 bool PageAllocator::DecommitPages(void* address, size_t size) {
+  OS2_NOTE(kDecommit, address, size);
   // V8 expects the pages to be inaccessible and zero-initialized upon next
   // access.
   return partition_alloc::DecommitAndZeroSystemPages(
