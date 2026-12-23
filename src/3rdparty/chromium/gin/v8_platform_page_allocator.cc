@@ -78,6 +78,29 @@ GetPagePermissions(v8::PageAllocator::Permission permission) {
 
 }  // namespace
 
+#if BUILDFLAG(IS_OS2)
+// Defined in V8's platform-os2.cc: reports page operations done by V8's own
+// OS/2 layer (v8::base::OS), which bypass this allocator.
+namespace v8::base {
+extern void (*g_os2_page_op_hook)(int op, void* address, size_t length);
+}  // namespace v8::base
+
+namespace {
+
+void ReportV8OsPageOp(int op, void* address, size_t length) {
+  base::os2::NotePageAllocatorOp(static_cast<base::os2::PageAllocatorOp>(op),
+                                 address, length, "v8os");
+}
+
+// Installed at DLL load; it does nothing unless the memory logger runs.
+[[maybe_unused]] const bool g_v8_os_hook_installed = [] {
+  v8::base::g_os2_page_op_hook = &ReportV8OsPageOp;
+  return true;
+}();
+
+}  // namespace
+#endif  // BUILDFLAG(IS_OS2)
+
 namespace gin {
 PageAllocator::~PageAllocator() = default;
 

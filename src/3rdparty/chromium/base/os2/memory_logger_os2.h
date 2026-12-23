@@ -37,9 +37,11 @@ BASE_EXPORT void StartMemoryLoggerIfRequested(const std::string& process_type);
 // runs so that its dumps can tell which reserved blocks came from it and
 // whether they were last decommitted ("owner=... src=gin-decommit").
 enum class PageAllocatorOp { kAlloc, kFree, kDecommit, kRecommit };
+// |source| must be a string literal ("gin", "v8os", ...).
 BASE_EXPORT void NotePageAllocatorOp(PageAllocatorOp op,
                                      const void* address,
-                                     size_t length);
+                                     size_t length,
+                                     const char* source = "gin");
 
 }  // namespace base::os2
 

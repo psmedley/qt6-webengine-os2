@@ -49,6 +49,7 @@ struct MemObject {
 // Blocks handed out by gin's page allocator, keyed by base address.
 struct GinRegion {
   size_t size = 0;
+  const char* source = "gin";
   PageAllocatorOp last_op = PageAllocatorOp::kAlloc;
   bool last_op_whole = true;  // Last decommit/recommit covered all of it.
 };
@@ -66,18 +67,22 @@ GinRegistry& Registry() {
   return *registry;
 }
 
-const char* GinTag(const GinRegion& r) {
+std::string GinTag(const GinRegion& r) {
+  std::string tag = r.source;
   switch (r.last_op) {
     case PageAllocatorOp::kAlloc:
-      return "gin";
+      break;
     case PageAllocatorOp::kDecommit:
-      return r.last_op_whole ? "gin-decommit" : "gin-partdecommit";
+      tag += r.last_op_whole ? "-decommit" : "-partdecommit";
+      break;
     case PageAllocatorOp::kRecommit:
-      return r.last_op_whole ? "gin-recommit" : "gin-partrecommit";
+      tag += r.last_op_whole ? "-recommit" : "-partrecommit";
+      break;
     case PageAllocatorOp::kFree:
+      tag += "-?";
       break;
   }
-  return "gin-?";
+  return tag;
 }
 
 ULONG QuerySysInfo(ULONG index) {
@@ -217,13 +222,20 @@ void DumpObjectGroups(const std::string& process_type,
     LOG(WARNING) << line;
     (void)any_committed;
   }
-  uint64_t gin_live = 0;
+  std::map<std::string, std::pair<size_t, uint64_t>> live_by_source;
   for (const auto& [base, region] : gin_regions) {
-    gin_live += region.size;
+    auto& entry = live_by_source[region.source];
+    ++entry.first;
+    entry.second += region.size;
   }
-  LOG(WARNING) << "OS2MEM-GROUPS type=" << process_type << " end: gin live="
-               << gin_regions.size() << " blocks/" << MB(gin_live)
-               << "MB ops alloc/free/decommit/recommit=" << gin_ops[0] << "/"
+  std::string live;
+  for (const auto& [source, entry] : live_by_source) {
+    live += " " + source + "=" + NumberToString(entry.first) + "/" +
+            MB(entry.second) + "MB";
+  }
+  LOG(WARNING) << "OS2MEM-GROUPS type=" << process_type
+               << " end: tracked live blocks:" << (live.empty() ? " none" : live)
+               << " ops alloc/free/decommit/recommit=" << gin_ops[0] << "/"
                << gin_ops[1] << "/" << gin_ops[2] << "/" << gin_ops[3];
 }
 
@@ -339,7 +351,8 @@ std::atomic<bool> g_started{false};
 
 void NotePageAllocatorOp(PageAllocatorOp op,
                          const void* address,
-                         size_t length) {
+                         size_t length,
+                         const char* source) {
   if (!g_track_gin.load(std::memory_order_relaxed) || !address) {
     return;
   }
@@ -348,7 +361,7 @@ void NotePageAllocatorOp(PageAllocatorOp op,
   AutoLock guard(registry.lock);
   ++registry.ops[static_cast<int>(op)];
   if (op == PageAllocatorOp::kAlloc) {
-    registry.regions[addr] = GinRegion{length};
+    registry.regions[addr] = GinRegion{length, source};
     return;
   }
   // Find the block containing |addr|.

@@ -16,7 +16,19 @@
 namespace v8 {
 namespace base {
 
+// Optional diagnostics hook (set by the embedder, e.g. gin, while Qt
+// WebEngine's OS/2 memory logger runs): called with 0 = allocated,
+// 1 = freed, 2 = decommitted, 3 = recommitted.
+V8_BASE_EXPORT void (*g_os2_page_op_hook)(int op, void* address,
+                                          size_t length) = nullptr;
+
 namespace {
+
+void NotePageOp(int op, void* address, size_t length) {
+  if (auto* hook = g_os2_page_op_hook) {
+    hook(op, address, length);
+  }
+}
 
 ULONG GetOS2FlagsFromMemoryPermission(OS::MemoryPermission access) {
   switch (access) {
@@ -58,8 +70,23 @@ TimezoneCache* OS::CreateTimezoneCache() {
   return new PosixDefaultTimezoneCache();
 }
 
+namespace {
+void* AllocateImpl(void* address, size_t size, size_t alignment,
+                   OS::MemoryPermission access);
+}  // namespace
+
 // static
 void* OS::Allocate(void* address, size_t size, size_t alignment,
+                   OS::MemoryPermission access) {
+  void* result = AllocateImpl(address, size, alignment, access);
+  if (result) {
+    NotePageOp(0, result, size);
+  }
+  return result;
+}
+
+namespace {
+void* AllocateImpl(void* address, size_t size, size_t alignment,
                    OS::MemoryPermission access) {
   size_t page_size = OS::AllocatePageSize();
   DCHECK_EQ(0, size % page_size);
@@ -139,6 +166,7 @@ void* OS::Allocate(void* address, size_t size, size_t alignment,
   DCHECK_IMPLIES(base, base == aligned_base);
   return base;
 }
+}  // namespace
 
 void* OS::AllocateShared(void* hint, size_t size, MemoryPermission access,
                          PlatformSharedMemoryHandle handle, uint64_t offset) {
@@ -164,6 +192,7 @@ void OS::Free(void* address, const size_t size) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % AllocatePageSize());
   DCHECK_EQ(0, size % AllocatePageSize());
   USE(size);
+  NotePageOp(1, address, size);
   CHECK_EQ(NO_ERROR, DosFreeMemEx(address));
 }
 
@@ -171,6 +200,7 @@ void OS::Free(void* address, const size_t size) {
 void OS::Release(void* address, size_t size) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % CommitPageSize());
   DCHECK_EQ(0, size % CommitPageSize());
+  NotePageOp(2, address, size);
   CHECK_EQ(NO_ERROR, DosSetMem(address, size, PAG_DECOMMIT));
 }
 
@@ -192,6 +222,9 @@ bool OS::SetPermissions(void* address, size_t size, MemoryPermission access) {
         flags |= PAG_COMMIT;
       arc = DosSetMem(address, size, flags);
     }
+  }
+  if (arc == NO_ERROR) {
+    NotePageOp(flags == 0 ? 2 : 3, address, size);
   }
   return arc == NO_ERROR;
 }
