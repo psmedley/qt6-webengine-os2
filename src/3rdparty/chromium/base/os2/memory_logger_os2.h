@@ -33,6 +33,22 @@ namespace base::os2 {
 // Does nothing when the variable is unset. Safe to call more than once.
 BASE_EXPORT void StartMemoryLoggerIfRequested(const std::string& process_type);
 
+// Hang watchdog for the browser process. If QTWEBENGINE_OS2_HANGDUMP is set
+// to a number of seconds (minimum 10) and |process_type| is the browser,
+// starts a thread that watches the UI thread's heartbeat (see
+// NoteUiHeartbeat()). When no heartbeat arrives for that long, it logs an
+// "OS2MEM-HANG" line (LOG(ERROR)) and, once per run, asks OS/2 for a process
+// dump with DosDumpProcess(DDP_PERFORMPROCDUMP), which needs process dumps
+// enabled on the system. It logs again when the UI thread recovers.
+BASE_EXPORT void StartHangWatchdogIfRequested(const std::string& process_type);
+
+// True once StartHangWatchdogIfRequested() started the watchdog.
+BASE_EXPORT bool IsHangWatchdogRunning();
+
+// Called regularly (e.g. every second by a timer) on the UI thread. The
+// watchdog arms itself with the first call.
+BASE_EXPORT void NoteUiHeartbeat();
+
 // Operations of gin's V8/Oilpan page allocator, recorded while the logger
 // runs so that its dumps can tell which reserved blocks came from it and
 // whether they were last decommitted ("owner=... src=gin-decommit").

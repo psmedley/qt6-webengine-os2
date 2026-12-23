@@ -162,6 +162,9 @@ void ContentMainDelegateQt::PreSandboxStartup()
     // Opt-in address-space/memory logging (QTWEBENGINE_OS2_MEMLOG=<seconds>).
     base::os2::StartMemoryLoggerIfRequested(
             parsedCommandLine->GetSwitchValueASCII(switches::kProcessType));
+    // Opt-in UI hang watchdog (QTWEBENGINE_OS2_HANGDUMP=<seconds>).
+    base::os2::StartHangWatchdogIfRequested(
+            parsedCommandLine->GetSwitchValueASCII(switches::kProcessType));
 #endif
 
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)

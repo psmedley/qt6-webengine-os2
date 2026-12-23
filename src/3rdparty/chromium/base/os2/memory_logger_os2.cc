@@ -347,7 +347,90 @@ class MemoryLogger : public PlatformThread::Delegate {
 
 std::atomic<bool> g_started{false};
 
+// Hang watchdog state. 0 = no heartbeat seen yet (not armed).
+std::atomic<int64_t> g_last_ui_heartbeat_us{0};
+std::atomic<bool> g_watchdog_running{false};
+
+int64_t NowMicroseconds() {
+  return (TimeTicks::Now() - TimeTicks()).InMicroseconds();
+}
+
+class HangWatchdog : public PlatformThread::Delegate {
+ public:
+  explicit HangWatchdog(int threshold_seconds)
+      : threshold_(Seconds(threshold_seconds)) {}
+
+  void ThreadMain() override {
+    PlatformThread::SetName("OS2HangWatchdog");
+    bool hung = false;
+    bool dumped = false;
+    for (;;) {
+      PlatformThread::Sleep(Seconds(2));
+      const int64_t last = g_last_ui_heartbeat_us.load(std::memory_order_relaxed);
+      if (!last) {
+        continue;  // The UI thread has not started its heartbeat yet.
+      }
+      const TimeDelta silent = Microseconds(NowMicroseconds() - last);
+      if (!hung && silent >= threshold_) {
+        hung = true;
+        LOG(ERROR) << "OS2MEM-HANG the UI thread has not run for "
+                   << silent.InSeconds() << " s";
+        if (!dumped) {
+          dumped = true;
+          PPIB ppib = nullptr;
+          PTIB ptib = nullptr;
+          DosGetInfoBlocks(&ptib, &ppib);
+          const ULONG pid = ppib ? ppib->pib_ulpid : 0;
+          const ULONG rc = DosDumpProcess(DDP_PERFORMPROCDUMP, 0, pid);
+          LOG(ERROR) << "OS2MEM-HANG requested a process dump of pid " << pid
+                     << ": rc=" << rc
+                     << (rc ? " (are process dumps enabled?)" : "");
+        }
+      } else if (hung && silent < threshold_) {
+        hung = false;
+        LOG(ERROR) << "OS2MEM-HANG the UI thread is running again";
+      }
+    }
+  }
+
+ private:
+  const TimeDelta threshold_;
+};
+
 }  // namespace
+
+void StartHangWatchdogIfRequested(const std::string& process_type) {
+  if (!process_type.empty()) {
+    return;  // Browser process only: that is where the UI thread runs.
+  }
+  const char* env = getenv("QTWEBENGINE_OS2_HANGDUMP");
+  int seconds = 0;
+  if (!env || !StringToInt(env, &seconds) || seconds <= 0) {
+    return;
+  }
+  if (g_watchdog_running.exchange(true)) {
+    return;
+  }
+  if (seconds < 10) {
+    seconds = 10;
+  }
+  // Leaked on purpose: the thread runs until the process exits.
+  if (!PlatformThread::CreateNonJoinable(0, new HangWatchdog(seconds))) {
+    LOG(ERROR) << "OS2MEM-HANG: could not start the watchdog thread";
+    g_watchdog_running.store(false);
+    return;
+  }
+  LOG(WARNING) << "OS2MEM-HANG watchdog running, threshold " << seconds
+               << " s";
+}
+
+bool IsHangWatchdogRunning() {
+  return g_watchdog_running.load(std::memory_order_relaxed);
+}
+
+void NoteUiHeartbeat() {
+  g_last_ui_heartbeat_us.store(NowMicroseconds(), std::memory_order_relaxed);
+}
 
 void NotePageAllocatorOp(PageAllocatorOp op,
                          const void* address,

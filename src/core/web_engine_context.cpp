@@ -104,6 +104,10 @@
 #include "web_engine_library_info.h"
 
 #include <QFileInfo>
+#if defined(Q_OS_OS2)
+#include <QTimer>
+#include "base/os2/memory_logger_os2.h"
+#endif
 #include <QGuiApplication>
 #include <QMutex>
 #include <QQuickWindow>
@@ -678,6 +682,17 @@ WebEngineContext::WebEngineContext()
     // The bundled handling is currently both completely broken in Chromium,
     // and unnecessary for us.
     base::apple::SetOverrideAmIBundled(false);
+#endif
+
+#if defined(Q_OS_OS2)
+    // Heartbeat for the opt-in hang watchdog (QTWEBENGINE_OS2_HANGDUMP), which
+    // is started later from ContentMainDelegateQt::PreSandboxStartup(). Qt's
+    // GUI thread is also Chromium's UI thread, so this stops when it hangs.
+    if (qEnvironmentVariableIsSet("QTWEBENGINE_OS2_HANGDUMP")) {
+        auto *heartbeat = new QTimer(m_globalQObject);
+        QObject::connect(heartbeat, &QTimer::timeout, [] { base::os2::NoteUiHeartbeat(); });
+        heartbeat->start(1000);
+    }
 #endif
 
 #ifdef Q_OS_LINUX
