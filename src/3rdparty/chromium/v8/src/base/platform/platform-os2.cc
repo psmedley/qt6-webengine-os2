@@ -72,13 +72,15 @@ TimezoneCache* OS::CreateTimezoneCache() {
 
 namespace {
 void* AllocateImpl(void* address, size_t size, size_t alignment,
-                   OS::MemoryPermission access);
+                   OS::MemoryPermission access, size_t page_size);
 }  // namespace
 
 // static
 void* OS::Allocate(void* address, size_t size, size_t alignment,
                    OS::MemoryPermission access) {
-  void* result = AllocateImpl(address, size, alignment, access);
+  // OS::AllocatePageSize() is private, so pass it to the helper.
+  void* result =
+      AllocateImpl(address, size, alignment, access, OS::AllocatePageSize());
   if (result) {
     NotePageOp(0, result, size);
   }
@@ -87,8 +89,7 @@ void* OS::Allocate(void* address, size_t size, size_t alignment,
 
 namespace {
 void* AllocateImpl(void* address, size_t size, size_t alignment,
-                   OS::MemoryPermission access) {
-  size_t page_size = OS::AllocatePageSize();
+                   OS::MemoryPermission access, size_t page_size) {
   DCHECK_EQ(0, size % page_size);
   DCHECK_EQ(0, alignment % page_size);
   address = AlignedAddress(address, alignment);
