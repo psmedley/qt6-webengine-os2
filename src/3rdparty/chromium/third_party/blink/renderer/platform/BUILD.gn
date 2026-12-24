@@ -1616,9 +1616,10 @@ jumbo_component("platform") {
   ]
 
   if (is_os2) {
-    # Compiled with '#pragma GCC target("no-sse")' on OS/2 (GCC >= 10 stack
-    # alignment problems). The pragma must precede every include, which it
-    # can't in a jumbo unit (always_inline target mismatch with base/check.h).
+    # Built on its own on OS/2. It used to start with '#pragma GCC
+    # target("no-sse")', which can't be used in a jumbo unit; that pragma is
+    # gone (it made absl hash tables differ from every other file's), but the
+    # file stays out of jumbo units so their contents don't change.
     jumbo_excluded_sources += [ "graphics/parkable_image_manager.cc" ]
   }
 
