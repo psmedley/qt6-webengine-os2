@@ -24,11 +24,61 @@
 #include "third_party/blink/renderer/core/svg/svg_path_parser.h"
 
 #include "base/notreached.h"
+#include "build/build_config.h"
 #include "third_party/blink/renderer/core/svg/svg_path_consumer.h"
 #include "third_party/blink/renderer/platform/transforms/affine_transform.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 
+#if BUILDFLAG(IS_OS2)
+#include <math.h>
+
+#include <atomic>
+
+#include "base/logging.h"
+#endif
+
 namespace blink {
+
+#if BUILDFLAG(IS_OS2)
+namespace {
+
+// Diagnostics for SVG arcs vanishing on OS/2 (e.g. the Guardian logo):
+// arcs are the only path segments that need sinf/cosf/tanf/atan2f, which
+// kLIBC computes on the x87 FPU. If the x87 register stack is not empty
+// when it should be (MMX code without EMMS, or a floating point return
+// value never popped), every x87 result is NaN and Skia drops the path.
+// Logs the x87 state once if it looks wrong.
+void CheckX87StateOnce() {
+  static std::atomic<bool> reported{false};
+  if (reported.load(std::memory_order_relaxed)) {
+    return;
+  }
+  unsigned short env[14];
+  // fnstenv masks all x87 exceptions; fldenv puts the old state back.
+  asm volatile("fnstenv %0\n\tfldenv %0" : "=m"(env));
+  const unsigned cw = env[0];
+  const unsigned sw = env[2];
+  const unsigned tw = env[4];
+  volatile float one = 1.0f;
+  const float s = sinf(one);
+  const bool stack_not_empty = tw != 0xFFFF;
+  if (!stack_not_empty && isfinite(s)) {
+    return;
+  }
+  if (reported.exchange(true)) {
+    return;
+  }
+  char line[200];
+  snprintf(line, sizeof(line),
+           "OS2-X87 in SVG arc code: control=0x%04x status=0x%04x "
+           "(top=%u, stack fault=%u) tag=0x%04x (0xffff = empty); "
+           "sinf(1)=%f",
+           cw, sw, (sw >> 11) & 7, (sw >> 6) & 1, tw, s);
+  LOG(ERROR) << line;
+}
+
+}  // namespace
+#endif  // BUILDFLAG(IS_OS2)
 
 static gfx::PointF ReflectedPoint(const gfx::PointF& reflect_in,
                                   const gfx::PointF& point_to_reflect) {
@@ -174,6 +224,9 @@ void SVGPathNormalizer::EmitSegment(const PathSegmentData& segment) {
 bool SVGPathNormalizer::DecomposeArcToCubic(
     const gfx::PointF& current_point,
     const PathSegmentData& arc_segment) {
+#if BUILDFLAG(IS_OS2)
+  CheckX87StateOnce();
+#endif
   // If rx = 0 or ry = 0 then this arc is treated as a straight line segment (a
   // "lineto") joining the endpoints.
   // http://www.w3.org/TR/SVG/implnote.html#ArcOutOfRangeParameters
