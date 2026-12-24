@@ -30,6 +30,11 @@ namespace base::os2 {
 // - heap: kLIBC regular heap (_ustats) provided / used / largest free block.
 // - discardable: bytes held by the process' DiscardableMemoryAllocator.
 //
+// When the largest free low-arena block (free prv lo) falls below
+// QTWEBENGINE_OS2_MEMLOG_LOWMB (default 64) or shrinks by 48 MB or more
+// between two samples, it also logs the low arena's layout as OS2MEM-LOW
+// lines (at most twice per process).
+//
 // Does nothing when the variable is unset. Safe to call more than once.
 BASE_EXPORT void StartMemoryLoggerIfRequested(const std::string& process_type);
 

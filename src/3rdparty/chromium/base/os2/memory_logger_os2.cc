@@ -323,14 +323,152 @@ void DumpLargestObjects(const std::string& process_type,
                << " smaller objects, " << MB(total - listed) << "MB";
 }
 
+// Logs the layout of the low arena (the first 512 MB, where thread stacks,
+// 16-bit code and data and everything allocated without OBJ_ANY live):
+// totals for private, shared, free and inaccessible ranges (the latter
+// are usually shared memory of other processes), the largest free gaps,
+// and the objects grouped by size, kind, flags and owner.
+void DumpLowArena(const std::string& process_type, const char* reason) {
+  constexpr uintptr_t kLowEnd = 0x20000000;
+  struct Range {
+    uintptr_t base;
+    uintptr_t size;
+  };
+  struct Obj {
+    uintptr_t base = 0;
+    uint64_t size = 0;
+    uint64_t committed = 0;
+    ULONG flags = 0;
+    bool shared = false;
+  };
+  std::vector<Range> free_ranges;
+  std::vector<Range> blocked_ranges;
+  std::vector<Obj> objs;
+  uint64_t priv = 0, shared = 0, free_total = 0, blocked = 0;
+  uintptr_t addr = 0x10000;
+  while (addr < kLowEnd) {
+    ULONG size = kLowEnd - addr;
+    ULONG flags = 0;
+    if (DosQueryMem(reinterpret_cast<PVOID>(addr), &size, &flags) !=
+            NO_ERROR ||
+        size == 0) {
+      const uintptr_t next = (addr + 0x10000) & ~uintptr_t{0xFFFF};
+      if (!blocked_ranges.empty() &&
+          blocked_ranges.back().base + blocked_ranges.back().size == addr) {
+        blocked_ranges.back().size += next - addr;
+      } else {
+        blocked_ranges.push_back({addr, next - addr});
+      }
+      blocked += next - addr;
+      addr = next;
+      continue;
+    }
+    if (size > kLowEnd - addr) {
+      size = kLowEnd - addr;
+    }
+    if (flags & PAG_FREE) {
+      free_ranges.push_back({addr, size});
+      free_total += size;
+    } else {
+      const bool is_shared = flags & PAG_SHARED;
+      (is_shared ? shared : priv) += size;
+      if ((flags & PAG_BASE) || objs.empty() ||
+          objs.back().base + objs.back().size != addr ||
+          objs.back().shared != is_shared) {
+        objs.push_back({addr, 0, 0, flags, is_shared});
+      }
+      objs.back().size += size;
+      if (flags & PAG_COMMIT) {
+        objs.back().committed += size;
+      }
+    }
+    addr += size;
+  }
+  LOG(WARNING) << "OS2MEM-LOW type=" << process_type << " begin (" << reason
+               << "): private=" << MB(priv) << "MB shared=" << MB(shared)
+               << "MB free=" << MB(free_total)
+               << "MB inaccessible=" << MB(blocked) << "MB, " << objs.size()
+               << " objects";
+  std::sort(free_ranges.begin(), free_ranges.end(),
+            [](const Range& a, const Range& b) { return a.size > b.size; });
+  for (size_t i = 0; i < free_ranges.size() && i < 8; ++i) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "OS2MEM-LOW type=%s free gap 0x%08lx-0x%08lx %luKB",
+             process_type.c_str(),
+             static_cast<unsigned long>(free_ranges[i].base),
+             static_cast<unsigned long>(free_ranges[i].base +
+                                        free_ranges[i].size),
+             static_cast<unsigned long>(free_ranges[i].size / 1024));
+    LOG(WARNING) << line;
+  }
+  std::sort(blocked_ranges.begin(), blocked_ranges.end(),
+            [](const Range& a, const Range& b) { return a.size > b.size; });
+  for (size_t i = 0; i < blocked_ranges.size() && i < 8; ++i) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "OS2MEM-LOW type=%s inaccessible 0x%08lx-0x%08lx %luKB",
+             process_type.c_str(),
+             static_cast<unsigned long>(blocked_ranges[i].base),
+             static_cast<unsigned long>(blocked_ranges[i].base +
+                                        blocked_ranges[i].size),
+             static_cast<unsigned long>(blocked_ranges[i].size / 1024));
+    LOG(WARNING) << line;
+  }
+  struct Group {
+    size_t count = 0;
+    uint64_t total = 0;
+    uint64_t committed = 0;
+    uintptr_t lowest = UINTPTR_MAX;
+    uintptr_t highest = 0;
+  };
+  std::map<std::tuple<uint64_t, bool, ULONG, std::string>, Group> groups;
+  for (const Obj& o : objs) {
+    Group& g = groups[{o.size / 1024, o.shared, o.flags, OwnerOf(o.base)}];
+    ++g.count;
+    g.total += o.size;
+    g.committed += o.committed;
+    g.lowest = std::min(g.lowest, o.base);
+    g.highest = std::max(g.highest, o.base);
+  }
+  std::vector<std::pair<const decltype(groups)::key_type*, const Group*>>
+      sorted;
+  for (const auto& [key, group] : groups) {
+    sorted.push_back({&key, &group});
+  }
+  std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+    return a.second->total > b.second->total;
+  });
+  for (size_t i = 0; i < sorted.size() && i < 30; ++i) {
+    const auto& [size_kb, is_shared, flags, owner] = *sorted[i].first;
+    const Group& g = *sorted[i].second;
+    char line[400];
+    snprintf(line, sizeof(line),
+             "OS2MEM-LOW type=%s %ux %luKB %s total=%luMB com=%luKB "
+             "flags=0x%05lx owner=%s range=0x%08lx-0x%08lx",
+             process_type.c_str(), static_cast<unsigned>(g.count),
+             static_cast<unsigned long>(size_kb),
+             is_shared ? "shared" : "private",
+             static_cast<unsigned long>((g.total + kMB / 2) / kMB),
+             static_cast<unsigned long>(g.committed / 1024),
+             static_cast<unsigned long>(flags), owner.c_str(),
+             static_cast<unsigned long>(g.lowest),
+             static_cast<unsigned long>(g.highest));
+    LOG(WARNING) << line;
+  }
+  LOG(WARNING) << "OS2MEM-LOW type=" << process_type << " end";
+}
+
 class MemoryLogger : public PlatformThread::Delegate {
  public:
   MemoryLogger(std::string process_type,
                int interval_seconds,
-               uint64_t dump_threshold)
+               uint64_t dump_threshold,
+               uint64_t low_threshold)
       : process_type_(process_type.empty() ? "browser" : process_type),
         interval_(Seconds(interval_seconds)),
-        dump_threshold_(dump_threshold) {}
+        dump_threshold_(dump_threshold),
+        low_threshold_(low_threshold) {}
 
   void ThreadMain() override {
     PlatformThread::SetName("OS2MemoryLogger");
@@ -348,6 +486,8 @@ class MemoryLogger : public PlatformThread::Delegate {
     const ArenaUsage usage =
         WalkAddressSpace(dumps_left_ > 0 ? &objects : nullptr);
 
+    const uint64_t free_low = QuerySysInfo(QSV_MAXPRMEM);
+
     _HEAPSTATS heap = {};
     const bool have_heap = _ustats(_um_regular_heap, &heap) == 0;
 
@@ -362,7 +502,7 @@ class MemoryLogger : public PlatformThread::Delegate {
                  << MB(usage.priv_committed) << "MB"                      //
                  << " shared res/com=" << MB(usage.shared_reserved) << "/"
                  << MB(usage.shared_committed) << "MB"                    //
-                 << " free prv lo/hi=" << MB(QuerySysInfo(QSV_MAXPRMEM))
+                 << " free prv lo/hi=" << MB(free_low)
                  << "/" << MB(QuerySysInfo(QSV_MAXHPRMEM)) << "MB"
                  << " shr lo/hi=" << MB(QuerySysInfo(QSV_MAXSHMEM)) << "/"
                  << MB(QuerySysInfo(QSV_MAXHSHMEM)) << "MB"               //
@@ -381,13 +521,34 @@ class MemoryLogger : public PlatformThread::Delegate {
       last_dumped_ = usage.priv_reserved;
       --dumps_left_;
     }
+
+    // Lay out the low arena when its largest free block gets small or
+    // shrinks suddenly (twice at most; the second time only after it
+    // shrank by another 16 MB).
+    const bool sudden_drop =
+        last_free_low_ && last_free_low_ >= free_low + 48 * kMB;
+    const bool below = free_low < low_threshold_;
+    if (low_dumps_left_ > 0 && (sudden_drop || below) &&
+        (!last_low_dumped_ || last_low_dumped_ >= free_low + 16 * kMB)) {
+      DumpLowArena(process_type_, sudden_drop
+                                      ? "largest free low block shrank by "
+                                        ">= 48 MB"
+                                      : "largest free low block is small");
+      last_low_dumped_ = free_low;
+      --low_dumps_left_;
+    }
+    last_free_low_ = free_low;
   }
 
   const std::string process_type_;
   const TimeDelta interval_;
   const uint64_t dump_threshold_;
+  const uint64_t low_threshold_;
   int dumps_left_ = 3;
   uint64_t last_dumped_ = 0;
+  int low_dumps_left_ = 2;
+  uint64_t last_free_low_ = 0;
+  uint64_t last_low_dumped_ = 0;
 };
 
 std::atomic<bool> g_started{false};
@@ -563,8 +724,15 @@ void StartMemoryLoggerIfRequested(const std::string& process_type) {
       dump_mb = 256;
     }
   }
+  int low_mb = 64;
+  if (const char* low_env = getenv("QTWEBENGINE_OS2_MEMLOG_LOWMB")) {
+    if (!StringToInt(low_env, &low_mb) || low_mb <= 0) {
+      low_mb = 64;
+    }
+  }
   // Leaked on purpose: the thread runs until the process exits.
-  auto* logger = new MemoryLogger(process_type, seconds, dump_mb * kMB);
+  auto* logger = new MemoryLogger(process_type, seconds, dump_mb * kMB,
+                                  low_mb * kMB);
   if (!PlatformThread::CreateNonJoinable(0, logger)) {
     LOG(ERROR) << "OS2MEM: could not start the memory logger thread";
   }
