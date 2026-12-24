@@ -2,12 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#if defined( __OS2__) && (__GNUC__ >= 10) 
-// GCC newer than 9 has stack alignment issues with this source file
-#pragma GCC push_options
-#pragma GCC target("no-sse")
-#endif
-
 #include "third_party/blink/renderer/platform/graphics/parkable_image_manager.h"
 
 #include "base/metrics/histogram_functions.h"
@@ -268,7 +262,3 @@ void ParkableImageManager::MaybeParkImages() {
 }
 
 }  // namespace blink
-#if defined( __OS2__) && (__GNUC__ >= 10) 
-// GCC newer than 9 has stack alignment issues with this source file
-#pragma GCC pop_options
-#endif
