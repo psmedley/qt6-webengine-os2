@@ -689,7 +689,7 @@ WebEngineContext::WebEngineContext()
     // is started later from ContentMainDelegateQt::PreSandboxStartup(). Qt's
     // GUI thread is also Chromium's UI thread, so this stops when it hangs.
     if (qEnvironmentVariableIsSet("QTWEBENGINE_OS2_HANGDUMP")) {
-        auto *heartbeat = new QTimer(m_globalQObject);
+        auto *heartbeat = new QTimer(m_globalQObject.get());
         QObject::connect(heartbeat, &QTimer::timeout, [] { base::os2::NoteUiHeartbeat(); });
         heartbeat->start(1000);
     }
