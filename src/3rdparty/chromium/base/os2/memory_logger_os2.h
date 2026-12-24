@@ -37,9 +37,10 @@ BASE_EXPORT void StartMemoryLoggerIfRequested(const std::string& process_type);
 // to a number of seconds (minimum 10) and |process_type| is the browser,
 // starts a thread that watches the UI thread's heartbeat (see
 // NoteUiHeartbeat()). When no heartbeat arrives for that long, it logs an
-// "OS2MEM-HANG" line (LOG(ERROR)) and, once per run, asks OS/2 for a process
-// dump with DosDumpProcess(DDP_PERFORMPROCDUMP), which needs process dumps
-// enabled on the system. It logs again when the UI thread recovers.
+// "OS2MEM-HANG" line (LOG(ERROR)) and, once per run, dumps the process: by
+// running QTWEBENGINE_OS2_HANGDUMP_CMD with cmd.exe if set ("%p" becomes the
+// process id; e.g. "pdumpctl f d dooble c:\Dumps"), otherwise with
+// DosDumpProcess(DDP_PERFORMPROCDUMP). It logs again when the UI thread recovers.
 BASE_EXPORT void StartHangWatchdogIfRequested(const std::string& process_type);
 
 // True once StartHangWatchdogIfRequested() started the watchdog.

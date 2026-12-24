@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <process.h>
 #include <string.h>
 #include <umalloc.h>
 
@@ -399,6 +400,31 @@ int64_t NowMicroseconds() {
   return (TimeTicks::Now() - TimeTicks()).InMicroseconds();
 }
 
+// Dumps this process: with the command in QTWEBENGINE_OS2_HANGDUMP_CMD
+// (run by cmd.exe; "%p" becomes the process id), e.g.
+// "pdumpctl f d dooble c:\Dumps", otherwise with DosDumpProcess().
+void RequestDump(ULONG pid) {
+  const char* cmd_env = getenv("QTWEBENGINE_OS2_HANGDUMP_CMD");
+  if (cmd_env && *cmd_env) {
+    std::string cmd = cmd_env;
+    const std::string pid_str = NumberToString(pid);
+    for (size_t pos; (pos = cmd.find("%p")) != std::string::npos;) {
+      cmd.replace(pos, 2, pid_str);
+    }
+    LOG(ERROR) << "OS2MEM-HANG running: " << cmd;
+    const int rc = spawnlp(P_WAIT, "cmd.exe", "cmd.exe", "/c", cmd.c_str(),
+                           nullptr);
+    LOG(ERROR) << "OS2MEM-HANG dump command returned " << rc;
+    return;
+  }
+  const ULONG rc = DosDumpProcess(DDP_PERFORMPROCDUMP, 0, pid);
+  LOG(ERROR) << "OS2MEM-HANG requested a process dump of pid " << pid
+             << ": rc=" << rc
+             << (rc ? " (set QTWEBENGINE_OS2_HANGDUMP_CMD to a dump command, "
+                      "e.g. pdumpctl)"
+                    : "");
+}
+
 class HangWatchdog : public PlatformThread::Delegate {
  public:
   explicit HangWatchdog(int threshold_seconds)
@@ -425,10 +451,7 @@ class HangWatchdog : public PlatformThread::Delegate {
           PTIB ptib = nullptr;
           DosGetInfoBlocks(&ptib, &ppib);
           const ULONG pid = ppib ? ppib->pib_ulpid : 0;
-          const ULONG rc = DosDumpProcess(DDP_PERFORMPROCDUMP, 0, pid);
-          LOG(ERROR) << "OS2MEM-HANG requested a process dump of pid " << pid
-                     << ": rc=" << rc
-                     << (rc ? " (are process dumps enabled?)" : "");
+          RequestDump(pid);
         }
       } else if (hung && silent < threshold_) {
         hung = false;
