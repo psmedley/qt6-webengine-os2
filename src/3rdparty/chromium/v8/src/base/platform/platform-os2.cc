@@ -88,84 +88,84 @@ void* OS::Allocate(void* address, size_t size, size_t alignment,
 }
 
 namespace {
+// Header stored in the page just below an aligned block that does not start
+// at its reservation's base (see AllocateImpl()), so OS::Free() can free the
+// whole reservation.
+struct AlignedBlockHeader {
+  uint32_t magic;
+  void* base;
+};
+constexpr uint32_t kAlignedBlockMagic = 0x38563241;  // "A2V8"
+constexpr size_t kHeaderPageSize = 4096;
+
 void* AllocateImpl(void* address, size_t size, size_t alignment,
                    OS::MemoryPermission access, size_t page_size) {
   DCHECK_EQ(0, size % page_size);
   DCHECK_EQ(0, alignment % page_size);
-  address = AlignedAddress(address, alignment);
+  // |address| is only a hint and is ignored: OS/2 cannot allocate at a given
+  // address, and kLIBC's DosAllocMemEx(OBJ_LOCATION) emulates it by
+  // reserving 1 MB blocks one after another until it reaches the address
+  // (up to 3000 DosAllocMem calls, each slower the more fragmented the
+  // arena is).
+  USE(address);
 
-  ULONG flags = GetOS2FlagsFromMemoryPermission(access);
-  if (flags == 0) // kNoAccess
-    flags = PAG_READ; // OS/2 requires at least one permission bit.
-  else
-    flags |= PAG_COMMIT;
-  if (address)
-    flags |= OBJ_LOCATION;
-  else
-    flags |= OBJ_ANY;
+  const ULONG perm = GetOS2FlagsFromMemoryPermission(access);
+  // OS/2 requires at least one permission bit.
+  const ULONG reserve_flags = perm ? perm : PAG_READ;
 
-  // Since this method is relaxed and must return at least something, we try
-  // things in the following order:
-  // 1. Allocate with OBJ_LOCATION if address is not nullptr.
-  // 2. Fall back to any address with OBJ_ANY if OBJ_LOCATION fails.
-  // 3. Fall back to low mem if OBJ_ANY (high mem) fails.
-
-  void* base = address;
-  APIRET arc = DosAllocMemEx(&base, size, flags);
-  if (arc != NO_ERROR && (flags & (OBJ_LOCATION | OBJ_ANY))) {
-    if (flags & OBJ_LOCATION) {
-      flags &= ~OBJ_LOCATION;
-      flags |= OBJ_ANY;
-      arc = DosAllocMemEx(&base, size, flags);
-    }
-    if (arc != NO_ERROR) {
-      flags &= ~OBJ_ANY;
-      arc = DosAllocMemEx(&base, size, flags);
-    }
-  }
+  // Try a plain allocation first; it is often suitably aligned.
+  void* base = nullptr;
+  ULONG flags = reserve_flags | (perm ? PAG_COMMIT : 0);
+  APIRET arc = DosAllocMemEx(&base, size, flags | OBJ_ANY);
+  if (arc != NO_ERROR) arc = DosAllocMemEx(&base, size, flags);  // Low mem.
   if (arc != NO_ERROR) return nullptr;  // Can't allocate, we're OOM.
+  if (reinterpret_cast<uintptr_t>(base) % alignment == 0) return base;
+  CHECK_EQ(NO_ERROR, DosFreeMemEx(base));
 
-  // If address is suitably aligned, we're done.
-  void* aligned_base = reinterpret_cast<void*>(
-      RoundUp(reinterpret_cast<uintptr_t>(base), alignment));
-  if (base == aligned_base) return base;
-
-  // Otherwise, free it and try a larger allocation.
-  CHECK_EQ(NO_ERROR, DosFreeMem(base));
-
-  // Clear the hint. It's unlikely we can allocate at this address.
-  address = nullptr;
-  flags &= ~OBJ_ANY;
-
-  // Add the maximum misalignment so we are guaranteed an aligned base address
-  // in the allocated region.
-  size_t padded_size = size + (alignment - page_size);
-  const int kMaxAttempts = 3;
-  aligned_base = nullptr;
-  for (int i = 0; i < kMaxAttempts; ++i) {
-    arc = DosAllocMemEx(&base, padded_size, flags | OBJ_ANY);
-    if (arc != NO_ERROR)
-      arc = DosAllocMemEx(&base, padded_size, flags);
-    if (arc != NO_ERROR) return nullptr;  // Can't allocate, we're OOM.
-
-    // Try to trim the allocation by freeing the padded allocation and then
-    // calling VirtualAlloc at the aligned base.
-    CHECK_EQ(NO_ERROR, DosFreeMem(base));
-    aligned_base = reinterpret_cast<void*>(
-        RoundUp(reinterpret_cast<uintptr_t>(base), alignment));
-    base = aligned_base;
-    arc = DosAllocMemEx(&base, size, flags | OBJ_LOCATION | OBJ_ANY);
-    if (arc != NO_ERROR)
-      arc = DosAllocMemEx(&base, padded_size, flags | OBJ_LOCATION);
-    // We might not get the reduced allocation due to a race. In that case,
-    // arc will be set to some error.
-    if (arc == NO_ERROR) break;
-  }
-  // If every attempt failed, |base| still holds the unallocated aligned
-  // address; don't hand that out as a successful allocation.
+  // Reserve enough for an aligned block, uncommitted, and use its aligned
+  // part. The slack stays reserved until the block is freed.
+  const size_t padded_size = size + alignment - kHeaderPageSize;
+  arc = DosAllocMemEx(&base, padded_size, reserve_flags | OBJ_ANY);
+  if (arc != NO_ERROR) arc = DosAllocMemEx(&base, padded_size, reserve_flags);
   if (arc != NO_ERROR) return nullptr;
-  DCHECK_IMPLIES(base, base == aligned_base);
-  return base;
+  const uintptr_t base_address = reinterpret_cast<uintptr_t>(base);
+  const uintptr_t user = RoundUp(base_address, alignment);
+  if (user != base_address) {
+    // DosAllocMem() returns 64 KB aligned addresses, so there is at least
+    // one page of slack below |user|.
+    CHECK_GE(user - base_address, kHeaderPageSize);
+    void* header_page = reinterpret_cast<void*>(user - kHeaderPageSize);
+    CHECK_EQ(NO_ERROR, DosSetMem(header_page, kHeaderPageSize,
+                                 PAG_COMMIT | PAG_READ | PAG_WRITE));
+    auto* header = static_cast<AlignedBlockHeader*>(header_page);
+    header->magic = kAlignedBlockMagic;
+    header->base = base;
+    DosSetMem(header_page, kHeaderPageSize, PAG_READ);
+  }
+  if (perm) {
+    arc = DosSetMem(reinterpret_cast<void*>(user), size, PAG_COMMIT | perm);
+    if (arc != NO_ERROR) {
+      DosFreeMemEx(base);
+      return nullptr;
+    }
+  }
+  return reinterpret_cast<void*>(user);
+}
+
+// The reservation that |address| (returned by AllocateImpl()) belongs to.
+void* ReservationBase(void* address) {
+  ULONG size = kHeaderPageSize;
+  ULONG flags = 0;
+  if (DosQueryMem(address, &size, &flags) != NO_ERROR || (flags & PAG_BASE)) {
+    return address;
+  }
+  void* header_page = static_cast<char*>(address) - kHeaderPageSize;
+  size = kHeaderPageSize;
+  CHECK(DosQueryMem(header_page, &size, &flags) == NO_ERROR &&
+        (flags & PAG_COMMIT));
+  const auto* header = static_cast<const AlignedBlockHeader*>(header_page);
+  CHECK(header->magic == kAlignedBlockMagic && header->base < address);
+  return header->base;
 }
 }  // namespace
 
@@ -194,7 +194,7 @@ void OS::Free(void* address, const size_t size) {
   DCHECK_EQ(0, size % AllocatePageSize());
   USE(size);
   NotePageOp(1, address, size);
-  CHECK_EQ(NO_ERROR, DosFreeMemEx(address));
+  CHECK_EQ(NO_ERROR, DosFreeMemEx(ReservationBase(address)));
 }
 
 // static
