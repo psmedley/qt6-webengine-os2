@@ -59,6 +59,14 @@ BASE_EXPORT void NoteUiHeartbeat();
 // the watchdog tell a stuck UI thread from Qt timers that stopped firing.
 BASE_EXPORT void NoteUiWork();
 
+// The embedder's way to ask the UI thread for a sign of life: the function,
+// called on the watchdog thread, must post a call of NoteUiPing() to the UI
+// thread's event queue. With it set, the watchdog treats the UI thread as hung
+// only when pings go unanswered, not when Qt timers stop or it is just idle.
+using UiPingFunction = void (*)();
+BASE_EXPORT void SetUiPingFunction(UiPingFunction function);
+BASE_EXPORT void NoteUiPing();
+
 // One line with the clocks (TimeTicks, CLOCK_MONOTONIC, QSV_MS_COUNT, time())
 // and the calling thread's PM queue status, for timer diagnostics.
 BASE_EXPORT std::string DescribeClocksAndQueue();

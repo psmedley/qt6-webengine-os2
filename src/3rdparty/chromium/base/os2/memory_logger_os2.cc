@@ -560,6 +560,11 @@ std::atomic<int64_t> g_last_ui_heartbeat_us{0};
 // Last time the UI thread ran Chromium work from Qt's event loop (posted
 // events as well as timers), see NoteUiWork().
 std::atomic<int64_t> g_last_ui_work_us{0};
+// Set by the embedder: posts a call of NoteUiPing() to the UI thread's event
+// queue. The watchdog calls it every 2 s; a UI thread that runs its event loop
+// answers within moments, whether it has other work or not.
+std::atomic<UiPingFunction> g_ui_ping_function{nullptr};
+std::atomic<int64_t> g_last_ui_ping_us{0};
 std::atomic<bool> g_watchdog_running{false};
 
 int64_t NowMicroseconds() {
@@ -609,22 +614,29 @@ class HangWatchdog : public PlatformThread::Delegate {
       }
       const int64_t now = NowMicroseconds();
       const TimeDelta silent = Microseconds(now - last);
-      const int64_t last_work = g_last_ui_work_us.load(std::memory_order_relaxed);
-      // The heartbeat comes from a Qt timer. If Chromium work still runs on
-      // the UI thread, only Qt's timers have stopped, not the thread.
-      const bool working =
-          last_work && Microseconds(now - last_work) < Seconds(5);
-      if (!hung && !timers_stalled && silent >= threshold_ && working) {
-        timers_stalled = true;
-        LOG(ERROR) << "OS2MEM-HANG Qt timers on the UI thread have not fired "
-                      "for "
-                   << silent.InSeconds()
-                   << " s, but the thread is still running posted events "
-                      "(no dump)";
-      } else if (!hung && silent >= threshold_ && !working) {
+      const UiPingFunction ping =
+          g_ui_ping_function.load(std::memory_order_relaxed);
+      // How long the UI thread has not run its event loop.
+      TimeDelta ui_silent;
+      if (ping) {
+        // Measured by unanswered pings (posted events).
+        const int64_t last_ping =
+            g_last_ui_ping_us.load(std::memory_order_relaxed);
+        ui_silent = last_ping ? Microseconds(now - last_ping) : TimeDelta();
+        ping();
+      } else {
+        // Without pings: the timer heartbeat, unless Chromium work still
+        // runs on the UI thread (then only Qt's timers have stopped).
+        const int64_t last_work =
+            g_last_ui_work_us.load(std::memory_order_relaxed);
+        const bool working =
+            last_work && Microseconds(now - last_work) < Seconds(5);
+        ui_silent = working ? TimeDelta() : silent;
+      }
+      if (!hung && ui_silent >= threshold_) {
         hung = true;
         LOG(ERROR) << "OS2MEM-HANG the UI thread has not run for "
-                   << silent.InSeconds() << " s";
+                   << ui_silent.InSeconds() << " s";
         if (!dumped) {
           dumped = true;
           PPIB ppib = nullptr;
@@ -633,12 +645,19 @@ class HangWatchdog : public PlatformThread::Delegate {
           const ULONG pid = ppib ? ppib->pib_ulpid : 0;
           RequestDump(pid);
         }
-      } else if ((hung || timers_stalled) && silent < threshold_) {
-        LOG(ERROR) << (hung ? "OS2MEM-HANG the UI thread is running again"
-                            : "OS2MEM-HANG Qt timers on the UI thread fire "
-                              "again");
+      } else if (hung && ui_silent < threshold_) {
         hung = false;
+        LOG(ERROR) << "OS2MEM-HANG the UI thread is running again";
+      }
+      if (!hung && !timers_stalled && silent >= threshold_) {
+        timers_stalled = true;
+        LOG(ERROR) << "OS2MEM-HANG Qt timers on the UI thread have not fired "
+                      "for "
+                   << silent.InSeconds()
+                   << " s, but the thread still runs its event loop (no dump)";
+      } else if (timers_stalled && silent < threshold_) {
         timers_stalled = false;
+        LOG(ERROR) << "OS2MEM-HANG Qt timers on the UI thread fire again";
       }
     }
   }
@@ -699,6 +718,14 @@ std::string DescribeClocksAndQueue() {
            static_cast<long long>(mono.tv_sec), mono.tv_nsec / 1000000,
            ms_count, static_cast<long>(time(nullptr)), queue);
   return line;
+}
+
+void SetUiPingFunction(UiPingFunction function) {
+  g_ui_ping_function.store(function, std::memory_order_relaxed);
+}
+
+void NoteUiPing() {
+  g_last_ui_ping_us.store(NowMicroseconds(), std::memory_order_relaxed);
 }
 
 void NoteUiWork() {

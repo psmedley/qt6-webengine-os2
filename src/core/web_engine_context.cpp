@@ -701,6 +701,13 @@ WebEngineContext::WebEngineContext()
         });
         heartbeat->start(1000);
         os2SetHeartbeatTimer(heartbeat);
+        // Called on the watchdog thread: a posted event shows whether the UI
+        // thread runs its event loop even when Qt timers have stopped.
+        base::os2::SetUiPingFunction([] {
+            if (QCoreApplication *app = QCoreApplication::instance())
+                QMetaObject::invokeMethod(app, [] { base::os2::NoteUiPing(); },
+                                          Qt::QueuedConnection);
+        });
     }
 #endif
 
