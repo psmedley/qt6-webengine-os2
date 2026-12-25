@@ -23,7 +23,9 @@
 #include <math.h>
 #include <stdio.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 
 #include "base/logging.h"
 #endif
@@ -73,6 +75,61 @@ void ReportOs2Arc(const SkPath& path,
            rotate, large_arc, sweep, points_before, points_after, last.x(),
            last.y(), finite, path.countVerbs(), env[0], env[2], env[4],
            sinf(one));
+  LOG(ERROR) << line;
+  if (!bad) {
+    return;
+  }
+
+  // Redo SkPath::arcTo()'s math (for an unrotated arc) with the same
+  // library calls and log the intermediate values, to see which one goes
+  // wrong.
+  const SkPoint control =
+      points_after >= 2 ? path.getPoint(points_after - 2) : SkPoint{0, 0};
+  const float mx = (start.x() - p.x()) * 0.5f;
+  const float my = (start.y() - p.y()) * 0.5f;
+  float arx = fabsf(rx), ary = fabsf(ry);
+  const float radii_scale = mx * mx / (arx * arx) + my * my / (ary * ary);
+  if (radii_scale > 1) {
+    arx *= std::sqrt(radii_scale);
+    ary *= std::sqrt(radii_scale);
+  }
+  const float u0x = start.x() / arx, u0y = start.y() / ary;
+  const float u1x = p.x() / arx, u1y = p.y() / ary;
+  float dx = u1x - u0x, dy = u1y - u0y;
+  const float d = dx * dx + dy * dy;
+  const float sf2 = std::max(1 / d - 0.25f, 0.f);
+  float sf = std::sqrt(sf2);
+  if (!sweep != large_arc) {
+    sf = -sf;
+  }
+  dx *= sf;
+  dy *= sf;
+  const float cx = (u0x + u1x) * 0.5f - dy;
+  const float cy = (u0y + u1y) * 0.5f + dx;
+  const float theta1 = std::atan2(u0y - cy, u0x - cx);
+  const float theta2 = std::atan2(u1y - cy, u1x - cx);
+  float theta_arc = theta2 - theta1;
+  if (theta_arc < 0 && sweep) {
+    theta_arc += 3.14159265f * 2;
+  } else if (theta_arc > 0 && !sweep) {
+    theta_arc -= 3.14159265f * 2;
+  }
+  const int segments =
+      static_cast<int>(ceilf(fabsf(theta_arc / (2 * 3.14159265f / 3))));
+  const float theta_width = segments ? theta_arc / segments : 0;
+  const float t = std::tan(0.5f * theta_width);
+  const float w = std::sqrt(0.5f + std::cos(theta_width) * 0.5f);
+  const float end_theta = theta1 + theta_width;
+  const float sin_end = std::sin(end_theta);
+  const float cos_end = std::cos(end_theta);
+  snprintf(line, sizeof(line),
+           "OS2-ARC detail: control=(%g,%g) d=%g sf=%g center=(%g,%g) "
+           "theta1=%g theta2=%g arc=%g segs=%d t=%g w=%g sin=%g cos=%g "
+           "atan2f(1,1)=%g tanf(0.5)=%g cosf(1)=%g sqrtf(2)=%g",
+           control.x(), control.y(), d, sf, cx, cy, theta1, theta2,
+           theta_arc, segments, t, w, sin_end, cos_end,
+           std::atan2(1.0f, 1.0f), std::tan(0.5f), std::cos(1.0f),
+           std::sqrt(2.0f));
   LOG(ERROR) << line;
 }
 #endif  // BUILDFLAG(IS_OS2)
