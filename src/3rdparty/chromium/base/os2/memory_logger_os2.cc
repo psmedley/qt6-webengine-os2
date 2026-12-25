@@ -9,11 +9,13 @@
 #include <stdlib.h>
 #include <process.h>
 #include <string.h>
+#include <time.h>
 #include <umalloc.h>
 
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -678,6 +680,25 @@ bool IsHangWatchdogRunning() {
 
 void NoteUiHeartbeat() {
   g_last_ui_heartbeat_us.store(NowMicroseconds(), std::memory_order_relaxed);
+}
+
+std::string DescribeClocksAndQueue() {
+  ULONG ms_count = 0;
+  DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &ms_count, sizeof(ms_count));
+  struct timespec mono = {0, 0};
+  clock_gettime(CLOCK_MONOTONIC, &mono);
+  // Low word: message types in this thread's queue now; high word: types
+  // added since the last WinQueryQueueStatus() call.
+  const ULONG queue = WinQueryQueueStatus(HWND_DESKTOP);
+  char line[200];
+  snprintf(line, sizeof(line),
+           "ticks=%lld ms monotonic=%lld.%03ld s ms_count=%lu time=%ld "
+           "queue=0x%08lx",
+           static_cast<long long>(
+               (TimeTicks::Now() - TimeTicks()).InMilliseconds()),
+           static_cast<long long>(mono.tv_sec), mono.tv_nsec / 1000000,
+           ms_count, static_cast<long>(time(nullptr)), queue);
+  return line;
 }
 
 void NoteUiWork() {

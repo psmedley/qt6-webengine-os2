@@ -107,6 +107,11 @@
 #if defined(Q_OS_OS2)
 #include <QTimer>
 #include "base/os2/memory_logger_os2.h"
+namespace QtWebEngineCore {
+// browser_main_parts_qt.cpp: diagnostics for stalled Qt timers.
+void os2SetHeartbeatTimer(QTimer *timer);
+void os2NoteHeartbeat();
+}
 #endif
 #include <QGuiApplication>
 #include <QMutex>
@@ -690,8 +695,12 @@ WebEngineContext::WebEngineContext()
     // GUI thread is also Chromium's UI thread, so this stops when it hangs.
     if (qEnvironmentVariableIsSet("QTWEBENGINE_OS2_HANGDUMP")) {
         auto *heartbeat = new QTimer(m_globalQObject.get());
-        QObject::connect(heartbeat, &QTimer::timeout, [] { base::os2::NoteUiHeartbeat(); });
+        QObject::connect(heartbeat, &QTimer::timeout, [] {
+            base::os2::NoteUiHeartbeat();
+            os2NoteHeartbeat();
+        });
         heartbeat->start(1000);
+        os2SetHeartbeatTimer(heartbeat);
     }
 #endif
 

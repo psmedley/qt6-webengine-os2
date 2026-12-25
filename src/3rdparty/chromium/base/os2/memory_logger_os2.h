@@ -59,6 +59,10 @@ BASE_EXPORT void NoteUiHeartbeat();
 // the watchdog tell a stuck UI thread from Qt timers that stopped firing.
 BASE_EXPORT void NoteUiWork();
 
+// One line with the clocks (TimeTicks, CLOCK_MONOTONIC, QSV_MS_COUNT, time())
+// and the calling thread's PM queue status, for timer diagnostics.
+BASE_EXPORT std::string DescribeClocksAndQueue();
+
 // Operations of gin's V8/Oilpan page allocator, recorded while the logger
 // runs so that its dumps can tell which reserved blocks came from it and
 // whether they were last decommitted ("owner=... src=gin-decommit").

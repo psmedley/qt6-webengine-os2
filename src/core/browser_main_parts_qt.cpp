@@ -81,7 +81,15 @@
 #endif
 
 #if BUILDFLAG(IS_OS2)
+#include "base/logging.h"
 #include "base/os2/memory_logger_os2.h"
+
+#include <QAbstractEventDispatcher>
+#include <QPointer>
+#include <QThread>
+#include <QTimer>
+
+#include <chrono>
 #endif
 
 namespace QtWebEngineCore {
@@ -105,6 +113,86 @@ int GetTimeIntervalMilliseconds(const base::TimeTicks &from)
 }
 
 }  // anonymous namespace
+
+#if BUILDFLAG(IS_OS2)
+// Diagnostics for Qt timers that stop firing on the UI thread while posted
+// events still run (seen ~20 s after start). The hang watchdog's 1 s heartbeat
+// timer (web_engine_context.cpp) registers itself here; the UI message pump
+// checks it and, once it has been silent for 10 s, logs the timer's state, the
+// clocks and the PM queue, and starts probe timers that log when they fire.
+namespace {
+using Os2Clock = std::chrono::steady_clock;
+QPointer<QTimer> g_os2Heartbeat;
+Os2Clock::time_point g_os2LastBeat;
+Os2Clock::time_point g_os2LastCheck;
+int g_os2PumpDepth = 0;
+int g_os2StallReports = 0;
+bool g_os2Stalled = false;
+
+long long os2MsSince(Os2Clock::time_point t)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Os2Clock::now() - t).count();
+}
+
+void os2CheckUiTimers()
+{
+    if (!g_os2Heartbeat)
+        return;
+    const auto now = Os2Clock::now();
+    if (now - g_os2LastCheck < std::chrono::seconds(5))
+        return;
+    g_os2LastCheck = now;
+    const long long silent = os2MsSince(g_os2LastBeat);
+    if (silent < 10000 || g_os2StallReports >= 8)
+        return;
+    ++g_os2StallReports;
+    const bool first = !g_os2Stalled;
+    g_os2Stalled = true;
+
+    QTimer *t = g_os2Heartbeat.data();
+    const auto steadyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  now.time_since_epoch()).count();
+    LOG(ERROR) << "OS2-TIMERS heartbeat silent for " << silent << " ms: active=" << t->isActive()
+               << " id=" << t->timerId() << " remaining=" << t->remainingTime() << " ms"
+               << " loopLevel=" << QThread::currentThread()->loopLevel()
+               << " pumpDepth=" << g_os2PumpDepth << " steady=" << steadyMs << " ms "
+               << base::os2::DescribeClocksAndQueue();
+    if (!first)
+        return;
+    // Probes: a posted event, a precise 1 ms timer, a coarse 100 ms timer and
+    // a 2 s timer.
+    const auto start = Os2Clock::now();
+    QMetaObject::invokeMethod(QAbstractEventDispatcher::instance(), [start] {
+        LOG(ERROR) << "OS2-TIMERS probe: posted event ran after " << os2MsSince(start) << " ms";
+    }, Qt::QueuedConnection);
+    QTimer::singleShot(1, Qt::PreciseTimer, QAbstractEventDispatcher::instance(), [start] {
+        LOG(ERROR) << "OS2-TIMERS probe: 1 ms precise timer fired after " << os2MsSince(start) << " ms";
+    });
+    QTimer::singleShot(100, QAbstractEventDispatcher::instance(), [start] {
+        LOG(ERROR) << "OS2-TIMERS probe: 100 ms timer fired after " << os2MsSince(start) << " ms";
+    });
+    QTimer::singleShot(2000, QAbstractEventDispatcher::instance(), [start] {
+        LOG(ERROR) << "OS2-TIMERS probe: 2 s timer fired after " << os2MsSince(start) << " ms";
+    });
+}
+}  // namespace
+
+void os2SetHeartbeatTimer(QTimer *timer)
+{
+    g_os2Heartbeat = timer;
+    g_os2LastBeat = Os2Clock::now();
+}
+
+void os2NoteHeartbeat()
+{
+    if (g_os2Stalled) {
+        LOG(ERROR) << "OS2-TIMERS heartbeat fired again after " << os2MsSince(g_os2LastBeat)
+                   << " ms; " << base::os2::DescribeClocksAndQueue();
+        g_os2Stalled = false;
+    }
+    g_os2LastBeat = Os2Clock::now();
+}
+#endif  // BUILDFLAG(IS_OS2)
 
 class MessagePumpForUIQt : public base::MessagePump
 {
@@ -158,6 +246,9 @@ private:
     {
 #if BUILDFLAG(IS_OS2)
         base::os2::NoteUiWork();
+        os2CheckUiTimers();
+        ++g_os2PumpDepth;
+        struct DepthGuard { ~DepthGuard() { --g_os2PumpDepth; } } depthGuard;
 #endif
         QDeadlineTimer timer(std::chrono::milliseconds(2));
         base::MessagePump::Delegate::NextWorkInfo more_work_info = m_delegate->DoWork();
