@@ -71,8 +71,9 @@ void NotePageOp(int op, uintptr_t address, size_t length) {
 
 } // namespace
 
-// |DosAllocMemEx| will fail if allocation at the hint address is blocked.
-constexpr bool kHintIsAdvisory = false;
+// Hints are ignored on OS/2 (see SystemAllocPagesInternal()), so the system
+// picks the address and a hinted allocation can only fail for lack of memory.
+constexpr bool kHintIsAdvisory = true;
 std::atomic<int32_t> s_allocPageErrorCode{NO_ERROR};
 
 int GetAccessFlags(PageAccessibilityConfiguration accessibility) {
@@ -105,12 +106,16 @@ uintptr_t SystemAllocPagesInternal(
     flags = PAG_READ; // OS/2 requires at least one permission bit.
   if (!IsInaccessible(accessibility))
     flags |= PAG_COMMIT;
-  if (hint)
-    flags |= OBJ_LOCATION;
-  else
-    flags |= OBJ_ANY; // Request high memory.
+  // |hint| is ignored. OS/2 cannot allocate at a given address; kLIBC's
+  // DosAllocMemEx(OBJ_LOCATION) emulates it by reserving 1 MB blocks one
+  // after another until it reaches the address (up to 3000 DosAllocMem
+  // calls, each slower the more fragmented the arena is), which made every
+  // PartitionAlloc super page reservation take seconds and kept renderer
+  // threads busy for minutes. Aligned allocations go through
+  // AllocAlignedPagesInternal() instead.
+  flags |= OBJ_ANY; // Request high memory.
 
-  void *base = reinterpret_cast<void*>(hint);
+  void *base = nullptr;
   APIRET arc = DosAllocMemEx(&base, length, flags);
   if (arc != NO_ERROR && (flags & OBJ_ANY)) {
     // Try low memory.
@@ -127,6 +132,79 @@ uintptr_t SystemAllocPagesInternal(
   }
   NotePageOp(0, reinterpret_cast<uintptr_t>(base), length);
   return reinterpret_cast<uintptr_t>(base);
+}
+
+// Allocates |length| bytes at an address that is |align_offset| modulo
+// |align| without asking for a particular address: if a plain allocation is
+// not suitably aligned, reserves |length| + |align| - 4 KB (uncommitted)
+// and uses the aligned part. The slack around it stays reserved until the
+// block is freed. When the aligned part does not start at the reservation's
+// base, the page just below it holds a header with the base address (made
+// read-only), so FreePagesInternal() can free the whole reservation.
+void FreePagesInternal(uintptr_t address, size_t length);
+
+struct AlignedBlockHeader {
+  uint32_t magic;
+  uintptr_t base;
+};
+constexpr uint32_t kAlignedBlockMagic = 0x41325341;  // "AS2A"
+constexpr size_t kHeaderPageSize = 4096;
+
+uintptr_t AllocAlignedPagesInternal(
+    size_t length,
+    size_t align,
+    size_t align_offset,
+    PageAccessibilityConfiguration accessibility) {
+  const uintptr_t align_mask = align - 1;
+  uintptr_t ret = SystemAllocPagesInternal(0, length, accessibility,
+                                           PageTag::kChromium, -1);
+  if (!ret || (ret & align_mask) == align_offset) {
+    return ret;
+  }
+  FreePagesInternal(ret, length);
+
+  const size_t padded = length + align - kHeaderPageSize;
+  ULONG access = GetAccessFlags(accessibility);
+  if (access == 0)
+    access = PAG_READ;
+  void* base = nullptr;
+  APIRET arc = DosAllocMemEx(&base, padded, access | OBJ_ANY);
+  if (arc != NO_ERROR) {
+    arc = DosAllocMemEx(&base, padded, access);  // Low memory.
+  }
+  if (arc != NO_ERROR) {
+    s_allocPageErrorCode = arc;
+    return 0;
+  }
+  const uintptr_t base_address = reinterpret_cast<uintptr_t>(base);
+  uintptr_t user = (base_address & ~align_mask) + align_offset;
+  if (user < base_address)
+    user += align;
+  PA_CHECK(user + length <= base_address + padded);
+
+  if (user != base_address) {
+    // DosAllocMem() returns 64 KB aligned addresses, so there is at least
+    // one page of slack below |user|.
+    PA_CHECK(user - base_address >= kHeaderPageSize);
+    void* header_page = reinterpret_cast<void*>(user - kHeaderPageSize);
+    PA_CHECK(DosSetMem(header_page, kHeaderPageSize,
+                       PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR);
+    auto* header = static_cast<AlignedBlockHeader*>(header_page);
+    header->magic = kAlignedBlockMagic;
+    header->base = base_address;
+    DosSetMem(header_page, kHeaderPageSize, PAG_READ);
+  }
+  if (!IsInaccessible(accessibility)) {
+    arc = MyDosSetMem(reinterpret_cast<void*>(user), length,
+                      PAG_COMMIT | GetAccessFlags(accessibility));
+    if (arc != NO_ERROR) {
+      DosFreeMemEx(base);
+      s_allocPageErrorCode = arc;
+      return 0;
+    }
+  }
+  NotePageOp(0, user, length);
+  return user;
 }
 
 uintptr_t TrimMappingInternal(uintptr_t base_address,
@@ -191,7 +269,21 @@ void SetSystemPagesAccessInternal(
 
 void FreePagesInternal(uintptr_t address, size_t length) {
   NotePageOp(1, address, length);
-  APIRET arc = DosFreeMemEx(reinterpret_cast<void*>(address));
+  void* to_free = reinterpret_cast<void*>(address);
+  ULONG size = kHeaderPageSize;
+  ULONG flags = 0;
+  if (DosQueryMem(to_free, &size, &flags) == NO_ERROR && !(flags & PAG_BASE)) {
+    // An aligned block from AllocAlignedPagesInternal(): the header below
+    // it has the reservation's base.
+    void* header_page = reinterpret_cast<void*>(address - kHeaderPageSize);
+    size = kHeaderPageSize;
+    PA_CHECK(DosQueryMem(header_page, &size, &flags) == NO_ERROR &&
+             (flags & PAG_COMMIT));
+    const auto* header = static_cast<const AlignedBlockHeader*>(header_page);
+    PA_CHECK(header->magic == kAlignedBlockMagic && header->base < address);
+    to_free = reinterpret_cast<void*>(header->base);
+  }
+  APIRET arc = DosFreeMemEx(to_free);
   // As in the 6.2.6 port: freeing must succeed. ERROR_INVALID_ADDRESS used
   // to be ignored here, which hid callers freeing never-allocated hint
   // addresses returned by a failed SystemAllocPagesInternal().

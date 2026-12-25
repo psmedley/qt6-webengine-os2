@@ -75,6 +75,8 @@ std::atomic<size_t> g_total_mapped_address_space;
 uintptr_t s_reservation_address PA_GUARDED_BY(GetReserveLock()) = 0;
 size_t s_reservation_size PA_GUARDED_BY(GetReserveLock()) = 0;
 
+#if !PA_BUILDFLAG(IS_OS2)
+// Not used on OS/2: AllocPagesWithAlignOffset() has its own path there.
 uintptr_t AllocPagesIncludingReserved(
     uintptr_t address,
     size_t length,
@@ -121,6 +123,7 @@ uintptr_t TrimMapping(uintptr_t base_address,
   return internal::TrimMappingInternal(base_address, base_length, trim_length,
                                        accessibility, pre_slack, post_slack);
 }
+#endif  // !PA_BUILDFLAG(IS_OS2)
 
 }  // namespace
 
@@ -220,6 +223,23 @@ uintptr_t AllocPagesWithAlignOffset(
   uintptr_t align_base_mask = ~align_offset_mask;
   PA_DCHECK(!address || (address & align_offset_mask) == align_offset);
 
+#if PA_BUILDFLAG(IS_OS2)
+  // OS/2 cannot allocate at a chosen address (see
+  // page_allocator_internals_os2.h), so ignore |address| and let
+  // AllocAlignedPagesInternal() find aligned space.
+  uintptr_t ret = internal::AllocAlignedPagesInternal(length, align,
+                                                      align_offset,
+                                                      accessibility);
+  if (!ret) {
+    ReleaseReservation();
+    ret = internal::AllocAlignedPagesInternal(length, align, align_offset,
+                                              accessibility);
+  }
+  if (ret) {
+    g_total_mapped_address_space.fetch_add(length, std::memory_order_relaxed);
+  }
+  return ret;
+#else
   // If the client passed null as the address, choose a good one.
   if (!address) {
     address = (GetRandomPageBase() & align_base_mask) + align_offset;
@@ -282,6 +302,7 @@ uintptr_t AllocPagesWithAlignOffset(
                                      align_offset, accessibility)) == 0);
 
   return ret;
+#endif  // PA_BUILDFLAG(IS_OS2)
 }
 
 void FreePages(uintptr_t address, size_t length) {
