@@ -55,6 +55,10 @@ BASE_EXPORT bool IsHangWatchdogRunning();
 // watchdog arms itself with the first call.
 BASE_EXPORT void NoteUiHeartbeat();
 
+// Called on the UI thread whenever Qt's event loop runs Chromium work. Lets
+// the watchdog tell a stuck UI thread from Qt timers that stopped firing.
+BASE_EXPORT void NoteUiWork();
+
 // Operations of gin's V8/Oilpan page allocator, recorded while the logger
 // runs so that its dumps can tell which reserved blocks came from it and
 // whether they were last decommitted ("owner=... src=gin-decommit").

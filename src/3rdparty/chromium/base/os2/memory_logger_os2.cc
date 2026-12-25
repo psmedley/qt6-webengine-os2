@@ -555,6 +555,9 @@ std::atomic<bool> g_started{false};
 
 // Hang watchdog state. 0 = no heartbeat seen yet (not armed).
 std::atomic<int64_t> g_last_ui_heartbeat_us{0};
+// Last time the UI thread ran Chromium work from Qt's event loop (posted
+// events as well as timers), see NoteUiWork().
+std::atomic<int64_t> g_last_ui_work_us{0};
 std::atomic<bool> g_watchdog_running{false};
 
 int64_t NowMicroseconds() {
@@ -594,6 +597,7 @@ class HangWatchdog : public PlatformThread::Delegate {
   void ThreadMain() override {
     PlatformThread::SetName("OS2HangWatchdog");
     bool hung = false;
+    bool timers_stalled = false;
     bool dumped = false;
     for (;;) {
       PlatformThread::Sleep(Seconds(2));
@@ -601,8 +605,21 @@ class HangWatchdog : public PlatformThread::Delegate {
       if (!last) {
         continue;  // The UI thread has not started its heartbeat yet.
       }
-      const TimeDelta silent = Microseconds(NowMicroseconds() - last);
-      if (!hung && silent >= threshold_) {
+      const int64_t now = NowMicroseconds();
+      const TimeDelta silent = Microseconds(now - last);
+      const int64_t last_work = g_last_ui_work_us.load(std::memory_order_relaxed);
+      // The heartbeat comes from a Qt timer. If Chromium work still runs on
+      // the UI thread, only Qt's timers have stopped, not the thread.
+      const bool working =
+          last_work && Microseconds(now - last_work) < Seconds(5);
+      if (!hung && !timers_stalled && silent >= threshold_ && working) {
+        timers_stalled = true;
+        LOG(ERROR) << "OS2MEM-HANG Qt timers on the UI thread have not fired "
+                      "for "
+                   << silent.InSeconds()
+                   << " s, but the thread is still running posted events "
+                      "(no dump)";
+      } else if (!hung && silent >= threshold_ && !working) {
         hung = true;
         LOG(ERROR) << "OS2MEM-HANG the UI thread has not run for "
                    << silent.InSeconds() << " s";
@@ -614,9 +631,12 @@ class HangWatchdog : public PlatformThread::Delegate {
           const ULONG pid = ppib ? ppib->pib_ulpid : 0;
           RequestDump(pid);
         }
-      } else if (hung && silent < threshold_) {
+      } else if ((hung || timers_stalled) && silent < threshold_) {
+        LOG(ERROR) << (hung ? "OS2MEM-HANG the UI thread is running again"
+                            : "OS2MEM-HANG Qt timers on the UI thread fire "
+                              "again");
         hung = false;
-        LOG(ERROR) << "OS2MEM-HANG the UI thread is running again";
+        timers_stalled = false;
       }
     }
   }
@@ -658,6 +678,12 @@ bool IsHangWatchdogRunning() {
 
 void NoteUiHeartbeat() {
   g_last_ui_heartbeat_us.store(NowMicroseconds(), std::memory_order_relaxed);
+}
+
+void NoteUiWork() {
+  if (g_watchdog_running.load(std::memory_order_relaxed)) {
+    g_last_ui_work_us.store(NowMicroseconds(), std::memory_order_relaxed);
+  }
 }
 
 void NotePageAllocatorOp(PageAllocatorOp op,

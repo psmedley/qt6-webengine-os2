@@ -80,6 +80,10 @@
 #include "components/os_crypt/sync/os_crypt.h"
 #endif
 
+#if BUILDFLAG(IS_OS2)
+#include "base/os2/memory_logger_os2.h"
+#endif
+
 namespace QtWebEngineCore {
 
 namespace {
@@ -152,6 +156,9 @@ private:
 
     void handleScheduledWork()
     {
+#if BUILDFLAG(IS_OS2)
+        base::os2::NoteUiWork();
+#endif
         QDeadlineTimer timer(std::chrono::milliseconds(2));
         base::MessagePump::Delegate::NextWorkInfo more_work_info = m_delegate->DoWork();
         while (more_work_info.is_immediate() && !timer.hasExpired())
