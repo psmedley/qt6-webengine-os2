@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/platform/geometry/path_builder.h"
 
+#include "build/build_config.h"
+
 #include "third_party/blink/renderer/platform/geometry/contoured_rect.h"
 #include "third_party/blink/renderer/platform/geometry/infinite_int_rect.h"
 #include "third_party/blink/renderer/platform/geometry/path.h"
@@ -17,9 +19,63 @@
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/geometry/vector2d_f.h"
 
+#if BUILDFLAG(IS_OS2)
+#include <math.h>
+#include <stdio.h>
+
+#include <atomic>
+
+#include "base/logging.h"
+#endif
+
 namespace blink {
 
 namespace {
+
+#if BUILDFLAG(IS_OS2)
+// Diagnostics for SVG arcs vanishing on OS/2 (the Guardian logo loses
+// exactly the letters whose path has an arc). Logs the x87 FPU state and
+// what SkPath::arcTo() added for the first few arcs, and for every arc
+// (up to a limit) that adds no points or non-finite points.
+void ReportOs2Arc(const SkPath& path,
+                  int points_before,
+                  SkPoint start,
+                  const gfx::PointF& p,
+                  float rx,
+                  float ry,
+                  float rotate,
+                  bool large_arc,
+                  bool sweep) {
+  static std::atomic<int> reported{0};
+  static std::atomic<int> bad_reported{0};
+  const int points_after = path.countPoints();
+  bool finite = true;
+  for (int i = points_before; i < points_after; ++i) {
+    const SkPoint pt = path.getPoint(i);
+    finite = finite && isfinite(pt.x()) && isfinite(pt.y());
+  }
+  const bool bad = !finite || points_after <= points_before;
+  if (bad ? bad_reported.fetch_add(1) >= 10 : reported.fetch_add(1) >= 3) {
+    return;
+  }
+  unsigned short env[14];
+  // fnstenv masks all x87 exceptions; fldenv puts the old state back.
+  asm volatile("fnstenv %0\n\tfldenv %0" : "=m"(env));
+  volatile float one = 1.0f;
+  const SkPoint last =
+      points_after > 0 ? path.getPoint(points_after - 1) : SkPoint{0, 0};
+  char line[400];
+  snprintf(line, sizeof(line),
+           "OS2-ARC %s: from (%g,%g) to (%g,%g) r=(%g,%g) rot=%g large=%d "
+           "sweep=%d: points %d->%d last=(%g,%g) finite=%d verbs=%d; "
+           "x87 cw=0x%04x sw=0x%04x tag=0x%04x sinf(1)=%g",
+           bad ? "BAD" : "ok", start.x(), start.y(), p.x(), p.y(), rx, ry,
+           rotate, large_arc, sweep, points_before, points_after, last.x(),
+           last.y(), finite, path.countVerbs(), env[0], env[2], env[4],
+           sinf(one));
+  LOG(ERROR) << line;
+}
+#endif  // BUILDFLAG(IS_OS2)
 
 using Corner = ContouredRect::Corner;
 
@@ -184,10 +240,19 @@ PathBuilder& PathBuilder::ArcTo(const gfx::PointF& p,
                                 float x_rotate,
                                 bool large_arc,
                                 bool sweep) {
+#if BUILDFLAG(IS_OS2)
+  const int points_before = builder_.countPoints();
+  SkPoint start{0, 0};
+  builder_.getLastPt(&start);
+#endif
   builder_.arcTo(radius_x, radius_y, x_rotate,
                  large_arc ? SkPath::kLarge_ArcSize : SkPath::kSmall_ArcSize,
                  sweep ? SkPathDirection::kCW : SkPathDirection::kCCW, p.x(),
                  p.y());
+#if BUILDFLAG(IS_OS2)
+  ReportOs2Arc(builder_, points_before, start, p, radius_x, radius_y, x_rotate,
+               large_arc, sweep);
+#endif
 
   current_path_.reset();
   return *this;
