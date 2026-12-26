@@ -649,31 +649,33 @@ class Int64LoweringReducer : public Next {
     return __ Tuple(input, __ Word32ShiftRightArithmetic(input, 31));
   }
 
+  // Don't `return` from inside IF/ELSE: that leaves the function before the
+  // else block is bound, so the Branch would point at an unbound block (and
+  // the other path would be lost). That made every i64.clz/i64.ctz in wasm
+  // crash the following WasmDeadCodeEliminationPhase on 32-bit targets.
   V<Word32Pair> LowerClz(V<Word32Pair> input) {
     auto [low, high] = Unpack(input);
+    ScopedVar<Word32> result(this);
     IF (__ Word32Equal(high, 0)) {
-      return __ Tuple(
-        __ Word32Add(32, __ Word32CountLeadingZeros(low)),
-        __ Word32Constant(0));
+      result = __ Word32Add(32, __ Word32CountLeadingZeros(low));
     } ELSE {
-      return __ Tuple(
-        __ Word32CountLeadingZeros(high),
-        __ Word32Constant(0));
+      result = __ Word32CountLeadingZeros(high);
     }
+    V<Word32> value = result;
+    return __ Tuple(value, __ Word32Constant(0));
   }
 
   V<Word32Pair> LowerCtz(V<Word32Pair> input) {
     DCHECK(SupportedOperations::word32_ctz());
     auto [low, high] = Unpack(input);
+    ScopedVar<Word32> result(this);
     IF (__ Word32Equal(low, 0)) {
-      return __ Tuple(
-        __ Word32Add(32, __ Word32CountTrailingZeros(high)),
-        __ Word32Constant(0));
+      result = __ Word32Add(32, __ Word32CountTrailingZeros(high));
     } ELSE {
-      return __ Tuple(
-        __ Word32CountTrailingZeros(low),
-        __ Word32Constant(0));
+      result = __ Word32CountTrailingZeros(low);
     }
+    V<Word32> value = result;
+    return __ Tuple(value, __ Word32Constant(0));
   }
 
   V<Word32Pair> LowerPopCount(V<Word32Pair> input) {
