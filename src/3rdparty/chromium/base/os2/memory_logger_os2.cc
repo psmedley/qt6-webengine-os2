@@ -633,21 +633,49 @@ class HangWatchdog : public PlatformThread::Delegate {
             last_work && Microseconds(now - last_work) < Seconds(5);
         ui_silent = working ? TimeDelta() : silent;
       }
+      const int64_t last_work_us =
+          g_last_ui_work_us.load(std::memory_order_relaxed);
+      const TimeDelta work_silent =
+          last_work_us ? Microseconds(now - last_work_us) : TimeDelta::Max();
+      // What each signal last saw of the UI thread: answered pings (posted
+      // events to the application object), Chromium work (posted events
+      // and timers of the message pump) and the Qt timer heartbeat.
+      auto describe = [&] {
+        std::string text = "ping " + NumberToString(ui_silent.InSeconds()) +
+                           " s, chromium work ";
+        text += work_silent.is_max()
+                    ? std::string("never")
+                    : NumberToString(work_silent.InSeconds()) + " s";
+        text += ", heartbeat " + NumberToString(silent.InSeconds()) + " s ago";
+        return text;
+      };
       if (!hung && ui_silent >= threshold_) {
         hung = true;
-        LOG(ERROR) << "OS2MEM-HANG the UI thread has not run for "
-                   << ui_silent.InSeconds() << " s";
-        if (!dumped) {
-          dumped = true;
-          PPIB ppib = nullptr;
-          PTIB ptib = nullptr;
-          DosGetInfoBlocks(&ptib, &ppib);
-          const ULONG pid = ppib ? ppib->pib_ulpid : 0;
-          RequestDump(pid);
-        }
+        hung_reports_ = 0;
+        // Chromium work still running means the thread runs its event loop
+        // and only our pings are not delivered: report, but do not dump.
+        const bool really_stuck = work_silent >= threshold_;
+        LOG(ERROR) << "OS2MEM-HANG the UI thread has not answered pings for "
+                   << ui_silent.InSeconds() << " s (" << describe() << ")"
+                   << (really_stuck ? "" : "; Chromium work still runs, no dump");
       } else if (hung && ui_silent < threshold_) {
         hung = false;
-        LOG(ERROR) << "OS2MEM-HANG the UI thread is running again";
+        LOG(ERROR) << "OS2MEM-HANG the UI thread answers pings again ("
+                   << describe() << ")";
+      } else if (hung && ++hung_reports_ % 5 == 0 && hung_reports_ <= 150) {
+        // Every 10 s for the first 5 minutes.
+        LOG(ERROR) << "OS2MEM-HANG still no ping answer: " << describe();
+      }
+      // Dump once, when Chromium work has stopped as well (now or later).
+      if (hung && !dumped && work_silent >= threshold_) {
+        dumped = true;
+        LOG(ERROR) << "OS2MEM-HANG Chromium work has stopped too ("
+                   << describe() << "), dumping";
+        PPIB ppib = nullptr;
+        PTIB ptib = nullptr;
+        DosGetInfoBlocks(&ptib, &ppib);
+        const ULONG pid = ppib ? ppib->pib_ulpid : 0;
+        RequestDump(pid);
       }
       if (!hung && !timers_stalled && silent >= threshold_) {
         timers_stalled = true;
@@ -664,6 +692,7 @@ class HangWatchdog : public PlatformThread::Delegate {
 
  private:
   const TimeDelta threshold_;
+  int hung_reports_ = 0;
 };
 
 }  // namespace
