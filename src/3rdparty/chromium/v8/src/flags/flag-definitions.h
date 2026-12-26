@@ -1790,8 +1790,20 @@ DEFINE_VALUE_IMPLICATION(experimental_wasm_growable_stacks,
                          wasm_stack_switching_stack_size, 1)
 DEFINE_BOOL(liftoff, true,
             "enable Liftoff, the baseline compiler for WebAssembly")
-DEFINE_BOOL(liftoff_only, false,
+#if V8_OS_OS2
+// On OS/2 (32-bit, built with GCC), the optimizing WebAssembly tier crashes:
+// WasmDeadCodeEliminationPhase reads a garbage pointer on code produced by
+// the 32-bit-only Int64LoweringPhase (seen on WhatsApp Web and Telegram,
+// killing the renderer or, in single-process browsers, the whole app). Run
+// WebAssembly in Liftoff only until that is fixed; --no-liftoff-only turns
+// the optimizing tier back on.
+#define V8_LIFTOFF_ONLY_DEFAULT true
+#else
+#define V8_LIFTOFF_ONLY_DEFAULT false
+#endif
+DEFINE_BOOL(liftoff_only, V8_LIFTOFF_ONLY_DEFAULT,
             "disallow TurboFan compilation for WebAssembly (for testing)")
+#undef V8_LIFTOFF_ONLY_DEFAULT
 DEFINE_IMPLICATION(liftoff_only, liftoff)
 DEFINE_NEG_IMPLICATION(liftoff_only, wasm_tier_up)
 DEFINE_NEG_IMPLICATION(liftoff_only, wasm_dynamic_tiering)
