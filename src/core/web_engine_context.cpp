@@ -105,6 +105,7 @@
 
 #include <QFileInfo>
 #if defined(Q_OS_OS2)
+#include <signal.h>
 #include <QTimer>
 #include "base/os2/memory_logger_os2.h"
 namespace QtWebEngineCore {
@@ -690,6 +691,18 @@ WebEngineContext::WebEngineContext()
 #endif
 
 #if defined(Q_OS_OS2)
+    // Qt turns off Chromium's signal setup (setup_signal_handlers = false
+    // below), so nothing ignores SIGPIPE in this process. kLIBC has no
+    // MSG_NOSIGNAL, and Chromium's sockets rely on SIGPIPE being ignored: a
+    // write to a connection the server has closed raised SIGPIPE, whose
+    // default action ended the browser without a trap or a log line (seen on
+    // LinkedIn). Ignore it unless the application installed its own handler.
+    {
+        struct sigaction current;
+        if (sigaction(SIGPIPE, nullptr, &current) == 0 && current.sa_handler == SIG_DFL)
+            signal(SIGPIPE, SIG_IGN);
+    }
+
     // Heartbeat for the opt-in hang watchdog (QTWEBENGINE_OS2_HANGDUMP), which
     // is started later from ContentMainDelegateQt::PreSandboxStartup(). Qt's
     // GUI thread is also Chromium's UI thread, so this stops when it hangs.
