@@ -11,10 +11,12 @@
 #include "base/atomic_sequence_num.h"
 #include "base/functional/callback_helpers.h"
 #include "base/hash/hash.h"
+#include "base/logging.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/process/memory.h"
 #include "base/trace_event/trace_event.h"
+#include "build/build_config.h"
 #include "cc/paint/paint_flags.h"
 #include "cc/tiles/mipmap_util.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
@@ -48,15 +50,36 @@ gfx::Rect GetSrcRect(const DrawImage& image) {
   return gfx::Rect(x, y, right - x, bottom - y);
 }
 
-// Does *not* return nullptr.
+// Does *not* return nullptr, except on OS/2 (see below).
 std::unique_ptr<base::DiscardableMemory> AllocateDiscardable(
     const SkImageInfo& info,
     base::OnceClosure on_no_memory) {
   TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("cc.debug"), "AllocateDiscardable");
   size_t size = info.minRowBytes() * info.height();
   auto* allocator = base::DiscardableMemoryAllocator::GetInstance();
+#if BUILDFLAG(IS_OS2)
+  // In a 32-bit process one very large image (a 4241x7852 screenshot on
+  // GitHub needs a single 127 MB block) can be more than the address space
+  // has left, and dying here takes the whole browser down. Free what the
+  // cache holds and try once more like the retry-or-die path, then give up
+  // on this image only: callers treat nullptr as a failed decode.
+  std::unique_ptr<base::DiscardableMemory> memory =
+      allocator->AllocateLockedDiscardableMemory(size);
+  if (!memory) {
+    std::move(on_no_memory).Run();
+    allocator->ReleaseFreeMemory();
+    memory = allocator->AllocateLockedDiscardableMemory(size);
+  }
+  if (!memory) {
+    LOG(WARNING) << "OS2: no memory to decode a " << info.width() << "x"
+                 << info.height() << " image (" << size
+                 << " bytes), not drawing it";
+  }
+  return memory;
+#else
   return allocator->AllocateLockedDiscardableMemoryWithRetryOrDie(
       size, std::move(on_no_memory));
+#endif
 }
 
 }  // namespace
@@ -78,7 +101,7 @@ SoftwareImageDecodeCacheUtils::DoDecodeImage(
       target_size, color_type, kPremul_SkAlphaType, target_color_space);
   std::unique_ptr<base::DiscardableMemory> target_pixels =
       AllocateDiscardable(target_info, std::move(on_no_memory));
-  if (!target_pixels->data())
+  if (!target_pixels || !target_pixels->data())
     return nullptr;
   SkPixmap target_pixmap(target_info, target_pixels->data(),
                          target_info.minRowBytes());
@@ -111,6 +134,8 @@ SoftwareImageDecodeCacheUtils::GenerateCacheEntryFromCandidate(
   // "free memory" closure.
   std::unique_ptr<base::DiscardableMemory> target_pixels =
       AllocateDiscardable(target_info, base::DoNothing());
+  if (!target_pixels)
+    return nullptr;  // OS/2 only: out of memory, see AllocateDiscardable().
 
   if (key.type() == CacheKey::kSubrectOriginal) {
     DCHECK(needs_extract_subset);
