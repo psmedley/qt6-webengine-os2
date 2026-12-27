@@ -4,6 +4,9 @@
 
 #include "content/renderer/media/batching_media_log.h"
 
+#include <stdlib.h>
+
+#include <iterator>
 #include <sstream>
 
 #include "base/functional/bind.h"
@@ -13,6 +16,7 @@
 #include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/default_tick_clock.h"
+#include "build/build_config.h"
 #include "media/base/logging_override_if_enabled.h"
 
 namespace {
@@ -28,6 +32,23 @@ std::string ToJSON(const media::MediaLogRecord& event) {
 // Print an event to the chromium log.
 // TODO(tmathmeyer) replace this with a log-only EventHandler.
 void Log(const media::MediaLogRecord& event) {
+#if BUILDFLAG(IS_OS2)
+  // chrome://media-internals is not reachable from every Qt WebEngine
+  // browser (Dooble refuses it), and release builds drop the media log from
+  // the Chromium log. With QTWEBENGINE_OS2_MEDIA_LOG set, write every media
+  // event (messages, properties, events, pipeline status) to the log, so
+  // playback failures such as YouTube's "Something went wrong" can be traced.
+  static const bool os2_media_log = getenv("QTWEBENGINE_OS2_MEDIA_LOG");
+  if (os2_media_log) {
+    static const char* const kTypes[] = {"message", "property", "event",
+                                         "status"};
+    const size_t type = static_cast<size_t>(event.type);
+    LOG(WARNING) << "OS2MEDIA player=" << event.id.GetUnsafeValue() << " "
+                 << (type < std::size(kTypes) ? kTypes[type] : "?") << " "
+                 << ToJSON(event);
+    return;
+  }
+#endif
   if (event.type == media::MediaLogRecord::Type::kMediaStatus) {
     DVLOG(1) << "MediaEvent: " << ToJSON(event);
   } else if (event.type == media::MediaLogRecord::Type::kMessage &&
