@@ -38,6 +38,7 @@
 #endif
 
 #if BUILDFLAG(IS_OS2)
+#include "base/os2/exit_tracer_os2.h"
 #include "base/os2/memory_logger_os2.h"
 #endif
 
@@ -159,6 +160,9 @@ void ContentMainDelegateQt::PreSandboxStartup()
     }
 
 #if BUILDFLAG(IS_OS2)
+    // Log how the browser process ends (QTWEBENGINE_OS2_NO_EXIT_TRACE: off).
+    base::os2::InstallExitTracer(
+            parsedCommandLine->GetSwitchValueASCII(switches::kProcessType));
     // Opt-in address-space/memory logging (QTWEBENGINE_OS2_MEMLOG=<seconds>).
     base::os2::StartMemoryLoggerIfRequested(
             parsedCommandLine->GetSwitchValueASCII(switches::kProcessType));
