@@ -6,6 +6,8 @@
 // make it disappear with no trap, no POPUPLOG entry and no log message, so
 // this reports which of these happened, with the code on the stack:
 //  - exit() was called (atexit handler; the caller is on the stack),
+//  - _exit() was called from code in this module (Chromium, V8, Qt WebEngine;
+//    see the _exit() definition at the end),
 //  - a signal whose default action ends the process arrived (the handler
 //    logs, then re-raises it with the default action),
 //  - the process ended any other way (OS/2 exit list: DosExit, _exit(),
@@ -22,6 +24,8 @@
 #include <string.h>
 
 #include <atomic>
+
+#include <unistd.h>
 
 #include "base/os2/os2_toolkit.h"
 
@@ -195,3 +199,37 @@ void InstallExitTracer(const std::string& process_type) {
 }
 
 }  // namespace base::os2
+
+// Chromium, V8 and Qt WebEngine end the process with _exit() in several
+// places (Process::TerminateCurrentProcessImmediately(), V8's OS::Abort()
+// and OS::ExitProcess(), ...); exit() and the exit list cannot show who did.
+// This definition takes the place of kLIBC's _exit() for every call made
+// from inside this module: with the tracer installed it logs the caller's
+// stack, then it hands over to kLIBC's own _exit() in LIBCN0.
+extern "C" void _exit(int code) {
+  if (base::os2::g_installed.load()) {
+    char line[96];
+    snprintf(line, sizeof(line),
+             "OS2EXIT _exit(%d) called on thread %lu; stack:\n", code,
+             base::os2::CurrentTid());
+    base::os2::Write(line);
+    base::os2::WriteStack("_exit");
+  }
+  static void (*real_exit)(int) = nullptr;
+  if (!real_exit) {
+    HMODULE libc = NULLHANDLE;
+    PFN proc = nullptr;
+    if (DosQueryModuleHandle(const_cast<char*>("LIBCN0"), &libc) ==
+            NO_ERROR &&
+        DosQueryProcAddr(libc, 0, const_cast<char*>("__exit"), &proc) ==
+            NO_ERROR) {
+      real_exit = reinterpret_cast<void (*)(int)>(proc);
+    }
+  }
+  if (real_exit) {
+    real_exit(code);
+  }
+  DosExit(EXIT_PROCESS, static_cast<ULONG>(code));
+  for (;;) {
+  }
+}
