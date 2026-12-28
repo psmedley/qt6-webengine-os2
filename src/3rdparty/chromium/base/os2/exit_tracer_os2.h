@@ -12,8 +12,8 @@
 namespace base::os2 {
 
 // In the browser process, logs how the process ends (exit() and its caller,
-// a terminating signal, a kill from another process, a trap). Disabled with
-// QTWEBENGINE_OS2_NO_EXIT_TRACE.
+// a terminating signal, a kill from another process, a trap). Opt-in: only
+// when QTWEBENGINE_OS2_EXIT_TRACE is set.
 BASE_EXPORT void InstallExitTracer(const std::string& process_type);
 
 }  // namespace base::os2

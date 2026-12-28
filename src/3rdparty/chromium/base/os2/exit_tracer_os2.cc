@@ -159,8 +159,8 @@ VOID APIENTRY OnExitList(ULONG term_code) {
 }  // namespace
 
 void InstallExitTracer(const std::string& process_type) {
-  if (!process_type.empty() || getenv("QTWEBENGINE_OS2_NO_EXIT_TRACE")) {
-    return;  // Browser process only.
+  if (!process_type.empty() || !getenv("QTWEBENGINE_OS2_EXIT_TRACE")) {
+    return;  // Opt-in, and browser process only.
   }
   if (g_installed.exchange(true)) {
     return;

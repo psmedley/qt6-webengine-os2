@@ -160,7 +160,7 @@ void ContentMainDelegateQt::PreSandboxStartup()
     }
 
 #if BUILDFLAG(IS_OS2)
-    // Log how the browser process ends (QTWEBENGINE_OS2_NO_EXIT_TRACE: off).
+    // Opt-in log of how the browser process ends (QTWEBENGINE_OS2_EXIT_TRACE).
     base::os2::InstallExitTracer(
             parsedCommandLine->GetSwitchValueASCII(switches::kProcessType));
     // Opt-in address-space/memory logging (QTWEBENGINE_OS2_MEMLOG=<seconds>).
