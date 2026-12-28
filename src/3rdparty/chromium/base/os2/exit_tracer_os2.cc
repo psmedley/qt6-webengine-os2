@@ -8,8 +8,10 @@
 //  - exit() was called (atexit handler; the caller is on the stack),
 //  - _exit() was called from code in this module (Chromium, V8, Qt WebEngine;
 //    see the _exit() definition at the end),
-//  - a signal whose default action ends the process arrived (the handler
-//    logs, then re-raises it with the default action),
+//  - a signal whose default action ends the process arrived, with the
+//    sender's pid (the handler logs, then re-raises it with the default
+//    action; kLIBC then ends the process with DosExit(EXIT_PROCESS, 127)),
+//  - which signals have a handler or are ignored, at start and at the end,
 //  - which thread ends the process, with its registers and stack (a watcher
 //    thread catches XCPT_ASYNC_PROCESS_TERMINATE; this also covers code
 //    outside this module, such as kLIBC, Qt or the application),
@@ -30,6 +32,7 @@
 #include <string.h>
 
 #include <atomic>
+#include <iterator>
 
 #include <errno.h>
 #include <sys/types.h>
@@ -44,6 +47,8 @@ namespace {
 
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_exit_called{false};
+
+void WriteSignalDispositions(const char* when);
 
 void Write(const char* text) {
   ULONG written = 0;
@@ -161,6 +166,7 @@ ULONG APIENTRY OnWatcherException(PEXCEPTIONREPORTRECORD report,
     const uintptr_t esp = context.ctx_RegEsp;
     WriteStackRange("ender", esp, CommittedEnd(esp, 256 * 1024));
   }
+  WriteSignalDispositions("at the end");
   if (suspend_rc == NO_ERROR) {
     DosResumeThread(tid);
   }
@@ -187,41 +193,73 @@ void OnExit() {
 }
 
 const char* SignalName(int sig) {
+  // kLIBC numbering (sys/signal.h).
+  static const char* const kNames[] = {
+      "0",       "SIGHUP",  "SIGINT",    "SIGQUIT", "SIGILL",  "SIGTRAP",
+      "SIGABRT", "SIGEMT",  "SIGFPE",    "SIGKILL", "SIGBUS",  "SIGSEGV",
+      "SIGSYS",  "SIGPIPE", "SIGALRM",   "SIGTERM", "SIGURG",  "SIGSTOP",
+      "SIGTSTP", "SIGCONT", "SIGCHLD",   "SIGTTIN", "SIGTTOU", "SIGIO",
+      "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGINFO",
+      "SIGUSR1", "SIGUSR2", "SIGBREAK"};
+  if (sig >= 0 && sig < static_cast<int>(std::size(kNames))) {
+    return kNames[sig];
+  }
+  return "SIGRT";
+}
+
+// Whether kLIBC's default action for |sig| ends the process and a handler
+// can be installed for it. Left out: SIGKILL and SIGSTOP (cannot be
+// caught), signals whose default is to ignore, stop or continue, and the
+// fault signals (SIGILL, SIGTRAP, SIGFPE, SIGBUS, SIGSEGV), which must stay
+// at the default so that a real fault still reaches the trap handlers.
+bool IsTracedSignal(int sig) {
   switch (sig) {
-    case SIGHUP: return "SIGHUP";
-    case SIGINT: return "SIGINT";
-    case SIGQUIT: return "SIGQUIT";
-    case SIGABRT: return "SIGABRT";
-    case SIGALRM: return "SIGALRM";
-    case SIGTERM: return "SIGTERM";
-    case SIGUSR1: return "SIGUSR1";
-    case SIGUSR2: return "SIGUSR2";
-#ifdef SIGXCPU
-    case SIGXCPU: return "SIGXCPU";
-#endif
-#ifdef SIGXFSZ
-    case SIGXFSZ: return "SIGXFSZ";
-#endif
-#ifdef SIGVTALRM
-    case SIGVTALRM: return "SIGVTALRM";
-#endif
-#ifdef SIGPROF
-    case SIGPROF: return "SIGPROF";
-#endif
-    default: return "signal";
+    case SIGKILL: case SIGSTOP:
+    case SIGILL: case SIGTRAP: case SIGFPE: case SIGBUS: case SIGSEGV:
+    case SIGURG: case SIGTSTP: case SIGCONT: case SIGCHLD: case SIGTTIN:
+    case SIGTTOU: case SIGIO: case SIGWINCH:
+      return false;
+    default:
+      return sig > 0 && sig < NSIG;
   }
 }
 
-void OnSignal(int sig) {
-  char line[128];
+void OnSignal(int sig, siginfo_t* info, void*) {
+  char line[192];
   snprintf(line, sizeof(line),
-           "OS2EXIT %s (%d) arrived on thread %lu, default action ends the "
-           "process; stack:\n",
-           SignalName(sig), sig, CurrentTid());
+           "OS2EXIT %s (%d) arrived on thread %lu from pid %d (si_code %d), "
+           "default action ends the process; stack:\n",
+           SignalName(sig), sig, CurrentTid(), info ? info->si_pid : -1,
+           info ? info->si_code : 0);
   Write(line);
   WriteStack("signal");
   signal(sig, SIG_DFL);
   raise(sig);
+}
+
+// Logs the signals that are not at their default action (a handler, or
+// ignored), other than our own handler.
+void WriteSignalDispositions(const char* when) {
+  char line[640];
+  int used = snprintf(line, sizeof(line),
+                      "OS2EXIT signals not at default %s:", when);
+  for (int sig = 1; sig < NSIG && used < static_cast<int>(sizeof(line)) - 40;
+       ++sig) {
+    struct sigaction current;
+    if (sigaction(sig, nullptr, &current) != 0) {
+      continue;
+    }
+    const bool ours = (current.sa_flags & SA_SIGINFO) &&
+                      current.sa_sigaction == OnSignal;
+    if (ours || current.sa_handler == SIG_DFL) {
+      continue;
+    }
+    used += snprintf(line + used, sizeof(line) - used, " %s=%s",
+                     SignalName(sig),
+                     current.sa_handler == SIG_IGN ? "ignored" : "handler");
+  }
+  snprintf(line + used, sizeof(line) - used, "\n");
+  Write(line);
 }
 
 VOID APIENTRY OnExitList(ULONG term_code) {
@@ -258,34 +296,20 @@ void InstallExitTracer(const std::string& process_type) {
   _beginthread(WatcherThread, nullptr, 64 * 1024, nullptr);
   // Order 0x10: run before most other exit-list routines.
   DosExitList(EXLST_ADD | (0x10 << 8), OnExitList);
-  // SIGPIPE is left alone: WebEngineContext ignores it. Faults (SIGSEGV,
-  // SIGILL, SIGFPE, SIGBUS) are left to the trap handlers.
-  const int signals[] = {
-      SIGHUP, SIGINT,
-#ifdef SIGBREAK
-      SIGBREAK,
-#endif
-      SIGQUIT, SIGABRT, SIGALRM, SIGTERM, SIGUSR1, SIGUSR2,
-#ifdef SIGXCPU
-      SIGXCPU,
-#endif
-#ifdef SIGXFSZ
-      SIGXFSZ,
-#endif
-#ifdef SIGVTALRM
-      SIGVTALRM,
-#endif
-#ifdef SIGPROF
-      SIGPROF,
-#endif
-  };
-  for (int sig : signals) {
+  for (int sig = 1; sig < NSIG; ++sig) {
     struct sigaction current;
-    if (sigaction(sig, nullptr, &current) == 0 &&
-        current.sa_handler == SIG_DFL) {
-      signal(sig, OnSignal);
+    if (!IsTracedSignal(sig) || sigaction(sig, nullptr, &current) != 0 ||
+        current.sa_handler != SIG_DFL) {
+      continue;
     }
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_sigaction = OnSignal;
+    action.sa_flags = SA_SIGINFO;
+    sigemptyset(&action.sa_mask);
+    sigaction(sig, &action, nullptr);
   }
+  WriteSignalDispositions("at start");
 }
 
 }  // namespace base::os2
