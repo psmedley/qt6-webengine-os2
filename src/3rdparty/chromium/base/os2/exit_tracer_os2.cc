@@ -15,8 +15,6 @@
 //    outside this module, such as kLIBC, Qt or the application),
 //  - kill() calls from this module (any process), with the stack when they
 //    target this process (a SIGKILL ends it with no other trace),
-//  - optionally (QTWEBENGINE_OS2_EXIT_DUMP), one process dump at the first
-//    unexplained exit, refused kill() or kill() of the calling process,
 //  - the process ended any other way (OS/2 exit list: DosExit, _exit(),
 //    DosKillProcess from another process, an unhandled trap).
 // Writes go straight to handle 2 with DosWrite: these paths may run while
@@ -46,8 +44,6 @@ namespace {
 
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_exit_called{false};
-std::atomic<bool> g_underscore_exit_called{false};
-std::atomic<bool> g_dumped{false};
 
 void Write(const char* text) {
   ULONG written = 0;
@@ -59,46 +55,6 @@ ULONG CurrentTid() {
   PPIB pib = nullptr;
   DosGetInfoBlocks(&tib, &pib);
   return tib && tib->tib_ptib2 ? tib->tib_ptib2->tib2_ultid : 0;
-}
-
-// With QTWEBENGINE_OS2_EXIT_DUMP set, takes one process dump of this
-// process (the first event only): with the command in
-// QTWEBENGINE_OS2_HANGDUMP_CMD (run by cmd.exe, "%p" becomes the process
-// id, e.g. "pdumpctl f d dooble c:\Dumps"), else, or when that command
-// cannot be started, with DosDumpProcess().
-void MaybeDump(const char* why) {
-  if (!getenv("QTWEBENGINE_OS2_EXIT_DUMP") || g_dumped.exchange(true)) {
-    return;
-  }
-  const int pid = getpid();
-  char line[512];
-  const char* cmd_env = getenv("QTWEBENGINE_OS2_HANGDUMP_CMD");
-  if (cmd_env && *cmd_env) {
-    char cmd[400];
-    size_t out = 0;
-    for (const char* in = cmd_env; *in && out + 12 < sizeof(cmd); ++in) {
-      if (in[0] == '%' && in[1] == 'p') {
-        out += snprintf(cmd + out, sizeof(cmd) - out, "%d", pid);
-        ++in;
-      } else {
-        cmd[out++] = *in;
-      }
-    }
-    cmd[out] = 0;
-    snprintf(line, sizeof(line), "OS2EXIT dump (%s): running %s\n", why, cmd);
-    Write(line);
-    const int rc = spawnlp(P_WAIT, "cmd.exe", "cmd.exe", "/c", cmd, nullptr);
-    snprintf(line, sizeof(line), "OS2EXIT dump command returned %d\n", rc);
-    Write(line);
-    if (rc != -1) {
-      return;
-    }
-  }
-  const ULONG rc = DosDumpProcess(DDP_PERFORMPROCDUMP, 0, pid);
-  snprintf(line, sizeof(line),
-           "OS2EXIT dump (%s): DosDumpProcess(pid %d) rc=%lu\n", why, pid,
-           static_cast<unsigned long>(rc));
-  Write(line);
 }
 
 // Return addresses on this thread's stack: every dword between here and
@@ -204,11 +160,6 @@ ULONG APIENTRY OnWatcherException(PEXCEPTIONREPORTRECORD report,
   if (context_rc == NO_ERROR && context.ctx_RegEsp) {
     const uintptr_t esp = context.ctx_RegEsp;
     WriteStackRange("ender", esp, CommittedEnd(esp, 256 * 1024));
-  }
-  // Not for the normal ways out (exit(), our _exit()), which log their
-  // own caller: only for an exit nothing else explains.
-  if (!g_exit_called.load() && !g_underscore_exit_called.load()) {
-    MaybeDump("process ending");
   }
   if (suspend_rc == NO_ERROR) {
     DosResumeThread(tid);
@@ -346,7 +297,6 @@ void InstallExitTracer(const std::string& process_type) {
 // from inside this module: with the tracer installed it logs the caller's
 // stack, then it hands over to kLIBC's own _exit() in LIBCN0.
 extern "C" void _exit(int code) {
-  base::os2::g_underscore_exit_called.store(true);
   if (base::os2::g_installed.load()) {
     char line[96];
     snprintf(line, sizeof(line),
@@ -395,7 +345,6 @@ extern "C" int kill(pid_t pid, int sig) {
              static_cast<int>(pid), sig);
     base::os2::Write(line);
     base::os2::WriteStack("kill");
-    base::os2::MaybeDump("refused kill");
     errno = EINVAL;
     return -1;
   }
@@ -411,7 +360,6 @@ extern "C" int kill(pid_t pid, int sig) {
     base::os2::Write(line);
     if (at_self) {
       base::os2::WriteStack("kill");
-      base::os2::MaybeDump("kill of this process");
     }
   }
   static int (*real_kill)(pid_t, int) = nullptr;
