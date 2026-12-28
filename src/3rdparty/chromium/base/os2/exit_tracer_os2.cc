@@ -10,6 +10,9 @@
 //    see the _exit() definition at the end),
 //  - a signal whose default action ends the process arrived (the handler
 //    logs, then re-raises it with the default action),
+//  - which thread ends the process, with its registers and stack (a watcher
+//    thread catches XCPT_ASYNC_PROCESS_TERMINATE; this also covers code
+//    outside this module, such as kLIBC, Qt or the application),
 //  - the process ended any other way (OS/2 exit list: DosExit, _exit(),
 //    DosKillProcess from another process, an unhandled trap).
 // Writes go straight to handle 2 with DosWrite: these paths may run while
@@ -17,6 +20,7 @@
 
 #include "base/os2/exit_tracer_os2.h"
 
+#include <process.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -51,15 +55,8 @@ ULONG CurrentTid() {
 // Return addresses on this thread's stack: every dword between here and
 // the stack top that points into an executable object of a loaded module.
 // Stale values show up too, but the innermost real callers come first.
-void WriteStack(const char* tag) {
-  PTIB tib = nullptr;
-  PPIB pib = nullptr;
-  if (DosGetInfoBlocks(&tib, &pib) != NO_ERROR || !tib) {
-    return;
-  }
-  char marker = 0;
-  const uintptr_t top = reinterpret_cast<uintptr_t>(tib->tib_pstacklimit);
-  uintptr_t p = reinterpret_cast<uintptr_t>(&marker) & ~uintptr_t{3};
+void WriteStackRange(const char* tag, uintptr_t p, uintptr_t top) {
+  p &= ~uintptr_t{3};
   char line[CCHMAXPATH + 96];
   int found = 0;
   for (; p + 4 <= top && found < 40; p += 4) {
@@ -90,6 +87,88 @@ void WriteStack(const char* tag) {
              static_cast<unsigned long>(offset));
     Write(line);
     ++found;
+  }
+}
+
+void WriteStack(const char* tag) {
+  PTIB tib = nullptr;
+  PPIB pib = nullptr;
+  if (DosGetInfoBlocks(&tib, &pib) != NO_ERROR || !tib) {
+    return;
+  }
+  char marker = 0;
+  WriteStackRange(tag, reinterpret_cast<uintptr_t>(&marker),
+                  reinterpret_cast<uintptr_t>(tib->tib_pstacklimit));
+}
+
+// End of the committed memory that starts at |p| (a thread's stack above
+// its ESP), at most |limit| bytes on.
+uintptr_t CommittedEnd(uintptr_t p, uintptr_t limit) {
+  const uintptr_t end = p + limit;
+  while (p < end) {
+    ULONG size = end - p;
+    ULONG flags = 0;
+    if (DosQueryMem(reinterpret_cast<PVOID>(p), &size, &flags) != NO_ERROR ||
+        !(flags & PAG_COMMIT) || !(flags & PAG_READ) || !size) {
+      break;
+    }
+    p += size;
+  }
+  return p < end ? p : end;
+}
+
+// When any thread ends the process (DosExit(EXIT_PROCESS), also from code
+// outside this module such as kLIBC, Qt or the application, or when thread
+// 1 ends), every other thread gets XCPT_ASYNC_PROCESS_TERMINATE with the id
+// of that thread. This otherwise idle thread catches it, then suspends that
+// thread and logs its registers and stack.
+ULONG APIENTRY OnWatcherException(PEXCEPTIONREPORTRECORD report,
+                                  PEXCEPTIONREGISTRATIONRECORD,
+                                  PCONTEXTRECORD,
+                                  PVOID) {
+  if (report->ExceptionNum != XCPT_ASYNC_PROCESS_TERMINATE) {
+    return XCPT_CONTINUE_SEARCH;
+  }
+  const TID tid = static_cast<TID>(report->ExceptionInfo[0]);
+  char line[160];
+  snprintf(line, sizeof(line),
+           "OS2EXIT thread %lu is ending the process (seen by the watcher "
+           "thread %lu)\n",
+           static_cast<unsigned long>(tid), CurrentTid());
+  Write(line);
+  if (tid == CurrentTid()) {
+    return XCPT_CONTINUE_SEARCH;
+  }
+  const APIRET suspend_rc = DosSuspendThread(tid);
+  CONTEXTRECORD context;
+  memset(&context, 0, sizeof(context));
+  context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+  const APIRET context_rc = DosQueryThreadContext(tid, CONTEXT_FULL, &context);
+  snprintf(line, sizeof(line),
+           "OS2EXIT thread %lu: suspend rc=%lu context rc=%lu eip=%08lx "
+           "esp=%08lx ebp=%08lx; stack:\n",
+           static_cast<unsigned long>(tid),
+           static_cast<unsigned long>(suspend_rc),
+           static_cast<unsigned long>(context_rc), context.ctx_RegEip,
+           context.ctx_RegEsp, context.ctx_RegEbp);
+  Write(line);
+  if (context_rc == NO_ERROR && context.ctx_RegEsp) {
+    const uintptr_t esp = context.ctx_RegEsp;
+    WriteStackRange("ender", esp, CommittedEnd(esp, 256 * 1024));
+  }
+  if (suspend_rc == NO_ERROR) {
+    DosResumeThread(tid);
+  }
+  return XCPT_CONTINUE_SEARCH;
+}
+
+void WatcherThread(void*) {
+  EXCEPTIONREGISTRATIONRECORD registration = {nullptr, OnWatcherException};
+  DosSetExceptionHandler(&registration);
+  HEV never = NULLHANDLE;
+  DosCreateEventSem(nullptr, &never, 0, FALSE);
+  for (;;) {
+    DosWaitEventSem(never, SEM_INDEFINITE_WAIT);
   }
 }
 
@@ -170,12 +249,14 @@ void InstallExitTracer(const std::string& process_type) {
     return;
   }
   atexit(OnExit);
+  // A kLIBC thread, so snprintf() and friends work on it.
+  _beginthread(WatcherThread, nullptr, 64 * 1024, nullptr);
   // Order 0x10: run before most other exit-list routines.
   DosExitList(EXLST_ADD | (0x10 << 8), OnExitList);
   // SIGPIPE is left alone: WebEngineContext ignores it. Faults (SIGSEGV,
   // SIGILL, SIGFPE, SIGBUS) are left to the trap handlers.
   const int signals[] = {
-      SIGHUP, SIGQUIT, SIGABRT, SIGALRM, SIGTERM, SIGUSR1, SIGUSR2,
+      SIGHUP, SIGINT, SIGQUIT, SIGABRT, SIGALRM, SIGTERM, SIGUSR1, SIGUSR2,
 #ifdef SIGXCPU
       SIGXCPU,
 #endif
