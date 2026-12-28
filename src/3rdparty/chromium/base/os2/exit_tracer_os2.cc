@@ -13,6 +13,8 @@
 //  - which thread ends the process, with its registers and stack (a watcher
 //    thread catches XCPT_ASYNC_PROCESS_TERMINATE; this also covers code
 //    outside this module, such as kLIBC, Qt or the application),
+//  - kill() calls from this module (any process), with the stack when they
+//    target this process (a SIGKILL ends it with no other trace),
 //  - the process ended any other way (OS/2 exit list: DosExit, _exit(),
 //    DosKillProcess from another process, an unhandled trap).
 // Writes go straight to handle 2 with DosWrite: these paths may run while
@@ -28,6 +30,9 @@
 #include <string.h>
 
 #include <atomic>
+
+#include <errno.h>
+#include <sys/types.h>
 
 #include <unistd.h>
 
@@ -256,7 +261,11 @@ void InstallExitTracer(const std::string& process_type) {
   // SIGPIPE is left alone: WebEngineContext ignores it. Faults (SIGSEGV,
   // SIGILL, SIGFPE, SIGBUS) are left to the trap handlers.
   const int signals[] = {
-      SIGHUP, SIGINT, SIGQUIT, SIGABRT, SIGALRM, SIGTERM, SIGUSR1, SIGUSR2,
+      SIGHUP, SIGINT,
+#ifdef SIGBREAK
+      SIGBREAK,
+#endif
+      SIGQUIT, SIGABRT, SIGALRM, SIGTERM, SIGUSR1, SIGUSR2,
 #ifdef SIGXCPU
       SIGXCPU,
 #endif
@@ -313,4 +322,60 @@ extern "C" void _exit(int code) {
   DosExit(EXIT_PROCESS, static_cast<ULONG>(code));
   for (;;) {
   }
+}
+
+// kLIBC delivers a signal to its target as an exception on thread 1, whose
+// handler then applies the default action: for SIGKILL, which no handler
+// can catch, that ends the process with termination code 0 and no trace.
+// This definition takes the place of kLIBC's kill() for calls from inside
+// this module. It refuses pid <= 0 (a process group or all processes). With
+// QTWEBENGINE_OS2_EXIT_TRACE set (in any process) it logs each call, with
+// the stack when it targets this process, then hands over to kLIBC's kill()
+// in LIBCN0.
+extern "C" int kill(pid_t pid, int sig) {
+  static const bool trace = getenv("QTWEBENGINE_OS2_EXIT_TRACE") != nullptr;
+  // Chromium only ever signals single child processes. pid 0 (an unset
+  // ProcessHandle) or a negative pid would signal a whole process group,
+  // the browser included, or every process: refuse it, always.
+  if (pid <= 0) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "OS2EXIT pid %d thread %lu: refused kill(%d, %d); stack:\n",
+             static_cast<int>(getpid()), base::os2::CurrentTid(),
+             static_cast<int>(pid), sig);
+    base::os2::Write(line);
+    base::os2::WriteStack("kill");
+    errno = EINVAL;
+    return -1;
+  }
+  if (trace) {
+    const pid_t self = getpid();
+    const bool at_self = pid == self;
+    char line[160];
+    snprintf(line, sizeof(line),
+             "OS2EXIT pid %d thread %lu: kill(%d, %d)%s\n",
+             static_cast<int>(self), base::os2::CurrentTid(),
+             static_cast<int>(pid), sig,
+             at_self ? " TARGETS THIS PROCESS; stack:" : "");
+    base::os2::Write(line);
+    if (at_self) {
+      base::os2::WriteStack("kill");
+    }
+  }
+  static int (*real_kill)(pid_t, int) = nullptr;
+  if (!real_kill) {
+    HMODULE libc = NULLHANDLE;
+    PFN proc = nullptr;
+    if (DosQueryModuleHandle(const_cast<char*>("LIBCN0"), &libc) ==
+            NO_ERROR &&
+        DosQueryProcAddr(libc, 0, const_cast<char*>("__std_kill"), &proc) ==
+            NO_ERROR) {
+      real_kill = reinterpret_cast<int (*)(pid_t, int)>(proc);
+    }
+  }
+  if (!real_kill) {
+    errno = ENOSYS;
+    return -1;
+  }
+  return real_kill(pid, sig);
 }
