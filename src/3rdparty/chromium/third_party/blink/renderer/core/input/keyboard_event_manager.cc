@@ -40,6 +40,10 @@
 #include "third_party/blink/renderer/platform/windows_keyboard_codes.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
 
+#include <stdlib.h>
+
+#include "base/logging.h"
+
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
 #elif BUILDFLAG(IS_MAC)
@@ -47,6 +51,19 @@
 #endif
 
 namespace blink {
+
+#if BUILDFLAG(IS_OS2)
+// QTWEBENGINE_OS2_KEYSCROLL_LOG: trace how a key press becomes (or fails to
+// become) a scroll, to find why arrows and Home/End do not scroll.
+static bool KeyScrollLogEnabled() {
+  static const bool enabled = getenv("QTWEBENGINE_OS2_KEYSCROLL_LOG");
+  return enabled;
+}
+#define OS2_KEYSCROLL_LOG() \
+  LOG_IF(WARNING, KeyScrollLogEnabled()) << "OS2KEYSCROLL "
+#else
+#define OS2_KEYSCROLL_LOG() EAT_STREAM_PARAMETERS
+#endif
 
 namespace {
 
@@ -203,6 +220,13 @@ bool KeyboardEventManager::HandleAccessKey(const WebKeyboardEvent& evt) {
 WebInputEventResult KeyboardEventManager::KeyEvent(
     const WebKeyboardEvent& initial_key_event) {
   base::AutoReset<bool> is_handling_key_event(&is_handling_key_event_, true);
+  OS2_KEYSCROLL_LOG() << "KeyEvent type="
+                      << WebInputEvent::GetName(initial_key_event.GetType())
+                      << " windows_key_code=" << initial_key_event.windows_key_code
+                      << " dom_key=" << initial_key_event.dom_key
+                      << " dom_code=" << initial_key_event.dom_code
+                      << " modifiers=" << initial_key_event.GetModifiers()
+                      << " is_system_key=" << initial_key_event.is_system_key;
   if (initial_key_event.windows_key_code == VK_CAPITAL)
     CapsLockStateMayHaveChanged();
 
@@ -417,9 +441,15 @@ void KeyboardEventManager::DefaultKeyboardEventHandler(
     KeyboardEvent* event,
     Node* possible_focused_node) {
   if (event->type() == event_type_names::kKeydown) {
+    OS2_KEYSCROLL_LOG() << "default keydown key=" << event->key()
+                        << " keyCode=" << event->keyCode()
+                        << " default_handled_before_editor="
+                        << event->DefaultHandled();
     frame_->GetEditor().HandleKeyboardEvent(event);
-    if (event->DefaultHandled())
+    if (event->DefaultHandled()) {
+      OS2_KEYSCROLL_LOG() << "editor handled keyCode=" << event->keyCode();
       return;
+    }
 
     // Do not perform the default action when inside a IME composition context.
     // TODO(dtapuska): Replace this with isComposing support. crbug.com/625686
@@ -514,6 +544,7 @@ void KeyboardEventManager::DefaultArrowEventHandler(
   ExecutionContext* context = frame_->GetDocument()->GetExecutionContext();
   if (RuntimeEnabledFeatures::FocusgroupEnabled(context) &&
       FocusgroupController::HandleArrowKeyboardEvent(event, frame_)) {
+    OS2_KEYSCROLL_LOG() << "focusgroup handled keyCode=" << event->keyCode();
     event->SetDefaultHandled();
     return;
   }
@@ -523,33 +554,47 @@ void KeyboardEventManager::DefaultArrowEventHandler(
       !IsPageUpOrDownKeyEvent(event->keyCode(), event->GetModifiers())) {
     if (page->GetSpatialNavigationController().HandleArrowKeyboardEvent(
             event)) {
+      OS2_KEYSCROLL_LOG() << "spatial navigation handled keyCode="
+                          << event->keyCode();
       event->SetDefaultHandled();
       return;
     }
   }
 
-  if (event->KeyEvent() && event->KeyEvent()->is_system_key)
+  if (event->KeyEvent() && event->KeyEvent()->is_system_key) {
+    OS2_KEYSCROLL_LOG() << "system key, no scroll, keyCode="
+                        << event->keyCode();
     return;
+  }
 
   mojom::blink::ScrollDirection scroll_direction;
   ui::ScrollGranularity scroll_granularity;
   WebFeature scroll_use_uma;
   if (!MapKeyCodeForScroll(event->keyCode(), event->GetModifiers(),
                            &scroll_direction, &scroll_granularity,
-                           &scroll_use_uma))
+                           &scroll_use_uma)) {
+    OS2_KEYSCROLL_LOG() << "not a scroll key: keyCode=" << event->keyCode()
+                        << " modifiers=" << event->GetModifiers();
     return;
+  }
+  OS2_KEYSCROLL_LOG() << "scroll keyCode=" << event->keyCode()
+                      << " direction=" << static_cast<int>(scroll_direction)
+                      << " granularity="
+                      << static_cast<int>(scroll_granularity);
 
   // See KeyboardEventManager::DefaultSpaceEventHandler for the reason for
   // this Clear.
   scrollend_event_target_.Clear();
   if (scroll_manager_->BubblingScroll(scroll_direction, scroll_granularity,
                                       nullptr, possible_focused_node, true)) {
+    OS2_KEYSCROLL_LOG() << "scrolled keyCode=" << event->keyCode();
     UseCounter::Count(frame_->GetDocument(), scroll_use_uma);
     last_scrolling_keycode_ = event->keyCode();
     has_pending_scrollend_on_key_up_ = true;
     event->SetDefaultHandled();
     return;
   }
+  OS2_KEYSCROLL_LOG() << "nothing scrolled for keyCode=" << event->keyCode();
 }
 
 void KeyboardEventManager::DefaultTabEventHandler(KeyboardEvent* event) {
@@ -674,3 +719,5 @@ WebInputEvent::Modifiers KeyboardEventManager::GetCurrentModifierState() {
 }
 
 }  // namespace blink
+
+#undef OS2_KEYSCROLL_LOG

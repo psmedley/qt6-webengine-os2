@@ -23,7 +23,26 @@
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "ui/gfx/geometry/point_conversions.h"
 
+#include <stdlib.h>
+
+#include "base/logging.h"
+#include "build/build_config.h"
+
 namespace blink {
+
+#if BUILDFLAG(IS_OS2)
+namespace {
+// See QTWEBENGINE_OS2_KEYSCROLL_LOG in keyboard_event_manager.cc.
+bool KeyScrollLogOn() {
+  static const bool enabled = getenv("QTWEBENGINE_OS2_KEYSCROLL_LOG");
+  return enabled;
+}
+}  // namespace
+#define OS2_KEYSCROLL_LOG_IF(on) \
+  LOG_IF(WARNING, (on) && KeyScrollLogOn()) << "OS2KEYSCROLL "
+#else
+#define OS2_KEYSCROLL_LOG_IF(on) EAT_STREAM_PARAMETERS
+#endif
 
 ScrollManager::ScrollManager(LocalFrame& frame) : frame_(frame) {
   Clear();
@@ -206,6 +225,10 @@ bool ScrollManager::LogicalScroll(mojom::blink::ScrollDirection direction,
   Deque<DOMNodeId> scroll_chain;
   RecomputeScrollChain(*node, scroll_chain,
                        /* is_autoscroll */ false);
+  OS2_KEYSCROLL_LOG_IF(scrolling_via_key)
+      << "LogicalScroll start=" << node->DebugName()
+      << " granularity=" << static_cast<int>(granularity)
+      << " chain length=" << scroll_chain.size();
 
   while (!scroll_chain.empty()) {
     Node* scroll_chain_node = DOMNodeIds::NodeForId(scroll_chain.TakeLast());
@@ -228,18 +251,21 @@ bool ScrollManager::LogicalScroll(mojom::blink::ScrollDirection direction,
     switch (granularity) {
       case ui::ScrollGranularity::kScrollByLine: {
         if (scrollable_area->SnapForDirection(physical_direction)) {
+          OS2_KEYSCROLL_LOG_IF(scrolling_via_key) << "  snapped (line)";
           return true;
         }
         break;
       }
       case ui::ScrollGranularity::kScrollByPage: {
         if (scrollable_area->SnapForPageScroll(physical_direction)) {
+          OS2_KEYSCROLL_LOG_IF(scrolling_via_key) << "  snapped (page)";
           return true;
         }
         break;
       }
       case ui::ScrollGranularity::kScrollByDocument: {
         if (scrollable_area->SnapForDocumentScroll(physical_direction)) {
+          OS2_KEYSCROLL_LOG_IF(scrolling_via_key) << "  snapped (document)";
           return true;
         }
         break;
@@ -285,8 +311,22 @@ bool ScrollManager::LogicalScroll(mojom::blink::ScrollDirection direction,
         WrapWeakPersistent(
             &(frame_->GetEventHandler().GetKeyboardEventManager())),
         scrolling_via_key));
+    OS2_KEYSCROLL_LOG_IF(scrolling_via_key)
+        << "  box=" << box->DebugName()
+        << " root_viewport=" << scrollable_area->IsRootFrameViewport()
+        << " offset=" << scrollable_area->GetScrollOffset().ToString()
+        << " min=" << scrollable_area->MinimumScrollOffset().ToString()
+        << " max=" << scrollable_area->MaximumScrollOffset().ToString()
+        << " step_y=" << scrollable_area->ScrollStep(granularity,
+                                                    kVerticalScrollbar)
+        << " user_scrollable_y="
+        << scrollable_area->UserInputScrollable(kVerticalScrollbar)
+        << " animator=" << scrollable_area->ScrollAnimatorEnabled();
     ScrollResult result = scrollable_area->UserScroll(
         granularity, ToScrollDelta(physical_direction, 1), std::move(callback));
+    OS2_KEYSCROLL_LOG_IF(scrolling_via_key)
+        << "  result did_scroll_y=" << result.did_scroll_y
+        << " unused_y=" << result.unused_scroll_delta_y;
 
     if (result.DidScroll())
       return true;
@@ -343,3 +383,5 @@ void ScrollManager::SetResizeScrollableArea(PaintLayer* layer, gfx::Point p) {
 }
 
 }  // namespace blink
+
+#undef OS2_KEYSCROLL_LOG_IF
