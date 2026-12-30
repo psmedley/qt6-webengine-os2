@@ -13,7 +13,9 @@ namespace base::os2 {
 
 // In the browser process, logs how the process ends (exit() and its caller,
 // a terminating signal, a kill from another process, a trap). Opt-in: only
-// when QTWEBENGINE_OS2_EXIT_TRACE is set.
+// when QTWEBENGINE_OS2_EXIT_TRACE is set. Always, in the browser process: an
+// application's handlers for SIGSEGV, SIGILL, SIGFPE and SIGBUS are reset to
+// the default, so crashes give a trap report instead of a silent exit.
 BASE_EXPORT void InstallExitTracer(const std::string& process_type);
 
 }  // namespace base::os2

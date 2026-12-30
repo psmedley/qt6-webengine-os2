@@ -381,9 +381,31 @@ VOID APIENTRY OnExitList(ULONG term_code) {
 
 }  // namespace
 
+// Always on, in the browser process: an application handler for a fault
+// signal (Dooble's main() installs one that only calls _Exit(signal)) turns
+// every crash into a silent exit with no trap report. Put the default back
+// for those, so kLIBC reports the trap and exceptq writes a .TRP file.
+// Handlers for other signals (SIGINT, SIGTERM, SIGABRT) are left alone.
+void RestoreDefaultFaultSignals() {
+  static const int kFaultSignals[] = {SIGSEGV, SIGILL, SIGFPE, SIGBUS};
+  for (const int sig : kFaultSignals) {
+    struct sigaction current;
+    if (sigaction(sig, nullptr, &current) == 0 &&
+        current.sa_handler != SIG_DFL && current.sa_handler != SIG_IGN) {
+      signal(sig, SIG_DFL);
+    }
+  }
+}
+
 void InstallExitTracer(const std::string& process_type) {
-  if (!process_type.empty() || !getenv("QTWEBENGINE_OS2_EXIT_TRACE")) {
-    return;  // Opt-in, and browser process only.
+  if (!process_type.empty()) {
+    return;  // Browser process only.
+  }
+  if (!getenv("QTWEBENGINE_OS2_EXIT_TRACE")) {
+    // Not tracing: no logging, but still let crashes be reported. (With the
+    // trace on, the handlers are wrapped below instead, which logs first.)
+    RestoreDefaultFaultSignals();
+    return;
   }
   if (g_installed.exchange(true)) {
     return;
