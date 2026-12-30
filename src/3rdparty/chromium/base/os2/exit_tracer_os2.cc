@@ -11,7 +11,10 @@
 //  - a signal whose default action ends the process arrived, with the
 //    sender's pid (the handler logs, then re-raises it with the default
 //    action; kLIBC then ends the process with DosExit(EXIT_PROCESS, 127)),
-//  - which signals have a handler or are ignored, at start and at the end,
+//  - which signals have a handler or are ignored, at start and at the end;
+//    a handler installed earlier (Dooble's main() has one that only calls
+//    _Exit(signal)) is wrapped: the signal is logged first, and for fault
+//    signals the handler is skipped so the trap reaches POPUPLOG/exceptq,
 //  - which thread ends the process, with its registers and stack (a watcher
 //    thread catches XCPT_ASYNC_PROCESS_TERMINATE; this also covers code
 //    outside this module, such as kLIBC, Qt or the application),
@@ -237,6 +240,71 @@ void OnSignal(int sig, siginfo_t* info, void*) {
   raise(sig);
 }
 
+// Writes "MODULE:obj+offset" for |address| into |out|, or "?".
+void DescribeAddress(uintptr_t address, char* out, size_t size) {
+  HMODULE hmod = NULLHANDLE;
+  ULONG obj = 0;
+  ULONG offset = 0;
+  char module[CCHMAXPATH] = "";
+  if (address &&
+      DosQueryModFromEIP(&hmod, &obj, sizeof(module), module, &offset,
+                         address) == NO_ERROR &&
+      module[0]) {
+    snprintf(out, size, "%s:%lu+%lx", module,
+             static_cast<unsigned long>(obj + 1),
+             static_cast<unsigned long>(offset));
+  } else {
+    snprintf(out, size, "?");
+  }
+}
+
+bool IsFaultSignal(int sig) {
+  return sig == SIGSEGV || sig == SIGILL || sig == SIGFPE || sig == SIGBUS ||
+         sig == SIGTRAP;
+}
+
+// Handlers that were installed before the tracer (by the application, e.g.
+// Dooble's main() installs one for SIGABRT, SIGFPE, SIGILL, SIGINT, SIGSEGV
+// and SIGTERM that only calls _Exit(signal), which ends the process with
+// no trace at all, real faults included).
+struct sigaction g_previous[NSIG];
+
+void OnForeignSignal(int sig, siginfo_t* info, void* context) {
+  char handler[CCHMAXPATH + 32];
+  const struct sigaction& previous = g_previous[sig];
+  DescribeAddress(
+      (previous.sa_flags & SA_SIGINFO)
+          ? reinterpret_cast<uintptr_t>(previous.sa_sigaction)
+          : reinterpret_cast<uintptr_t>(previous.sa_handler),
+      handler, sizeof(handler));
+  char fault[CCHMAXPATH + 32];
+  DescribeAddress(info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0,
+                  fault, sizeof(fault));
+  char line[CCHMAXPATH * 2 + 256];
+  snprintf(line, sizeof(line),
+           "OS2EXIT %s (%d) arrived on thread %lu from pid %d (si_code %d, "
+           "si_addr %p %s); the application's handler at %s %s; stack:\n",
+           SignalName(sig), sig, CurrentTid(), info ? info->si_pid : -1,
+           info ? info->si_code : 0, info ? info->si_addr : nullptr, fault,
+           handler,
+           IsFaultSignal(sig) ? "is skipped so the fault reaches the trap "
+                                "handlers (POPUPLOG, exceptq)"
+                              : "runs next");
+  Write(line);
+  WriteStack("signal");
+  if (IsFaultSignal(sig)) {
+    // Back to kLIBC's default, then return: a real fault happens again on
+    // the same instruction and now ends as a normal trap with a report.
+    signal(sig, SIG_DFL);
+    return;
+  }
+  if (previous.sa_flags & SA_SIGINFO) {
+    previous.sa_sigaction(sig, info, context);
+  } else if (previous.sa_handler != SIG_DFL && previous.sa_handler != SIG_IGN) {
+    previous.sa_handler(sig);
+  }
+}
+
 // Logs the signals that are not at their default action (a handler, or
 // ignored), other than our own handler.
 void WriteSignalDispositions(const char* when) {
@@ -250,7 +318,8 @@ void WriteSignalDispositions(const char* when) {
       continue;
     }
     const bool ours = (current.sa_flags & SA_SIGINFO) &&
-                      current.sa_sigaction == OnSignal;
+                      (current.sa_sigaction == OnSignal ||
+                       current.sa_sigaction == OnForeignSignal);
     if (ours || current.sa_handler == SIG_DFL) {
       continue;
     }
@@ -296,20 +365,30 @@ void InstallExitTracer(const std::string& process_type) {
   _beginthread(WatcherThread, nullptr, 64 * 1024, nullptr);
   // Order 0x10: run before most other exit-list routines.
   DosExitList(EXLST_ADD | (0x10 << 8), OnExitList);
+  WriteSignalDispositions("at start");
   for (int sig = 1; sig < NSIG; ++sig) {
-    struct sigaction current;
-    if (!IsTracedSignal(sig) || sigaction(sig, nullptr, &current) != 0 ||
-        current.sa_handler != SIG_DFL) {
+    if (sig == SIGKILL || sig == SIGSTOP) {
       continue;
+    }
+    struct sigaction current;
+    if (sigaction(sig, nullptr, &current) != 0 ||
+        current.sa_handler == SIG_IGN) {
+      continue;
+    }
+    const bool is_default = current.sa_handler == SIG_DFL;
+    if (is_default && !IsTracedSignal(sig)) {
+      continue;
+    }
+    if (!is_default) {
+      g_previous[sig] = current;
     }
     struct sigaction action;
     memset(&action, 0, sizeof(action));
-    action.sa_sigaction = OnSignal;
+    action.sa_sigaction = is_default ? OnSignal : OnForeignSignal;
     action.sa_flags = SA_SIGINFO;
     sigemptyset(&action.sa_mask);
     sigaction(sig, &action, nullptr);
   }
-  WriteSignalDispositions("at start");
 }
 
 }  // namespace base::os2
