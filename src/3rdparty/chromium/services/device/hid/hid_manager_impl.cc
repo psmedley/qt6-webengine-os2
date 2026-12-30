@@ -25,8 +25,13 @@ HidManagerImpl::HidManagerImpl() {
   else
     hid_service_ = HidService::Create();
 
-  DCHECK(hid_service_);
-  hid_service_observation_.Observe(hid_service_.get());
+  // HidService::Create() returns nullptr on platforms without a HID
+  // backend (OS/2). LinkedIn's login page asks for HID devices: observing a
+  // null service crashed the browser process. Without a service there are
+  // no devices and no connections.
+  if (hid_service_) {
+    hid_service_observation_.Observe(hid_service_.get());
+  }
 }
 
 HidManagerImpl::~HidManagerImpl() {}
@@ -50,12 +55,20 @@ void HidManagerImpl::AddReceiver(
 void HidManagerImpl::GetDevicesAndSetClient(
     mojo::PendingAssociatedRemote<mojom::HidManagerClient> client,
     GetDevicesCallback callback) {
+  if (!hid_service_) {
+    CreateDeviceList(std::move(callback), std::move(client), {});
+    return;
+  }
   hid_service_->GetDevices(base::BindOnce(
       &HidManagerImpl::CreateDeviceList, weak_factory_.GetWeakPtr(),
       std::move(callback), std::move(client)));
 }
 
 void HidManagerImpl::GetDevices(GetDevicesCallback callback) {
+  if (!hid_service_) {
+    std::move(callback).Run({});
+    return;
+  }
   hid_service_->GetDevices(base::BindOnce(
       &HidManagerImpl::CreateDeviceList, weak_factory_.GetWeakPtr(),
       std::move(callback), mojo::NullAssociatedRemote()));
@@ -80,6 +93,10 @@ void HidManagerImpl::Connect(
     bool allow_protected_reports,
     bool allow_fido_reports,
     ConnectCallback callback) {
+  if (!hid_service_) {
+    std::move(callback).Run(mojo::NullRemote());
+    return;
+  }
   hid_service_->Connect(
       device_guid, allow_protected_reports, allow_fido_reports,
       base::BindOnce(&HidManagerImpl::CreateConnection,
