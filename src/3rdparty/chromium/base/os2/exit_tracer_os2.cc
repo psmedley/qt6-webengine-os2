@@ -11,7 +11,7 @@
 //  - a signal whose default action ends the process arrived, with the
 //    sender's pid (the handler logs, then re-raises it with the default
 //    action; kLIBC then ends the process with DosExit(EXIT_PROCESS, 127)),
-//  - which signals have a handler or are ignored, at start and at the end;
+//  - which signals have a handler or are ignored, at start;
 //    a handler installed earlier (Dooble's main() has one that only calls
 //    _Exit(signal)) is wrapped: the signal is logged first, and for fault
 //    signals the handler is skipped so the trap reaches POPUPLOG/exceptq,
@@ -35,6 +35,7 @@
 #include <string.h>
 
 #include <atomic>
+#include <algorithm>
 #include <iterator>
 
 #include <errno.h>
@@ -68,12 +69,17 @@ ULONG CurrentTid() {
 // Return addresses on this thread's stack: every dword between here and
 // the stack top that points into an executable object of a loaded module.
 // Stale values show up too, but the innermost real callers come first.
-void WriteStackRange(const char* tag, uintptr_t p, uintptr_t top) {
-  p &= ~uintptr_t{3};
+// Logs the code addresses among |count| stack words that were read from
+// |address| on (|words| may be a copy of that stack).
+void WriteStackWords(const char* tag,
+                     const ULONG* words,
+                     size_t count,
+                     uintptr_t address) {
   char line[CCHMAXPATH + 96];
   int found = 0;
-  for (; p + 4 <= top && found < 40; p += 4) {
-    const ULONG value = *reinterpret_cast<const ULONG*>(p);
+  for (size_t i = 0; i < count && found < 40; ++i) {
+    const uintptr_t p = address + i * 4;
+    const ULONG value = words[i];
     if (value < 0x10000) {
       continue;
     }
@@ -102,6 +108,16 @@ void WriteStackRange(const char* tag, uintptr_t p, uintptr_t top) {
     ++found;
   }
 }
+
+void WriteStackRange(const char* tag, uintptr_t p, uintptr_t top) {
+  p &= ~uintptr_t{3};
+  if (top > p) {
+    WriteStackWords(tag, reinterpret_cast<const ULONG*>(p), (top - p) / 4, p);
+  }
+}
+
+// The ending thread's stack, copied while that thread is suspended.
+ULONG g_ender_stack[16 * 1024];
 
 void WriteStack(const char* tag) {
   PTIB tib = nullptr;
@@ -157,6 +173,25 @@ ULONG APIENTRY OnWatcherException(PEXCEPTIONREPORTRECORD report,
   memset(&context, 0, sizeof(context));
   context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
   const APIRET context_rc = DosQueryThreadContext(tid, CONTEXT_FULL, &context);
+  // While the thread is suspended, do nothing that takes a kLIBC lock: it may
+  // hold one. When it ends the process from a signal it holds the signal
+  // mutex, so sigaction() here blocked for ever, with the thread (Dooble's
+  // PM thread) suspended: the whole desktop hung. Copy its stack with plain
+  // memory reads and system calls only, resume it, then log the copy.
+  // Signal dispositions are not logged at the end for the same reason.
+  size_t count = 0;
+  uintptr_t esp = 0;
+  if (context_rc == NO_ERROR && context.ctx_RegEsp) {
+    esp = context.ctx_RegEsp & ~uintptr_t{3};
+    const uintptr_t top = CommittedEnd(esp, 256 * 1024);
+    if (top > esp) {
+      count = std::min<size_t>((top - esp) / 4, std::size(g_ender_stack));
+      memcpy(g_ender_stack, reinterpret_cast<const void*>(esp), count * 4);
+    }
+  }
+  if (suspend_rc == NO_ERROR) {
+    DosResumeThread(tid);
+  }
   snprintf(line, sizeof(line),
            "OS2EXIT thread %lu: suspend rc=%lu context rc=%lu eip=%08lx "
            "esp=%08lx ebp=%08lx; stack:\n",
@@ -165,14 +200,7 @@ ULONG APIENTRY OnWatcherException(PEXCEPTIONREPORTRECORD report,
            static_cast<unsigned long>(context_rc), context.ctx_RegEip,
            context.ctx_RegEsp, context.ctx_RegEbp);
   Write(line);
-  if (context_rc == NO_ERROR && context.ctx_RegEsp) {
-    const uintptr_t esp = context.ctx_RegEsp;
-    WriteStackRange("ender", esp, CommittedEnd(esp, 256 * 1024));
-  }
-  WriteSignalDispositions("at the end");
-  if (suspend_rc == NO_ERROR) {
-    DosResumeThread(tid);
-  }
+  WriteStackWords("ender", g_ender_stack, count, esp);
   return XCPT_CONTINUE_SEARCH;
 }
 
