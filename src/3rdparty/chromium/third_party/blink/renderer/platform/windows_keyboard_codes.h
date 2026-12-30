@@ -60,6 +60,22 @@
 #undef VK_EXSEL
 #undef VK_EREOF
 #undef VK_PA1
+// These have the same names as Windows keys but other (PM) values: the
+// #ifndef guards below kept the PM ones, so Home, End and the arrow keys
+// reached Blink as 0x14, 0x13, 0x15-0x18 and did not scroll.
+#undef VK_TAB
+#undef VK_SHIFT
+#undef VK_CLEAR
+#undef VK_PAUSE
+#undef VK_SPACE
+#undef VK_END
+#undef VK_HOME
+#undef VK_LEFT
+#undef VK_UP
+#undef VK_RIGHT
+#undef VK_DOWN
+#undef VK_INSERT
+#undef VK_DELETE
 #endif
 
 #define VK_UNKNOWN 0
