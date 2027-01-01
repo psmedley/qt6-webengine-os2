@@ -1041,10 +1041,27 @@ void GpuInit::InitializeInProcess(base::CommandLine* command_line,
   gl_display = gl::init::InitializeGLNoExtensionsOneOff(
       /*init_bindings=*/true,
       /*gpu_preference=*/gl::GpuPreference::kDefault);
+#if BUILDFLAG(IS_OS2)
+  // The GPU thread is a thread of the browser and is not started again. Without
+  // OpenGL go on as with --use-gl=disabled, or pages would be offered a WebGL
+  // that does not exist.
+  auto disable_gl = [&]() {
+    LOG(WARNING) << "OpenGL does not start, WebGL is disabled.";
+    gl::init::ShutdownGL(gl_display, /*due_to_fallback=*/false);
+    gl_display = nullptr;
+    gl::SetGLImplementation(gl::kGLImplementationDisabled);
+    gpu_info_.gl_implementation_parts = gl::GetGLImplementationParts();
+    gpu_feature_info_ = ComputeGpuFeatureInfoWithNoGpu();
+  };
+  if (!gl_display) {
+    disable_gl();
+  }
+#else
   if (!gl_display) {
     VLOG(1) << "gl::init::InitializeGLNoExtensionsOneOff failed";
     return;
   }
+#endif  // BUILDFLAG(IS_OS2)
   bool gl_disabled = gl::GetGLImplementation() == gl::kGLImplementationDisabled;
 
 #if BUILDFLAG(IS_LINUX) || \
@@ -1080,6 +1097,14 @@ void GpuInit::InitializeInProcess(base::CommandLine* command_line,
     }
   }
 
+#if BUILDFLAG(IS_OS2)
+  // There is a display, but no context could be made.
+  if (!gl_disabled && gpu_info_.gl_renderer.empty()) {
+    disable_gl();
+    gl_disabled = true;
+  }
+#endif  // BUILDFLAG(IS_OS2)
+
   if (!gl_disabled) {
     if (!CollectGpuExtraInfo(&gpu_extra_info_, gpu_preferences)) {
       VLOG(1) << "gpu::CollectGpuExtraInfo failed";
@@ -1098,6 +1123,10 @@ void GpuInit::InitializeInProcess(base::CommandLine* command_line,
         gl::init::CreateOffscreenGLSurface(gl_display, gfx::Size());
     if (!default_offscreen_surface_) {
       VLOG(1) << "gl::init::CreateOffscreenGLSurface failed";
+#if BUILDFLAG(IS_OS2)
+      disable_gl();
+      gl_disabled = true;
+#endif  // BUILDFLAG(IS_OS2)
     }
   }
 

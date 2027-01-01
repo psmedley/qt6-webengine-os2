@@ -66,6 +66,7 @@
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/gl/gl_context.h"
+#include "ui/gl/gl_implementation.h"
 #include "ui/gl/gl_surface.h"
 #include "ui/gl/gl_utils.h"
 
@@ -1022,6 +1023,14 @@ void GpuChannel::CreateCommandBuffer(
     responder.set_result(ContextResult::kTransientFailure);
     return;
   }
+
+#if BUILDFLAG(IS_OS2)
+  if (gl::GetGLImplementation() == gl::kGLImplementationNone ||
+      gl::GetGLImplementation() == gl::kGLImplementationDisabled) {
+    LOG(ERROR) << "ContextResult::kFatalFailure: there is no OpenGL";
+    return;
+  }
+#endif  // BUILDFLAG(IS_OS2)
 
   CommandBufferId command_buffer_id =
       CommandBufferIdFromChannelAndRoute(client_id_, route_id);
