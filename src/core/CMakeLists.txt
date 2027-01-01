@@ -196,6 +196,7 @@ foreach(arch ${archs})
                 web_contents_view_qt.cpp web_contents_view_qt.h
                 web_engine_context.cpp web_engine_context.h
                 web_engine_error.cpp web_engine_error.h
+                web_engine_gl_os2.cpp
                 web_engine_library_info.cpp web_engine_library_info.h
                 web_engine_settings.cpp web_engine_settings.h
                 web_event_factory.cpp web_event_factory.h

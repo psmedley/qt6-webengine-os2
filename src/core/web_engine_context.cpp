@@ -112,6 +112,8 @@ namespace QtWebEngineCore {
 // browser_main_parts_qt.cpp: diagnostics for stalled Qt timers.
 void os2SetHeartbeatTimer(QTimer *timer);
 void os2NoteHeartbeat();
+// web_engine_gl_os2.cpp: WebGL is wanted and OSMesa8.dll is there.
+bool os2UseOSMesa();
 }
 #endif
 #include <QGuiApplication>
@@ -192,8 +194,10 @@ static std::string getGLType(const base::CommandLine &cmd)
         return cmd.GetSwitchValueASCII(switches::kUseGL);
 
 #if defined(Q_OS_OS2)
-    // Chromium has no GL implementation on OS/2 (ui/gl/init/gl_factory_os2.cc
-    // allows none), so always use software compositing.
+    // OSMesa8.dll gives OpenGL for WebGL only, pages are always composited in software. So the
+    // backend of Qt Quick does not matter.
+    if (!cmd.HasSwitch(switches::kDisableGpu) && os2UseOSMesa())
+        return gl::kGLImplementationANGLEName;
     return gl::kGLImplementationDisabledName;
 #else
     if (!usingSupportedSGBackend() || cmd.HasSwitch(switches::kDisableGpu))
@@ -224,7 +228,8 @@ static bool isGLTypeSupported(const std::string &glType, bool usingVulkan = fals
 #endif
 
 #if defined(Q_OS_OS2)
-    return glType == gl::kGLImplementationDisabledName;
+    return glType == gl::kGLImplementationDisabledName
+            || (glType == gl::kGLImplementationANGLEName && os2UseOSMesa());
 #endif
 
     if (glType == gl::kGLImplementationANGLEName || glType == gl::kGLImplementationDisabledName)
@@ -834,10 +839,19 @@ WebEngineContext::WebEngineContext()
         if (!parsedCommandLine.HasSwitch(switches::kDisableGpu))
             parsedCommandLine.AppendSwitch(switches::kDisableGpu);
     } else {
+#if defined(Q_OS_OS2)
+        // ANGLE on desktop OpenGL, and no window for the compositor of Chromium.
+        if (!parsedCommandLine.HasSwitch(switches::kUseANGLE))
+            parsedCommandLine.AppendSwitchASCII(switches::kUseANGLE,
+                                                gl::kANGLEImplementationOpenGLName);
+        if (!parsedCommandLine.HasSwitch(switches::kDisableGpuCompositing))
+            parsedCommandLine.AppendSwitch(switches::kDisableGpuCompositing);
+#else
         // Warn on custom --use-gl if hardware rendering is disabled.
         if (!usingSupportedSGBackend())
             qWarning("--use-gl=%s is set with unsupported SceneGraph Backend. Expect troubles!",
                      glType.c_str());
+#endif
 
         if (parsedCommandLine.HasSwitch(switches::kDisableGpu))
             qWarning("--use-gl=%s is set with --disable-gpu. Expect troubles!", glType.c_str());
