@@ -57,17 +57,29 @@ blink::WebPlugin* CreateInternalPlugin(
     return nullptr;
   }
 
-  // Only create the in-process plugin within a PDF renderer.
-  CHECK(IsPdfRenderer());
+  // With --single-process (used on OS/2, e.g. by Dooble) every frame lives in
+  // the browser process: there is no PDF renderer and the parent frame is
+  // local, so the process-isolation checks below can never hold and crashed
+  // the browser on every embedded PDF. They guard isolation that single-process
+  // mode does not have anyway, so skip them there.
+  static const bool single_process =
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          switches::kSingleProcess);
+  if (!single_process) {
+    // Only create the in-process plugin within a PDF renderer.
+    CHECK(IsPdfRenderer());
 
-  // Origins allowed to embed the internal plugin are trusted (the PDF viewer
-  // and Print Preview), and should never directly create the in-process plugin.
-  // Likewise, they should not share a process with this frame.
-  //
-  // See crbug.com/1259635 and crbug.com/1261758 for examples of previous bugs.
-  CHECK(!IsPdfInternalPluginAllowedOrigin(frame->GetSecurityOrigin(),
-                                          additional_allowed_origins));
-  CHECK(parent_frame->IsWebRemoteFrame());
+    // Origins allowed to embed the internal plugin are trusted (the PDF
+    // viewer and Print Preview), and should never directly create the
+    // in-process plugin. Likewise, they should not share a process with this
+    // frame.
+    //
+    // See crbug.com/1259635 and crbug.com/1261758 for examples of previous
+    // bugs.
+    CHECK(!IsPdfInternalPluginAllowedOrigin(frame->GetSecurityOrigin(),
+                                            additional_allowed_origins));
+    CHECK(parent_frame->IsWebRemoteFrame());
+  }
 
   mojo::AssociatedRemote<pdf::mojom::PdfHost> pdf_host;
   render_frame->GetRemoteAssociatedInterfaces()->GetInterface(
