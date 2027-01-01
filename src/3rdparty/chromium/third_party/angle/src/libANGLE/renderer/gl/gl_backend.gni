@@ -177,6 +177,15 @@ if (angle_enable_cgl) {
   ]
 }
 
+if (is_os2) {
+  gl_backend_sources += [
+    "osmesa/DisplayOSMesa.cpp",
+    "osmesa/DisplayOSMesa.h",
+    "osmesa/osmesa_library.cpp",
+    "osmesa/osmesa_library.h",
+  ]
+}
+
 if (angle_enable_gl_null) {
   gl_backend_sources += [
     "null_functions.cpp",

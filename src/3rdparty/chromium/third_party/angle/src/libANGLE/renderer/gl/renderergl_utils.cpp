@@ -691,6 +691,12 @@ static gl::TextureCaps GenerateTextureFormatCaps(const FunctionsGL *functions,
         glFormatInfo.isRequiredRenderbufferFormat(gl::Version(3, 0)) &&
         textureCaps.getMaxSamples() < 4)
     {
+#if defined(ANGLE_USE_OSMESA)
+        // Software drivers without any multisampling: GL_MAX_SAMPLES tells it to the programs.
+        GLint driverSamples = 0;
+        functions->getIntegerv(GL_MAX_SAMPLES, &driverSamples);
+        if (driverSamples > 1)
+#endif
         LimitVersion(maxSupportedESVersion, gl::Version(2, 0));
     }
 

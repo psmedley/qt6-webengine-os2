@@ -4697,7 +4697,9 @@ void Context::updateCaps()
             // exception of signed and unsigned integer formats."
             if (!formatInfo.isInt() && formatInfo.isRequiredRenderbufferFormat(getClientVersion()))
             {
-                ASSERT(getClientVersion() < ES_3_0 || formatMaxSamples >= 4);
+                // 1 or 0: a software driver without any multisampling, see renderergl_utils.cpp
+                ASSERT(getClientVersion() < ES_3_0 || formatMaxSamples >= 4 ||
+                       caps->maxSamples <= 1);
                 caps->maxSamples =
                     std::min(static_cast<GLuint>(caps->maxSamples), formatMaxSamples);
             }

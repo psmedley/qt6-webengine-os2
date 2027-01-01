@@ -178,6 +178,9 @@ config("internal_config") {
     }
   } else if (is_linux || is_chromeos) {
     defines += [ "ANGLE_IS_LINUX" ]
+  } else if (is_os2) {
+    # Desktop OpenGL from OSMesa8.dll. Also used in libANGLE/Display.h.
+    defines += [ "ANGLE_USE_OSMESA" ]
   }
 
   if (angle_enable_share_context_lock) {
@@ -716,6 +719,10 @@ angle_static_library("angle_gpu_info_util") {
     if (angle_use_wayland && angle_has_build) {
       public_deps += [ ":angle_wayland" ]
     }
+  }
+
+  if (is_os2) {
+    sources += [ "src/gpu_info_util/SystemInfo_os2.cpp" ]
   }
 
   if (use_libpci) {

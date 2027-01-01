@@ -56,7 +56,9 @@
 #endif
 
 #if defined(ANGLE_ENABLE_OPENGL)
-#    if defined(ANGLE_PLATFORM_WINDOWS)
+#    if defined(ANGLE_USE_OSMESA)
+#        include "libANGLE/renderer/gl/osmesa/DisplayOSMesa.h"
+#    elif defined(ANGLE_PLATFORM_WINDOWS)
 #        include "libANGLE/renderer/gl/wgl/DisplayWGL.h"
 #    elif ANGLE_ENABLE_CGL
 #        include "libANGLE/renderer/gl/cgl/DisplayCGL.h"
@@ -416,7 +418,11 @@ rx::DisplayImpl *CreateDisplayFromAttribs(EGLAttrib displayType,
 
         case EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE:
 #if defined(ANGLE_ENABLE_OPENGL)
-#    if defined(ANGLE_PLATFORM_WINDOWS)
+#    if defined(ANGLE_USE_OSMESA)
+            impl = new rx::DisplayOSMesa(state);
+            break;
+
+#    elif defined(ANGLE_PLATFORM_WINDOWS)
             impl = new rx::DisplayWGL(state);
             break;
 
@@ -480,7 +486,9 @@ rx::DisplayImpl *CreateDisplayFromAttribs(EGLAttrib displayType,
 
         case EGL_PLATFORM_ANGLE_TYPE_OPENGLES_ANGLE:
 #if defined(ANGLE_ENABLE_OPENGL)
-#    if defined(ANGLE_PLATFORM_WINDOWS)
+#    if defined(ANGLE_USE_OSMESA)
+            impl = nullptr;  // OSMesa has desktop OpenGL only
+#    elif defined(ANGLE_PLATFORM_WINDOWS)
             impl = new rx::DisplayWGL(state);
 #    elif defined(ANGLE_PLATFORM_LINUX)
 #        if defined(ANGLE_USE_GBM) || defined(ANGLE_USE_WAYLAND)
